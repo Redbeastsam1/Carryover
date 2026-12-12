@@ -1,18 +1,11 @@
 import { Button } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { Screen, InstanceItem } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
 import { MigrateScreen } from "screens/migrate.slint";
 import { BackupsScreen } from "screens/backups.slint";
 import { SettingsScreen } from "screens/settings.slint";
-
-export enum Screen {
-    home,
-    mods,
-    migrate,
-    backups,
-    settings,
-}
 
 component SidebarItem inherits Rectangle {
     in property <string> label;
@@ -54,8 +47,18 @@ export component MainWindow inherits Window {
     in-out property <Screen> current-screen: Screen.home;
     in property <string> error-message;
 
+    // Home screen state
+    in property <[InstanceItem]> instances;
+    in property <bool> instances-loading;
+    in property <string> instances-error;
+    in property <string> current-instance-name;
+    in property <string> current-instance-meta;
+
     callback navigate(Screen);
     callback dismiss-error();
+    callback refresh-instances();
+    callback cancel-instances-load();
+    callback select-instance(string);
 
     HorizontalLayout {
         spacing: 0px;
@@ -68,7 +71,6 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 12px;
                 spacing: 4px;
-                alignment: start;
 
                 Text {
                     text: "Carryover";
@@ -108,6 +110,43 @@ export component MainWindow inherits Window {
                     active: root.current-screen == Screen.settings;
                     clicked => { root.navigate(Screen.settings); }
                 }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Active instance summary in sidebar footer
+                Rectangle {
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.surface;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 3px;
+
+                        Text {
+                            text: "CURRENT INSTANCE";
+                            color: Theme.text-muted;
+                            font-size: 10px;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            text: root.current-instance-name == "" ? "None selected" : root.current-instance-name;
+                            color: root.current-instance-name == "" ? Theme.text-muted : Theme.text;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+
+                        if root.current-instance-meta != "": Text {
+                            text: root.current-instance-meta;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
             }
         }
 
@@ -124,7 +163,6 @@ export component MainWindow inherits Window {
 
             if root.error-message != "": Rectangle {
                 background: Theme.danger-soft;
-                border-width: 0px;
 
                 VerticalLayout {
                     spacing: 0px;
@@ -166,6 +204,13 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.home: HomeScreen {
                     width: 100%;
                     height: 100%;
+                    instances: root.instances;
+                    loading: root.instances-loading;
+                    load-error: root.instances-error;
+                    current-instance-name: root.current-instance-name;
+                    refresh-instances => { root.refresh-instances(); }
+                    cancel-instances-load => { root.cancel-instances-load(); }
+                    select-instance(id) => { root.select-instance(id); }
                 }
 
                 if root.current-screen == Screen.mods: ModsScreen {

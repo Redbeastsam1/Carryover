@@ -1,24 +1,267 @@
+import { Button, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
+import { InstanceItem } from "../types.slint";
+
+component MetaBadge inherits Rectangle {
+    in property <string> label;
+
+    height: 22px;
+    border-radius: 4px;
+    background: Theme.neutral-soft;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: root.label;
+            color: Theme.text-muted;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component InstanceCard inherits Rectangle {
+    in property <InstanceItem> item;
+    callback clicked;
+
+    height: 76px;
+    border-radius: 8px;
+    border-width: root.item.selected ? 2px : 1px;
+    border-color: root.item.selected ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
+    background: root.item.selected ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : Theme.surface);
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+            alignment: center;
+
+            Text {
+                text: root.item.name;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                MetaBadge { label: "MC " + root.item.version; }
+                MetaBadge { label: root.item.loader; }
+                MetaBadge { label: root.item.launcher; }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            if root.item.selected: Rectangle {
+                height: 24px;
+                border-radius: 12px;
+                background: Theme.accent;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+
+                    Text {
+                        text: "Current";
+                        color: Theme.accent-fg;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
 
 export component HomeScreen inherits Rectangle {
+    in property <[InstanceItem]> instances;
+    in property <bool> loading;
+    in property <string> load-error;
+    in property <string> current-instance-name;
+
+    callback refresh-instances();
+    callback cancel-instances-load();
+    callback select-instance(string);
+
     background: transparent;
 
     VerticalLayout {
         padding: 24px;
-        spacing: 8px;
-        alignment: start;
+        spacing: 16px;
 
-        Text {
-            text: "Home";
-            color: Theme.text;
-            font-size: 22px;
-            font-weight: 600;
+        // Header
+        HorizontalLayout {
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                Text {
+                    text: "Instances";
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: root.current-instance-name == ""
+                        ? "Select a Minecraft instance to work with."
+                        : "Current instance: " + root.current-instance-name;
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+
+                if root.loading: Button {
+                    text: "Cancel";
+                    clicked => { root.cancel-instances-load(); }
+                }
+
+                Button {
+                    text: "Refresh";
+                    enabled: !root.loading;
+                    clicked => { root.refresh-instances(); }
+                }
+            }
         }
 
-        Text {
-            text: "Instances will appear here.";
-            color: Theme.text-muted;
-            font-size: 13px;
+        // Loading state
+        if root.loading: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Spinner {
+                        indeterminate: true;
+                        width: 28px;
+                        height: 28px;
+                    }
+                }
+
+                Text {
+                    text: "Loading instances...";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Error state
+        if !root.loading && root.load-error != "": Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.danger;
+            background: Theme.danger-soft;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: "Failed to load instances";
+                    color: Theme.danger;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: root.load-error;
+                    color: Theme.text;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Retry";
+                        primary: true;
+                        clicked => { root.refresh-instances(); }
+                    }
+                }
+            }
+        }
+
+        // Empty state
+        if !root.loading && root.load-error == "" && root.instances.length == 0: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: "No instances detected";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Click Refresh to scan for Minecraft instances again.";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Instance list
+        if !root.loading && root.load-error == "" && root.instances.length > 0: ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                for item in root.instances: InstanceCard {
+                    item: item;
+                    clicked => { root.select-instance(item.id); }
+                }
+            }
         }
     }
 }
