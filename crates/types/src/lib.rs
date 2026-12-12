@@ -1,6 +1,6 @@
 //! Shared in-memory contract. IDs are opaque and stable within their scope.
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 pub type InstanceId = String;
 use thiserror::Error;
@@ -134,10 +134,21 @@ pub struct Action {
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Warning {
+    SymlinkSkipped {
+        action_id: String,
+        relative_path: PathBuf,
+    },
     GameRunning,
-    Downgrade { from: McVersion, to: McVersion },
-    DestinationExists { action_id: String },
-    ReviewCompatibility { category: Category },
+    Downgrade {
+        from: McVersion,
+        to: McVersion,
+    },
+    DestinationExists {
+        action_id: String,
+    },
+    ReviewCompatibility {
+        category: Category,
+    },
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +201,12 @@ pub struct Plan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotInfo {
+    pub created_at_unix_secs: u64,
+    pub completed_count: u64,
+    pub failed_count: u64,
+    pub backup_bytes: u64,
+    pub written_bytes: u64,
+    pub can_undo: bool,
     pub id: String,
     pub name: String,
 }
@@ -262,6 +279,9 @@ pub struct FailedAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
+    /// Action ID to the actual destination relative to the game root.
+    #[serde(default)]
+    pub resolved_destinations: BTreeMap<String, PathBuf>,
     pub failed: Vec<FailedAction>,
     pub snapshot_id: Option<String>,
     pub completed: Vec<String>,
@@ -393,6 +413,7 @@ mod tests {
         round_trip(ActionKind::CopyAs);
         round_trip(Event::Warning(Warning::GameRunning));
         round_trip(Event::Report(Report {
+            resolved_destinations: BTreeMap::from([("a".into(), "保存/test".into())]),
             snapshot_id: None,
             completed: vec![],
             failed: vec![FailedAction {
@@ -443,5 +464,28 @@ mod tests {
         assert_eq!(request.mod_selection, None);
         request.mod_selection = Some(vec![]);
         round_trip(request);
+    }
+
+    #[test]
+    fn snapshot_events_and_legacy_reports() {
+        round_trip(Event::Snapshots(vec![SnapshotInfo {
+            id: "run".into(),
+            name: "Backup".into(),
+            created_at_unix_secs: 42,
+            completed_count: 3,
+            failed_count: 1,
+            backup_bytes: 1024,
+            written_bytes: 2048,
+            can_undo: true,
+        }]));
+        round_trip(Event::Warning(Warning::SymlinkSkipped {
+            action_id: "world".into(),
+            relative_path: "saves/世界/link".into(),
+        }));
+        let old: Report =
+            serde_json::from_str(r#"{"completed":["a"],"failed":[],"snapshot_id":"old"}"#).unwrap();
+        assert_eq!(old.completed, ["a"]);
+        assert!(old.resolved_destinations.is_empty());
+        round_trip(old);
     }
 }
