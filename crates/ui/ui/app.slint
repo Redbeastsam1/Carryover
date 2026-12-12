@@ -1,5 +1,5 @@
 import { Button, ComboBox, LineEdit } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Metrics, Theme } from "theme.slint";
 import { DataSource, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
@@ -12,8 +12,8 @@ component SidebarItem inherits Rectangle {
     in property <bool> active;
     callback clicked;
 
-    height: 36px;
-    border-radius: 6px;
+    height: Metrics.sidebar-item-height;
+    border-radius: Metrics.radius-sm;
     background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : transparent);
 
     touch := TouchArea {
@@ -22,15 +22,15 @@ component SidebarItem inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
         alignment: start;
 
         Text {
             text: root.label;
             color: root.active ? Theme.accent : Theme.text;
-            font-size: 13px;
-            font-weight: root.active ? 600 : 400;
+            font-size: Metrics.font-body;
+            font-weight: root.active ? Metrics.weight-semibold : Metrics.weight-regular;
             vertical-alignment: center;
         }
     }
@@ -108,21 +108,21 @@ export component MainWindow inherits Window {
 
         // Sidebar
         Rectangle {
-            width: 200px;
+            width: Metrics.sidebar-width;
             background: Theme.sidebar-bg;
 
             VerticalLayout {
-                padding: 12px;
-                spacing: 4px;
+                padding: Metrics.space-md;
+                spacing: Metrics.space-xs;
 
                 Text {
                     text: "Carryover";
                     color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 700;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-bold;
                 }
 
-                Rectangle { height: 12px; }
+                Rectangle { height: Metrics.space-md; }
 
                 SidebarItem {
                     label: "Home";
@@ -158,34 +158,34 @@ export component MainWindow inherits Window {
 
                 // Active instance summary in sidebar footer
                 Rectangle {
-                    border-radius: 6px;
+                    border-radius: Metrics.radius-sm;
                     border-width: 1px;
                     border-color: Theme.border;
                     background: Theme.surface;
 
                     VerticalLayout {
-                        padding: 10px;
-                        spacing: 3px;
+                        padding: Metrics.space-md;
+                        spacing: Metrics.space-xs;
 
                         Text {
                             text: "CURRENT INSTANCE";
                             color: Theme.text-muted;
-                            font-size: 10px;
-                            font-weight: 600;
+                            font-size: Metrics.font-caption;
+                            font-weight: Metrics.weight-semibold;
                         }
 
                         Text {
                             text: root.has-current-instance ? root.current-instance-name : "None selected";
                             color: root.has-current-instance ? Theme.text : Theme.text-muted;
-                            font-size: 12px;
-                            font-weight: 600;
+                            font-size: Metrics.font-body;
+                            font-weight: Metrics.weight-semibold;
                             overflow: elide;
                         }
 
                         if root.current-instance-meta != "": Text {
                             text: root.current-instance-meta;
                             color: Theme.text-muted;
-                            font-size: 11px;
+                            font-size: Metrics.font-caption;
                             overflow: elide;
                         }
                     }
@@ -211,22 +211,23 @@ export component MainWindow inherits Window {
                     spacing: 0px;
 
                     HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        spacing: 12px;
+                        padding-left: Metrics.space-lg;
+                        padding-right: Metrics.space-lg;
+                        padding-top: Metrics.space-md;
+                        padding-bottom: Metrics.space-md;
+                        spacing: Metrics.space-md;
 
                         Text {
                             text: root.error-message;
                             color: Theme.danger;
-                            font-size: 13px;
+                            font-size: Metrics.font-body;
                             vertical-alignment: center;
                             wrap: word-wrap;
                             horizontal-stretch: 1;
                         }
 
                         Button {
+                            height: Metrics.button-height;
                             text: "Dismiss";
                             clicked => { root.dismiss-error(); }
                         }
@@ -314,42 +315,42 @@ export component MainWindow inherits Window {
         Rectangle {
             width: 440px;
             height: dialog-layout.preferred-height;
-            border-radius: 10px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border-strong;
             background: Theme.surface;
 
             dialog-layout := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "Add Minecraft folder";
                     color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                 }
 
                 Text {
                     text: "Choose the folder that CONTAINS the mods folder. For a Prism instance this is the instance's .minecraft folder.";
                     color: Theme.text-muted;
-                    font-size: 12px;
+                    font-size: Metrics.font-body;
                     wrap: word-wrap;
                 }
 
                 if root.add-folder-label != "": Text {
                     text: "Folder: " + root.add-folder-label;
                     color: Theme.text;
-                    font-size: 12px;
-                    font-weight: 500;
+                    font-size: Metrics.font-body;
+                    font-weight: Metrics.weight-medium;
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Metrics.space-xs;
                     Text {
                         text: "Display name";
                         color: Theme.text-muted;
-                        font-size: 12px;
+                        font-size: Metrics.font-caption;
                     }
                     LineEdit {
                         text <=> root.add-folder-name;
@@ -358,11 +359,11 @@ export component MainWindow inherits Window {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Metrics.space-xs;
                     Text {
                         text: "Loader";
                         color: Theme.text-muted;
-                        font-size: 12px;
+                        font-size: Metrics.font-caption;
                     }
                     ComboBox {
                         model: ["Fabric", "Quilt", "Forge", "NeoForge"];
@@ -371,11 +372,11 @@ export component MainWindow inherits Window {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Metrics.space-xs;
                     Text {
                         text: "Minecraft version";
                         color: Theme.text-muted;
-                        font-size: 12px;
+                        font-size: Metrics.font-caption;
                     }
                     LineEdit {
                         text <=> root.add-folder-version;
@@ -386,20 +387,22 @@ export component MainWindow inherits Window {
                 if root.add-folder-error != "": Text {
                     text: root.add-folder-error;
                     color: Theme.danger;
-                    font-size: 12px;
+                    font-size: Metrics.font-body;
                     wrap: word-wrap;
                 }
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: Metrics.space-sm;
                     alignment: end;
 
                     Button {
+                        height: Metrics.button-height;
                         text: "Cancel";
                         clicked => { root.cancel-add-folder(); }
                     }
 
                     Button {
+                        height: Metrics.button-height;
                         text: "Add";
                         primary: true;
                         clicked => {
@@ -423,42 +426,42 @@ export component MainWindow inherits Window {
         Rectangle {
             width: 420px;
             height: meta-dialog-layout.preferred-height;
-            border-radius: 10px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border-strong;
             background: Theme.surface;
 
             meta-dialog-layout := VerticalLayout {
-                padding: 20px;
-                spacing: 12px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "Loader / version not detected";
                     color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                 }
 
                 Text {
                     text: "This folder has a mods directory, so Carryover needs its mod loader and Minecraft version before checking for mod updates.";
                     color: Theme.text-muted;
-                    font-size: 12px;
+                    font-size: Metrics.font-body;
                     wrap: word-wrap;
                 }
 
                 if root.confirm-meta-instance-name != "": Text {
                     text: "Instance: " + root.confirm-meta-instance-name;
                     color: Theme.text;
-                    font-size: 12px;
-                    font-weight: 500;
+                    font-size: Metrics.font-body;
+                    font-weight: Metrics.weight-medium;
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Metrics.space-xs;
                     Text {
                         text: "Loader";
                         color: Theme.text-muted;
-                        font-size: 12px;
+                        font-size: Metrics.font-caption;
                     }
                     ComboBox {
                         model: ["Fabric", "Quilt", "Forge", "NeoForge"];
@@ -467,11 +470,11 @@ export component MainWindow inherits Window {
                 }
 
                 VerticalLayout {
-                    spacing: 4px;
+                    spacing: Metrics.space-xs;
                     Text {
                         text: "Minecraft version";
                         color: Theme.text-muted;
-                        font-size: 12px;
+                        font-size: Metrics.font-caption;
                     }
                     LineEdit {
                         text <=> root.confirm-meta-version;
@@ -482,20 +485,22 @@ export component MainWindow inherits Window {
                 if root.confirm-meta-error != "": Text {
                     text: root.confirm-meta-error;
                     color: Theme.danger;
-                    font-size: 12px;
+                    font-size: Metrics.font-body;
                     wrap: word-wrap;
                 }
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: Metrics.space-sm;
                     alignment: end;
 
                     Button {
+                        height: Metrics.button-height;
                         text: "Cancel";
                         clicked => { root.cancel-metadata-confirm(); }
                     }
 
                     Button {
+                        height: Metrics.button-height;
                         text: "Confirm";
                         primary: true;
                         clicked => {

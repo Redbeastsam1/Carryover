@@ -1,23 +1,23 @@
 import { Button, ScrollView, Spinner } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Metrics, Theme } from "../theme.slint";
 import { DataSource, InstanceItem } from "../types.slint";
 
 component MetaBadge inherits Rectangle {
     in property <string> label;
 
-    height: 22px;
-    border-radius: 4px;
+    height: Metrics.pill-height;
+    border-radius: Metrics.radius-sm;
     background: Theme.neutral-soft;
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
 
         Text {
             text: root.label;
             color: Theme.text-muted;
-            font-size: 11px;
-            font-weight: 500;
+            font-size: Metrics.font-caption;
+            font-weight: Metrics.weight-medium;
             vertical-alignment: center;
         }
     }
@@ -29,8 +29,8 @@ component InstanceCard inherits Rectangle {
     callback remove;
     callback confirm-metadata;
 
-    min-height: 76px;
-    border-radius: 8px;
+    min-height: Metrics.row-height + Metrics.space-xl;
+    border-radius: Metrics.radius-md;
     border-width: root.item.selected ? 2px : 1px;
     border-color: root.item.selected ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
     background: root.item.selected ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : Theme.surface);
@@ -41,43 +41,43 @@ component InstanceCard inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 12px;
-        padding-bottom: 12px;
-        spacing: 12px;
+        padding-left: Metrics.space-lg;
+        padding-right: Metrics.space-lg;
+        padding-top: Metrics.space-md;
+        padding-bottom: Metrics.space-md;
+        spacing: Metrics.space-md;
 
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 6px;
+            spacing: Metrics.space-xs;
             alignment: center;
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: Metrics.space-sm;
                 alignment: start;
 
                 Text {
                     text: root.item.name;
                     color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     vertical-alignment: center;
                 }
 
                 if root.item.unresolved-metadata: Rectangle {
-                    height: 22px;
-                    border-radius: 11px;
+                    height: Metrics.pill-height;
+                    border-radius: Metrics.radius-pill;
                     background: Theme.warning-soft;
 
                     HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
+                        padding-left: Metrics.pill-padding-x;
+                        padding-right: Metrics.pill-padding-x;
 
                         Text {
                             text: "Loader/version not detected";
                             color: Theme.warning;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: Metrics.font-caption;
+                            font-weight: Metrics.weight-semibold;
                             vertical-alignment: center;
                         }
                     }
@@ -85,7 +85,7 @@ component InstanceCard inherits Rectangle {
             }
 
             HorizontalLayout {
-                spacing: 6px;
+                spacing: Metrics.space-sm;
                 alignment: start;
 
                 MetaBadge { label: "MC " + root.item.version; }
@@ -98,33 +98,35 @@ component InstanceCard inherits Rectangle {
             alignment: center;
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: Metrics.space-sm;
 
                 if root.item.selected: Rectangle {
-                    height: 24px;
-                    border-radius: 12px;
+                    height: Metrics.pill-height;
+                    border-radius: Metrics.radius-pill;
                     background: Theme.accent;
 
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
+                        padding-left: Metrics.pill-padding-x;
+                        padding-right: Metrics.pill-padding-x;
 
                         Text {
                             text: "Current";
                             color: Theme.accent-fg;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: Metrics.font-caption;
+                            font-weight: Metrics.weight-semibold;
                             vertical-alignment: center;
                         }
                     }
                 }
 
                 if root.item.unresolved-metadata: Button {
+                    height: Metrics.button-height;
                     text: "Set loader & version";
                     clicked => { root.confirm-metadata(); }
                 }
 
                 if root.item.removable: Button {
+                    height: Metrics.button-height;
                     text: "Remove";
                     clicked => { root.remove(); }
                 }
@@ -150,22 +152,22 @@ export component HomeScreen inherits Rectangle {
     background: transparent;
 
     VerticalLayout {
-        padding: 24px;
-        spacing: 16px;
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-lg;
 
         // Header
         HorizontalLayout {
-            spacing: 12px;
+            spacing: Metrics.space-md;
 
             VerticalLayout {
                 horizontal-stretch: 1;
-                spacing: 4px;
+                spacing: Metrics.space-xs;
 
                 Text {
                     text: "Instances";
                     color: Theme.text;
-                    font-size: 22px;
-                    font-weight: 600;
+                    font-size: Metrics.font-page-title;
+                    font-weight: Metrics.weight-bold;
                 }
 
                 Text {
@@ -173,26 +175,29 @@ export component HomeScreen inherits Rectangle {
                         ? "Select a Minecraft instance to work with."
                         : "Current instance: " + root.current-instance-name;
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                 }
             }
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: Metrics.space-sm;
                 alignment: end;
 
                 if root.data-source == DataSource.my-folders: Button {
+                    height: Metrics.button-height;
                     text: "Add folder";
                     enabled: !root.loading;
                     clicked => { root.add-folder(); }
                 }
 
                 if root.loading: Button {
+                    height: Metrics.button-height;
                     text: "Cancel";
                     clicked => { root.cancel-instances-load(); }
                 }
 
                 Button {
+                    height: Metrics.button-height;
                     text: root.data-source == DataSource.my-folders ? "Rescan" : "Refresh";
                     enabled: !root.loading;
                     clicked => { root.refresh-instances(); }
@@ -203,21 +208,21 @@ export component HomeScreen inherits Rectangle {
         if root.data-source == DataSource.my-folders: Text {
             text: "Choose the folder that CONTAINS the mods folder. For a Prism instance this is the instance's .minecraft folder.";
             color: Theme.text-muted;
-            font-size: 12px;
+            font-size: Metrics.font-body;
             wrap: word-wrap;
         }
 
         // Loading state
         if root.loading: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.surface;
 
             VerticalLayout {
                 alignment: center;
-                spacing: 12px;
+                spacing: Metrics.space-md;
 
                 HorizontalLayout {
                     alignment: center;
@@ -233,7 +238,7 @@ export component HomeScreen inherits Rectangle {
                         ? "Scanning for Minecraft instances..."
                         : "Loading instances...";
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                 }
             }
@@ -242,28 +247,28 @@ export component HomeScreen inherits Rectangle {
         // Error state
         if !root.loading && root.load-error != "": Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.danger;
             background: Theme.danger-soft;
 
             VerticalLayout {
                 alignment: center;
-                padding: 24px;
-                spacing: 12px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "Failed to load instances";
                     color: Theme.danger;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
                 Text {
                     text: root.load-error;
                     color: Theme.text;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -271,6 +276,7 @@ export component HomeScreen inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     Button {
+                        height: Metrics.button-height;
                         text: "Retry";
                         primary: true;
                         clicked => { root.refresh-instances(); }
@@ -282,21 +288,21 @@ export component HomeScreen inherits Rectangle {
         // Empty state
         if !root.loading && root.load-error == "" && root.instances.length == 0: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.surface;
 
             VerticalLayout {
                 alignment: center;
-                padding: 24px;
-                spacing: 12px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "No Minecraft instances found";
                     color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
@@ -305,7 +311,7 @@ export component HomeScreen inherits Rectangle {
                         ? "Click Rescan to search standard launcher locations again."
                         : "Click Refresh to scan for Minecraft instances again.";
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                 }
             }
@@ -316,7 +322,7 @@ export component HomeScreen inherits Rectangle {
             vertical-stretch: 1;
 
             VerticalLayout {
-                spacing: 10px;
+                spacing: Metrics.space-md;
                 alignment: start;
 
                 for item in root.instances: InstanceCard {

@@ -1,5 +1,5 @@
 import { Button, CheckBox, ComboBox, ScrollView, Spinner } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { Metrics, Theme } from "../theme.slint";
 import { ModRow, ModStatusKind } from "../types.slint";
 
 component StatusPill inherits Rectangle {
@@ -7,8 +7,8 @@ component StatusPill inherits Rectangle {
     in property <ModStatusKind> kind;
     in property <string> tooltip-text;
 
-    height: 24px;
-    border-radius: 12px;
+    height: Metrics.pill-height;
+    border-radius: Metrics.radius-pill;
     background: root.kind == ModStatusKind.current
         ? Theme.success-soft
         : (root.kind == ModStatusKind.available
@@ -20,8 +20,8 @@ component StatusPill inherits Rectangle {
                     : Theme.neutral-soft)));
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: Metrics.pill-padding-x;
+        padding-right: Metrics.pill-padding-x;
 
         Text {
             text: root.label;
@@ -34,26 +34,26 @@ component StatusPill inherits Rectangle {
                         : (root.kind == ModStatusKind.incompatible
                             ? Theme.danger
                             : Theme.text-muted)));
-            font-size: 11px;
-            font-weight: 600;
+            font-size: Metrics.font-pill;
+            font-weight: Metrics.weight-semibold;
             vertical-alignment: center;
         }
     }
 
     if root.tooltip-text != "": Tooltip {
         Rectangle {
-            border-radius: 4px;
+            border-radius: Metrics.radius-sm;
             border-width: 1px;
             border-color: Theme.border-strong;
             background: Theme.surface;
 
             HorizontalLayout {
-                padding: 8px;
+                padding: Metrics.space-sm;
 
                 Text {
                     text: root.tooltip-text;
                     color: Theme.text;
-                    font-size: 11px;
+                    font-size: Metrics.font-caption;
                     wrap: word-wrap;
                     max-width: 260px;
                 }
@@ -89,45 +89,45 @@ export component ModsScreen inherits Rectangle {
     background: transparent;
 
     VerticalLayout {
-        padding: 24px;
-        spacing: 16px;
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-lg;
 
         // Header
         HorizontalLayout {
-            spacing: 12px;
+            spacing: Metrics.space-md;
 
             VerticalLayout {
                 horizontal-stretch: 1;
-                spacing: 4px;
+                spacing: Metrics.space-xs;
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: Metrics.space-md;
                     alignment: start;
 
                     Text {
                         text: "Mods";
                         color: Theme.text;
-                        font-size: 22px;
-                        font-weight: 600;
+                        font-size: Metrics.font-page-title;
+                        font-weight: Metrics.weight-bold;
                         vertical-alignment: center;
                     }
 
                     Rectangle {
-                        height: 22px;
-                        border-radius: 11px;
+                        height: Metrics.pill-height;
+                        border-radius: Metrics.radius-pill;
                         border-width: 1px;
                         border-color: Theme.border;
                         background: Theme.neutral-soft;
 
                         HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
+                            padding-left: Metrics.pill-padding-x;
+                            padding-right: Metrics.pill-padding-x;
 
                             Text {
                                 text: "Read-only preview";
                                 color: Theme.text-muted;
-                                font-size: 11px;
-                                font-weight: 600;
+                                font-size: Metrics.font-caption;
+                                font-weight: Metrics.weight-semibold;
                                 vertical-alignment: center;
                             }
                         }
@@ -139,23 +139,24 @@ export component ModsScreen inherits Rectangle {
                         ? root.current-instance-name + " (" + root.current-instance-meta + ")"
                         : "No instance selected.";
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                 }
             }
 
             if root.has-current-instance: HorizontalLayout {
-                spacing: 8px;
+                spacing: Metrics.space-sm;
                 alignment: end;
 
                 Text {
                     text: "Target MC:";
                     color: Theme.text-muted;
-                    font-size: 12px;
+                    font-size: Metrics.font-body;
                     vertical-alignment: center;
                 }
 
                 ComboBox {
                     width: 130px;
+                    height: Metrics.button-height;
                     model: root.target-versions;
                     current-value <=> root.target-version;
                     enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
@@ -163,11 +164,13 @@ export component ModsScreen inherits Rectangle {
                 }
 
                 if root.loading: Button {
+                    height: Metrics.button-height;
                     text: "Cancel";
                     clicked => { root.cancel-mods-check(); }
                 }
 
                 Button {
+                    height: Metrics.button-height;
                     text: "Check Updates";
                     enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
                     clicked => { root.refresh-mods(); }
@@ -178,34 +181,35 @@ export component ModsScreen inherits Rectangle {
         // No current instance state
         if !root.has-current-instance: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.surface;
 
             VerticalLayout {
                 alignment: center;
-                padding: 24px;
-                spacing: 12px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "Select an instance first";
                     color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
                 Text {
                     text: "Choose a Minecraft instance on the Home screen to check mod updates.";
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                 }
 
                 HorizontalLayout {
                     alignment: center;
                     Button {
+                        height: Metrics.button-height;
                         text: "Go to Home";
                         primary: true;
                         clicked => { root.go-to-home(); }
@@ -217,28 +221,28 @@ export component ModsScreen inherits Rectangle {
         // Unresolved loader/version blocker
         if root.has-current-instance && root.current-instance-unresolved: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.warning;
             background: Theme.warning-soft;
 
             VerticalLayout {
                 alignment: center;
-                padding: 24px;
-                spacing: 12px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "Loader / version not detected";
                     color: Theme.warning;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
                 Text {
                     text: "This folder contains a mods directory, but its mod loader or Minecraft version could not be detected. Confirm them before checking for mod updates.";
                     color: Theme.text;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -246,6 +250,7 @@ export component ModsScreen inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     Button {
+                        height: Metrics.button-height;
                         text: "Set loader & version";
                         primary: true;
                         clicked => { root.open-metadata-confirm(root.current-instance-id); }
@@ -257,42 +262,44 @@ export component ModsScreen inherits Rectangle {
         // First-time Modrinth hash notice in My folders mode
         if root.has-current-instance && !root.current-instance-unresolved && root.hash-notice-open: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border-strong;
             background: Theme.surface;
 
             VerticalLayout {
                 alignment: center;
-                padding: 28px;
-                spacing: 14px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "Before checking Modrinth";
                     color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
                 Text {
                     text: "Carryover will send file hashes (not your files) to Modrinth to look for updates.";
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
 
                 HorizontalLayout {
                     alignment: center;
-                    spacing: 10px;
+                    spacing: Metrics.space-sm;
 
                     Button {
+                        height: Metrics.button-height;
                         text: "Cancel";
                         clicked => { root.cancel-hash-notice(); }
                     }
 
                     Button {
+                        height: Metrics.button-height;
                         text: "Continue";
                         primary: true;
                         clicked => { root.accept-hash-notice(); }
@@ -304,14 +311,14 @@ export component ModsScreen inherits Rectangle {
         // Loading state
         if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && root.loading: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.surface;
 
             VerticalLayout {
                 alignment: center;
-                spacing: 12px;
+                spacing: Metrics.space-md;
 
                 HorizontalLayout {
                     alignment: center;
@@ -325,7 +332,7 @@ export component ModsScreen inherits Rectangle {
                 Text {
                     text: "Checking mod updates for " + root.target-version + "...";
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                 }
             }
@@ -334,28 +341,28 @@ export component ModsScreen inherits Rectangle {
         // Error state
         if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error != "": Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.danger;
             background: Theme.danger-soft;
 
             VerticalLayout {
                 alignment: center;
-                padding: 24px;
-                spacing: 12px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "Mod update check failed";
                     color: Theme.danger;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
                 Text {
                     text: root.load-error;
                     color: Theme.text;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -363,6 +370,7 @@ export component ModsScreen inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     Button {
+                        height: Metrics.button-height;
                         text: "Retry";
                         primary: true;
                         clicked => { root.refresh-mods(); }
@@ -374,28 +382,28 @@ export component ModsScreen inherits Rectangle {
         // Empty mods list
         if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length == 0: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.surface;
 
             VerticalLayout {
                 alignment: center;
-                padding: 24px;
-                spacing: 8px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-sm;
 
                 Text {
                     text: "No mods checked yet";
                     color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
                 Text {
                     text: "No installed mods were returned, or the update check has not been run yet.";
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
@@ -404,21 +412,18 @@ export component ModsScreen inherits Rectangle {
 
         // Per-file read error summary
         if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.file-errors-summary != "": Rectangle {
-            border-radius: 6px;
+            border-radius: Metrics.radius-sm;
             border-width: 1px;
             border-color: Theme.warning;
             background: Theme.warning-soft;
 
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 8px;
-                padding-bottom: 8px;
+                padding: Metrics.space-md;
 
                 Text {
                     text: root.file-errors-summary;
                     color: Theme.warning;
-                    font-size: 12px;
+                    font-size: Metrics.font-body;
                     wrap: word-wrap;
                 }
             }
@@ -427,7 +432,7 @@ export component ModsScreen inherits Rectangle {
         // Mods table
         if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length > 0: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.surface;
@@ -438,20 +443,20 @@ export component ModsScreen inherits Rectangle {
 
                 // Table header
                 Rectangle {
-                    height: 38px;
+                    height: Metrics.table-header-height;
                     background: Theme.surface-alt;
 
                     HorizontalLayout {
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        spacing: 12px;
+                        padding-left: Metrics.space-lg;
+                        padding-right: Metrics.space-lg;
+                        spacing: Metrics.space-md;
 
                         Text {
                             width: 36px;
                             text: "";
                             color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: Metrics.font-table-header;
+                            font-weight: Metrics.weight-semibold;
                             vertical-alignment: center;
                         }
 
@@ -459,8 +464,8 @@ export component ModsScreen inherits Rectangle {
                             horizontal-stretch: 2;
                             text: "NAME";
                             color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: Metrics.font-table-header;
+                            font-weight: Metrics.weight-semibold;
                             vertical-alignment: center;
                         }
 
@@ -468,8 +473,8 @@ export component ModsScreen inherits Rectangle {
                             width: 100px;
                             text: "CURRENT";
                             color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: Metrics.font-table-header;
+                            font-weight: Metrics.weight-semibold;
                             vertical-alignment: center;
                         }
 
@@ -477,8 +482,8 @@ export component ModsScreen inherits Rectangle {
                             horizontal-stretch: 2;
                             text: "STATUS";
                             color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: Metrics.font-table-header;
+                            font-weight: Metrics.weight-semibold;
                             vertical-alignment: center;
                         }
 
@@ -486,8 +491,8 @@ export component ModsScreen inherits Rectangle {
                             horizontal-stretch: 1;
                             text: "ALTERNATIVES";
                             color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: Metrics.font-table-header;
+                            font-weight: Metrics.weight-semibold;
                             vertical-alignment: center;
                         }
                     }
@@ -506,18 +511,18 @@ export component ModsScreen inherits Rectangle {
                         alignment: start;
 
                         for row[idx] in root.mods: Rectangle {
-                            min-height: 46px;
+                            min-height: Metrics.row-height;
                             background: Math.mod(idx, 2) == 1 ? Theme.surface-alt : Theme.surface;
 
                             VerticalLayout {
                                 spacing: 0px;
 
                                 HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    padding-top: 8px;
-                                    padding-bottom: 8px;
-                                    spacing: 12px;
+                                    padding-left: Metrics.space-lg;
+                                    padding-right: Metrics.space-lg;
+                                    padding-top: Metrics.space-sm;
+                                    padding-bottom: Metrics.space-sm;
+                                    spacing: Metrics.space-md;
 
                                     Rectangle {
                                         width: 36px;
@@ -534,8 +539,8 @@ export component ModsScreen inherits Rectangle {
                                         horizontal-stretch: 2;
                                         text: row.name;
                                         color: Theme.text;
-                                        font-size: 13px;
-                                        font-weight: 500;
+                                        font-size: Metrics.font-body;
+                                        font-weight: Metrics.weight-medium;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
@@ -544,7 +549,7 @@ export component ModsScreen inherits Rectangle {
                                         width: 100px;
                                         text: row.installed == "" ? "—" : row.installed;
                                         color: Theme.text-muted;
-                                        font-size: 12px;
+                                        font-size: Metrics.font-body;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
@@ -567,7 +572,7 @@ export component ModsScreen inherits Rectangle {
                                         horizontal-stretch: 1;
                                         text: row.alternatives == "" ? "—" : row.alternatives;
                                         color: row.alternatives == "" ? Theme.text-muted : Theme.text;
-                                        font-size: 12px;
+                                        font-size: Metrics.font-body;
                                         vertical-alignment: center;
                                         wrap: word-wrap;
                                     }
@@ -584,17 +589,17 @@ export component ModsScreen inherits Rectangle {
 
                 // Footer summary
                 Rectangle {
-                    height: 36px;
+                    height: Metrics.table-header-height;
                     background: Theme.surface-alt;
 
                     HorizontalLayout {
-                        padding-left: 14px;
-                        padding-right: 14px;
+                        padding-left: Metrics.space-lg;
+                        padding-right: Metrics.space-lg;
 
                         Text {
                             text: root.selected-count + " of " + root.mods.length + " selected · Read-only preview";
                             color: Theme.text-muted;
-                            font-size: 12px;
+                            font-size: Metrics.font-caption;
                             vertical-alignment: center;
                         }
                     }

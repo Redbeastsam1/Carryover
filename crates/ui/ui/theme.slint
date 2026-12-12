@@ -32,3 +32,40 @@ export global Theme {
     out property <color> danger-soft: dark ? #3b191d : #fee2e2;
     out property <color> neutral-soft: dark ? #282f3b : #e5e9f0;
 }
+
+export global Metrics {
+    // Spacing scale: 4, 8, 12, 16, 24
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 8px;
+    out property <length> space-md: 12px;
+    out property <length> space-lg: 16px;
+    out property <length> space-xl: 24px;
+
+    // Radii
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 10px;
+    out property <length> radius-pill: 999px;
+
+    // Component sizes
+    out property <length> row-height: 48px;
+    out property <length> table-header-height: 36px;
+    out property <length> button-height: 36px;
+    out property <length> sidebar-item-height: 40px;
+    out property <length> pill-height: 24px;
+    out property <length> pill-padding-x: 10px;
+    out property <length> sidebar-width: 200px;
+
+    // Type scale
+    out property <length> font-page-title: 22px;
+    out property <length> font-section-title: 15px;
+    out property <length> font-body: 13px;
+    out property <length> font-pill: 12px;
+    out property <length> font-caption: 11px;
+    out property <length> font-table-header: 11px;
+
+    // Font weights
+    out property <int> weight-regular: 400;
+    out property <int> weight-medium: 500;
+    out property <int> weight-semibold: 600;
+    out property <int> weight-bold: 700;
+}

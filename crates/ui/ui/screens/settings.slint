@@ -1,4 +1,4 @@
-import { Theme } from "../theme.slint";
+import { Metrics, Theme } from "../theme.slint";
 import { DataSource } from "../types.slint";
 
 component DataSourceOption inherits Rectangle {
@@ -7,8 +7,7 @@ component DataSourceOption inherits Rectangle {
     in property <bool> selected;
     callback clicked;
 
-    min-height: 68px;
-    border-radius: 8px;
+    border-radius: Metrics.radius-md;
     border-width: root.selected ? 2px : 1px;
     border-color: root.selected ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
     background: root.selected ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : Theme.surface);
@@ -19,27 +18,27 @@ component DataSourceOption inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding: 14px;
-        spacing: 12px;
+        padding: Metrics.space-lg;
+        spacing: Metrics.space-md;
 
         // Radio indicator
         VerticalLayout {
             alignment: center;
 
             Rectangle {
-                width: 18px;
-                height: 18px;
-                border-radius: 9px;
+                width: Metrics.space-lg;
+                height: Metrics.space-lg;
+                border-radius: Metrics.radius-pill;
                 border-width: 2px;
                 border-color: root.selected ? Theme.accent : Theme.border-strong;
                 background: Theme.surface;
 
                 if root.selected: Rectangle {
-                    x: 4px;
-                    y: 4px;
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 5px;
+                    x: Metrics.space-xs;
+                    y: Metrics.space-xs;
+                    width: Metrics.space-sm;
+                    height: Metrics.space-sm;
+                    border-radius: Metrics.radius-pill;
                     background: Theme.accent;
                 }
             }
@@ -47,20 +46,20 @@ component DataSourceOption inherits Rectangle {
 
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 4px;
+            spacing: Metrics.space-xs;
             alignment: center;
 
             Text {
                 text: root.title;
                 color: Theme.text;
-                font-size: 14px;
-                font-weight: 600;
+                font-size: Metrics.font-section-title;
+                font-weight: Metrics.weight-semibold;
             }
 
             Text {
                 text: root.description;
                 color: Theme.text-muted;
-                font-size: 12px;
+                font-size: Metrics.font-body;
                 wrap: word-wrap;
             }
         }
@@ -74,42 +73,42 @@ export component SettingsScreen inherits Rectangle {
     background: transparent;
 
     VerticalLayout {
-        padding: 24px;
-        spacing: 20px;
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-lg;
         alignment: start;
 
         VerticalLayout {
-            spacing: 4px;
+            spacing: Metrics.space-xs;
 
             Text {
                 text: "Settings";
                 color: Theme.text;
-                font-size: 22px;
-                font-weight: 600;
+                font-size: Metrics.font-page-title;
+                font-weight: Metrics.weight-bold;
             }
 
             Text {
                 text: "Choose where Carryover reads instances and mod update data from.";
                 color: Theme.text-muted;
-                font-size: 13px;
+                font-size: Metrics.font-body;
             }
         }
 
         Rectangle {
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.surface;
 
             VerticalLayout {
-                padding: 18px;
-                spacing: 12px;
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
 
                 Text {
                     text: "Data source";
                     color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                 }
 
                 DataSourceOption {
