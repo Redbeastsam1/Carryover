@@ -1,0 +1,110 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppButton, PageHeader, SurfaceCard } from "../components.slint";
+import { Metrics, Theme } from "../theme.slint";
+import { ReportView } from "../types.slint";
+
+component ResultSection inherits SurfaceCard {
+    in property <string> title;
+    in property <string> lines;
+    in property <color> ink: Theme.text;
+    VerticalLayout {
+        padding: Metrics.space-lg;
+        spacing: Metrics.space-sm;
+        Text {
+            text: root.title;
+            color: root.ink;
+            font-weight: Metrics.weight-semibold;
+            font-size: Metrics.font-section-title;
+        }
+        Text {
+            text: root.lines;
+            line-height-factor: 1.4;
+            color: Theme.text;
+            font-size: Metrics.font-body;
+            wrap: char-wrap;
+        }
+    }
+}
+
+export component ReportScreen inherits Rectangle {
+    in property <ReportView> result;
+    in property <bool> allow-undo;
+    callback request-undo(string);
+    callback backups();
+    VerticalLayout {
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-lg;
+        PageHeader {
+            title: root.result.undo ? "Undo report" : "Migration report";
+            badge-text: "Demo data";
+            subtitle: root.result.outcome;
+            AppButton { text: "View backups"; clicked => { root.backups(); } }
+        }
+        if root.result.received: HorizontalLayout {
+            spacing: Metrics.space-md;
+            for failed in [false, true]: SurfaceCard {
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    padding: Metrics.space-lg;
+                    spacing: Metrics.space-md;
+                    Text {
+                        text: failed ? root.result.failed : root.result.completed;
+                        color: failed ? (root.result.failed > 0 ? Theme.danger : Theme.text-muted) : Theme.success;
+                        font-size: Metrics.font-page-title;
+                        font-weight: Metrics.weight-bold;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: failed ? "Failed" : "Completed";
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        font-size: Metrics.font-body;
+                    }
+                }
+            }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: Metrics.space-md;
+                if !root.result.received: ResultSection { title: "No report received"; lines: root.result.outcome; }
+                if root.result.failures != "": ResultSection {
+                    title: "FAILED";
+                    ink: Theme.danger;
+                    lines: root.result.failures;
+                }
+                if root.result.conflicts != "": ResultSection {
+                    title: "Left unchanged because they were modified";
+                    ink: Theme.warning;
+                    lines: root.result.conflicts;
+                }
+                if root.result.renamed != "": ResultSection {
+                    title: "Renamed files";
+                    ink: Theme.accent-text;
+                    lines: root.result.renamed;
+                }
+                if root.result.completed-list != "": ResultSection {
+                    title: "Completed actions";
+                    lines: root.result.completed-list;
+                }
+            }
+        }
+        if root.result.received: SurfaceCard {
+            HorizontalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Metrics.space-xs;
+                    Text { text: "Snapshot ID"; color: Theme.text-muted; font-size: Metrics.font-pill; }
+                    Text { text: root.result.snapshot == "" ? "No snapshot" : root.result.snapshot; color: Theme.text; font-size: Metrics.font-body; wrap: char-wrap; }
+                }
+                if root.allow-undo && !root.result.undo && root.result.snapshot != "": AppButton {
+                    text: "Undo";
+                    clicked => { root.request-undo(root.result.snapshot); }
+                }
+            }
+        }
+    }
+}

@@ -7,12 +7,15 @@ use std::thread::JoinHandle;
 
 use carryover_types::{
     ActionKind, Category, EngineCommand, EngineError, Event, Instance, InstanceId, Launcher,
-    Loader, McVersion, ModInfo, Plan, UpdateStatus, Warning,
+    Loader, McVersion, ModInfo, Plan, Report, SnapshotInfo, UpdateStatus, Warning,
 };
 use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
 
-use crate::{migration, review, DataSource, MigrationDraft, ModStatusKind, Screen};
+use crate::{
+    migration, result, review, run::Run, DataSource, MigrationDraft, ModStatusKind, ReportView,
+    RunView, Screen,
+};
 
 pub type OpId = u64;
 pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
@@ -92,9 +95,13 @@ pub struct ModsView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiUpdate {
+    Listing(OpId),
+    Snapshots(OpId, Vec<crate::SnapshotRow>),
     Planning(bool),
     Review(Option<Box<review::Review>>),
     Executing(bool),
+    Progress(RunView),
+    Result(Box<ReportView>),
     ScreenChanged(Screen),
     DataSourceChanged(DataSource),
     Error(Option<String>),
@@ -114,6 +121,9 @@ pub enum ControllerCommand {
     EditMigration,
     ToggleAction(String),
     Execute(bool),
+    RefreshSnapshots,
+    CancelRun,
+    Undo(String),
     Navigate(Screen),
     SelectDataSource(DataSource),
     DismissError,
@@ -149,6 +159,7 @@ pub enum ControllerCommand {
 
 #[derive(Debug, Clone)]
 enum OpKind {
+    Snapshots,
     Execute,
     Plan,
     Instances,
@@ -175,9 +186,14 @@ struct WorkerState {
     plan: Option<Plan>,
     plan_warnings: Vec<Warning>,
     executing: Option<OpId>,
+    run: Run,
+    report: Option<Report>,
+    listing: Option<OpId>,
+    snapshots: Vec<SnapshotInfo>,
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
+    errors: Vec<String>,
     data_source: DataSource,
 
     discovered_instances: Vec<Instance>,
@@ -228,9 +244,14 @@ impl WorkerState {
             plan: None,
             plan_warnings: Vec::new(),
             executing: None,
+            run: Run::default(),
+            report: None,
+            listing: None,
+            snapshots: Vec::new(),
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
+            errors: Vec::new(),
             data_source: DataSource::Demo,
             discovered_instances: Vec::new(),
             manual_instances: Vec::new(),
@@ -374,6 +395,10 @@ impl WorkerState {
         self.clear_review();
         self.planning = None;
         self.sink.dispatch(UiUpdate::Planning(false));
+        self.snapshots.clear();
+        self.listing = None;
+        self.sink.dispatch(UiUpdate::Listing(0));
+        self.sink.dispatch(UiUpdate::Snapshots(0, Vec::new()));
         self.data_source = source;
         self.instances.clear();
         self.instances_loading = false;
@@ -870,6 +895,22 @@ impl WorkerState {
         self.emit_review();
     }
 
+    fn show_progress(&mut self) {
+        self.sink.dispatch(UiUpdate::Progress(self.run.view()));
+        self.current_screen = Screen::Progress;
+        self.sink
+            .dispatch(UiUpdate::ScreenChanged(Screen::Progress));
+    }
+
+    fn finish_run(&mut self, message: &str) {
+        self.executing = None;
+        let view = result::build(&self.run, self.report.as_ref(), message);
+        self.sink.dispatch(UiUpdate::Result(Box::new(view)));
+        self.sink.dispatch(UiUpdate::Executing(false));
+        self.run.finish(message);
+        self.show_progress();
+    }
+
     fn handle_command(&mut self, cmd: ControllerCommand) {
         match cmd {
             ControllerCommand::EditMigration => {
@@ -887,6 +928,47 @@ impl WorkerState {
                     self.emit_review();
                 }
             }
+            ControllerCommand::RefreshSnapshots => {
+                let id = self.submit(OpKind::Snapshots, EngineCommand::ListSnapshots);
+                self.listing = Some(id);
+                self.snapshots.clear();
+                self.sink.dispatch(UiUpdate::Listing(id));
+            }
+            ControllerCommand::Undo(id) => {
+                if self.data_source != DataSource::Demo
+                    || self.executing.is_some()
+                    || self.planning.is_some()
+                    || id.is_empty()
+                {
+                    return;
+                }
+                let from_report = !self.run.undo
+                    && self.report.as_ref().and_then(|r| r.snapshot_id.as_ref()) == Some(&id);
+                let allowed = self
+                    .snapshots
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or(from_report, |s| s.can_undo);
+                if !allowed {
+                    return;
+                }
+                self.report = None;
+                self.run = Run::restore(&id);
+                self.executing =
+                    Some(self.submit(OpKind::Execute, EngineCommand::Undo { snapshot_id: id }));
+                self.sink.dispatch(UiUpdate::Executing(true));
+                self.show_progress();
+            }
+            ControllerCommand::CancelRun => {
+                // Close only on explicit confirmation. Still drain any queued report and terminal.
+                if let Some(op) = self
+                    .executing
+                    .and_then(|id| self.active_receivers.get_mut(&id))
+                {
+                    self.run.cancelled = true;
+                    op.rx.close();
+                }
+            }
             ControllerCommand::Execute(continue_on_error) => {
                 if self.data_source != DataSource::Demo
                     || self.planning.is_some()
@@ -902,6 +984,8 @@ impl WorkerState {
                     return;
                 }
                 if let Some(plan) = self.plan.take() {
+                    self.run = Run::migration(&plan);
+                    self.report = None;
                     self.executing = Some(self.submit(
                         OpKind::Execute,
                         EngineCommand::Execute {
@@ -910,6 +994,7 @@ impl WorkerState {
                         },
                     ));
                     self.sink.dispatch(UiUpdate::Executing(true));
+                    self.show_progress();
                     self.clear_review();
                 }
             }
@@ -935,6 +1020,9 @@ impl WorkerState {
             ControllerCommand::Navigate(screen) => {
                 self.current_screen = screen;
                 self.sink.dispatch(UiUpdate::ScreenChanged(screen));
+                if screen == Screen::Backups {
+                    self.handle_command(ControllerCommand::RefreshSnapshots);
+                }
                 if screen == Screen::Mods {
                     if let (Some(inst), Some(target)) = (
                         self.current_instance(),
@@ -953,7 +1041,9 @@ impl WorkerState {
                 self.switch_data_source(source);
             }
             ControllerCommand::DismissError => {
-                self.sink.dispatch(UiUpdate::Error(None));
+                self.errors.pop();
+                self.sink
+                    .dispatch(UiUpdate::Error(self.errors.last().cloned()));
             }
             ControllerCommand::LoadInstances => {
                 if self.data_source == DataSource::MyFolders {
@@ -1113,9 +1203,34 @@ impl WorkerState {
             None => return,
         };
 
-        if self.executing == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
-            self.executing = None;
-            self.sink.dispatch(UiUpdate::Executing(false));
+        if self.listing == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
+            self.listing = None;
+            let snapshots = self.snapshots.clone();
+            let instances = self.instances.clone();
+            let sink = Arc::clone(&self.sink);
+            tokio::task::spawn_blocking(move || {
+                let rows = crate::backups::rows(snapshots, &instances);
+                sink.dispatch(UiUpdate::Snapshots(op_id, rows));
+            });
+        }
+        if self.executing == Some(op_id) {
+            if self.run.event(&event) {
+                self.sink.dispatch(UiUpdate::Progress(self.run.view()));
+            }
+            match &event {
+                Event::Completed => {
+                    let message = match &self.report {
+                        Some(r) if !r.failed.is_empty() => {
+                            "Finished with issues. Review the details below."
+                        }
+                        Some(_) => "Operation finished",
+                        None => "The operation ended without a report.",
+                    };
+                    self.finish_run(message);
+                }
+                Event::Error(err) => self.finish_run(&err.to_string()),
+                _ => {}
+            }
         }
         if self.planning == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
             self.planning = None;
@@ -1125,14 +1240,10 @@ impl WorkerState {
             }
         }
         match event {
-            Event::Report(report) if self.executing == Some(op_id) && !report.failed.is_empty() => {
-                let failures = report
-                    .failed
-                    .iter()
-                    .map(|f| format!("{}: {}", f.action_id, f.reason))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.report_error(EngineError::Failed(failures));
+            Event::Snapshots(rows) if self.listing == Some(op_id) => self.snapshots = rows,
+            Event::Report(report) if self.executing == Some(op_id) => {
+                // A report is not terminal. Both Completed and Error may follow it.
+                self.report = Some(report);
             }
             Event::Warning(w) if self.planning == Some(op_id) => {
                 self.plan_warnings.push(w);
@@ -1223,12 +1334,24 @@ impl WorkerState {
     }
 
     fn handle_stream_closed(&mut self, op_id: OpId) {
-        if self.executing == Some(op_id) {
-            self.executing = None;
-            self.sink.dispatch(UiUpdate::Executing(false));
+        if self.listing == Some(op_id) {
+            self.listing = None;
+            self.sink.dispatch(UiUpdate::Snapshots(op_id, Vec::new()));
             self.report_error(EngineError::Failed(
-                "Migration stopped unexpectedly.".into(),
+                "Snapshot listing stopped unexpectedly.".into(),
             ));
+        }
+        if self.executing == Some(op_id) {
+            if self.run.cancelled {
+                self.finish_run(
+                    "Cancellation requested. Check Backups for any files already copied.",
+                );
+            } else {
+                self.finish_run("Migration stopped unexpectedly.");
+                self.report_error(EngineError::Failed(
+                    "Migration stopped unexpectedly.".into(),
+                ));
+            }
         }
         if self.planning == Some(op_id) {
             self.planning = None;
@@ -1249,8 +1372,11 @@ impl WorkerState {
         }
     }
 
-    fn report_error(&self, err: EngineError) {
-        self.sink.dispatch(UiUpdate::Error(Some(err.to_string())));
+    fn report_error(&mut self, err: EngineError) {
+        // Dismissing a newer error reveals any earlier, still-unacknowledged error.
+        self.errors.push(err.to_string());
+        self.sink
+            .dispatch(UiUpdate::Error(self.errors.last().cloned()));
     }
 }
 
@@ -1625,6 +1751,105 @@ async fn run_worker(
 
 #[cfg(test)]
 mod tests {
+    mod screenshots;
+    #[tokio::test]
+    async fn report_survives_both_terminals_and_confirmed_cancel() {
+        for terminal in [
+            Some(Event::Completed),
+            Some(Event::Error(EngineError::Failed("verify failed".into()))),
+            None,
+        ] {
+            let sink = Arc::new(RecordingSink::new());
+            let (mut state, mut rx) = test_state(
+                Arc::new(MockEngine::default()),
+                sink.clone(),
+                Arc::new(Vec::new),
+            );
+            let (tx, events) = mpsc::channel(4);
+            let id = 77;
+            state.executing = Some(id);
+            state.active_receivers.insert(
+                id,
+                ActiveOperation {
+                    rx: events,
+                    kind: OpKind::Execute,
+                },
+            );
+            state.handle_command(ControllerCommand::Navigate(Screen::Settings));
+            assert!(!tx.is_closed());
+            tx.send(Event::Report(Report {
+                completed: vec!["a".into()],
+                failed: vec![carryover_types::FailedAction {
+                    action_id: "b".into(),
+                    reason: "permission denied".into(),
+                }],
+                snapshot_id: Some("snap".into()),
+                resolved_destinations: Default::default(),
+            }))
+            .await
+            .unwrap();
+            let error = matches!(terminal, Some(Event::Error(_)));
+            if let Some(event) = terminal {
+                tx.send(event).await.unwrap();
+            } else {
+                state.handle_command(ControllerCommand::CancelRun);
+                assert!(tx.is_closed());
+            }
+            drop(tx);
+            drain_all(&mut state, &mut rx).await;
+            assert_eq!(state.current_screen, Screen::Progress);
+            assert!(state.executing.is_none());
+            let updates = sink.take();
+            let view = updates
+                .iter()
+                .find_map(|u| {
+                    if let UiUpdate::Result(v) = u {
+                        Some(v)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            assert_eq!(view.snapshot, "snap");
+            assert_eq!(view.failed, 1);
+            assert!(view.failures.contains("permission denied"));
+            assert_eq!(
+                updates
+                    .iter()
+                    .filter(|u| matches!(u, UiUpdate::Error(Some(_))))
+                    .count(),
+                usize::from(error)
+            );
+            assert_eq!(view.outcome.contains("verify failed"), error);
+        }
+    }
+
+    #[tokio::test]
+    async fn backups_refresh_preserves_receivers_and_checks_undo_availability() {
+        let (mut state, mut rx) = test_state(
+            Arc::new(MockEngine::default()),
+            Arc::new(RecordingSink::new()),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::Navigate(Screen::Backups));
+        let first = state.listing.unwrap();
+        state.handle_command(ControllerCommand::RefreshSnapshots);
+        assert_ne!(state.listing, Some(first));
+        state.handle_command(ControllerCommand::Navigate(Screen::Home));
+        assert_eq!(state.active_receivers.len(), 2);
+        drain_all(&mut state, &mut rx).await;
+        assert_eq!(state.snapshots.len(), 1);
+        let id = state.snapshots[0].id.clone();
+        state.snapshots[0].can_undo = false;
+        state.handle_command(ControllerCommand::Undo(id.clone()));
+        assert!(state.executing.is_none());
+        state.snapshots[0].can_undo = true;
+        state.handle_command(ControllerCommand::Undo(id.clone()));
+        assert!(state.run.undo);
+        drain_all(&mut state, &mut rx).await;
+        assert_eq!(state.report.unwrap().snapshot_id, Some(id));
+    }
+
     #[tokio::test]
     async fn review_preserves_plan_deduplicates_warnings_and_executes_once() {
         let sink = Arc::new(RecordingSink::new());
@@ -1685,6 +1910,20 @@ mod tests {
             .contains_key(&state.executing.unwrap()));
         drain_all(&mut state, &mut rx).await;
         assert!(state.executing.is_none());
+        let report = state.report.as_ref().unwrap();
+        assert!(report.failed.is_empty());
+        assert_eq!(report.resolved_destinations.len(), 2);
+        let link = Warning::SymlinkSkipped {
+            action_id: "world".into(),
+            relative_path: "saves/link".into(),
+        };
+        let view = review::build(&expected, &[link], &state.instances);
+        let warning = view.warnings.last().unwrap();
+        assert!(!warning.urgent);
+        assert_eq!(
+            warning.text,
+            "A shortcut (symbolic link) at saves/link was not copied."
+        );
         assert!(!sink
             .take()
             .iter()

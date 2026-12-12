@@ -270,3 +270,32 @@ export component EmptyStateCard inherits SurfaceCard {
         }
     }
 }
+
+export component ConfirmOverlay inherits Rectangle {
+    in property <string> title;
+    in property <string> message;
+    in property <string> accept-label;
+    in property <string> dismiss-label: "Cancel";
+    callback accepted();
+    callback dismissed();
+    background: #00000077;
+    TouchArea {}
+    SurfaceCard {
+        width: 440px;
+        height: body.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        body := VerticalLayout {
+            padding: Metrics.space-xl;
+            spacing: Metrics.space-lg;
+            Text { text: root.title; color: Theme.text; font-size: Metrics.font-section-title; font-weight: Metrics.weight-semibold; }
+            Text { text: root.message; color: Theme.text; font-size: Metrics.font-body; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                spacing: Metrics.space-sm;
+                AppButton { text: root.dismiss-label; clicked => { root.dismissed(); } }
+                AppButton { text: root.accept-label; primary: true; clicked => { root.accepted(); } }
+            }
+        }
+    }
+}
