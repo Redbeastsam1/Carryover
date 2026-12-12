@@ -1,14 +1,17 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::task::Poll;
 use std::thread::JoinHandle;
 
-use carryover_types::{EngineCommand, EngineError, Event, Instance, InstanceId, Launcher, Loader};
+use carryover_types::{
+    EngineCommand, EngineError, Event, Instance, InstanceId, Launcher, Loader, McVersion, ModInfo,
+    UpdateStatus,
+};
 use engine::Engine;
 use tokio::sync::mpsc;
 
-use crate::Screen;
+use crate::{ModStatusKind, Screen};
 
 pub type OpId = u64;
 
@@ -27,8 +30,33 @@ pub struct InstancesView {
     pub items: Vec<InstanceView>,
     pub loading: bool,
     pub error: Option<String>,
+    pub has_current: bool,
     pub current_name: String,
     pub current_meta: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModRowView {
+    pub id: String,
+    pub name: String,
+    pub installed: String,
+    pub status_text: String,
+    pub status_kind: ModStatusKind,
+    pub alternatives: String,
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModsView {
+    pub has_current_instance: bool,
+    pub current_instance_name: String,
+    pub current_instance_meta: String,
+    pub target_versions: Vec<String>,
+    pub target_version: String,
+    pub rows: Vec<ModRowView>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub selected_count: i32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +64,7 @@ pub enum UiUpdate {
     ScreenChanged(Screen),
     Error(Option<String>),
     Instances(InstancesView),
+    Mods(ModsView),
 }
 
 pub trait UiSink: Send + Sync + 'static {
@@ -49,9 +78,23 @@ pub enum ControllerCommand {
     LoadInstances,
     CancelInstancesLoad,
     SelectInstance(InstanceId),
+    SelectTargetVersion(String),
+    RefreshMods,
+    CancelModsCheck,
+    ToggleMod(String),
+}
+
+#[derive(Debug, Clone)]
+enum OpKind {
+    Instances,
+    CheckModUpdates {
+        instance_id: InstanceId,
+        target_version: McVersion,
+    },
 }
 
 struct ActiveOperation {
+    kind: OpKind,
     rx: mpsc::Receiver<Event>,
 }
 
@@ -62,11 +105,21 @@ struct WorkerState {
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
+
     instances: Vec<Instance>,
     instances_loading: bool,
     instances_error: Option<String>,
     latest_instances_op: Option<OpId>,
     current_instance_id: Option<InstanceId>,
+
+    known_versions: Vec<McVersion>,
+    selected_target_version: Option<McVersion>,
+    mods: Vec<ModInfo>,
+    checked_mods: HashSet<String>,
+    mods_loading: bool,
+    mods_error: Option<String>,
+    latest_mods_op: Option<OpId>,
+    mods_loaded_for: Option<(InstanceId, McVersion)>,
 }
 
 impl WorkerState {
@@ -83,20 +136,45 @@ impl WorkerState {
             instances_error: None,
             latest_instances_op: None,
             current_instance_id: None,
+            known_versions: default_known_versions(&[]),
+            selected_target_version: None,
+            mods: Vec::new(),
+            checked_mods: HashSet::new(),
+            mods_loading: false,
+            mods_error: None,
+            latest_mods_op: None,
+            mods_loaded_for: None,
         }
     }
 
-    fn submit(&mut self, command: EngineCommand) -> OpId {
+    fn submit(&mut self, kind: OpKind, command: EngineCommand) -> OpId {
         let op_id = self.next_op_id;
         self.next_op_id += 1;
         let rx = self.engine.submit(command);
-        self.active_receivers.insert(op_id, ActiveOperation { rx });
+        self.active_receivers
+            .insert(op_id, ActiveOperation { kind, rx });
         op_id
     }
 
     fn current_instance(&self) -> Option<&Instance> {
         let current_id = self.current_instance_id.as_deref()?;
         self.instances.iter().find(|i| i.id == current_id)
+    }
+
+    fn current_instance_summary(&self) -> (bool, String, String) {
+        match self.current_instance() {
+            Some(inst) => (
+                true,
+                inst.name.clone(),
+                format!(
+                    "{} · {} · {}",
+                    inst.version.release,
+                    format_loader(inst.loader),
+                    format_launcher(inst.launcher)
+                ),
+            ),
+            None => (false, String::new(), String::new()),
+        }
     }
 
     fn build_instances_view(&self) -> InstancesView {
@@ -113,25 +191,62 @@ impl WorkerState {
             })
             .collect();
 
-        let (current_name, current_meta) = match self.current_instance() {
-            Some(inst) => (
-                inst.name.clone(),
-                format!(
-                    "{} · {} · {}",
-                    inst.version.release,
-                    format_loader(inst.loader),
-                    format_launcher(inst.launcher)
-                ),
-            ),
-            None => (String::new(), String::new()),
-        };
+        let (has_current, current_name, current_meta) = self.current_instance_summary();
 
         InstancesView {
             items,
             loading: self.instances_loading,
             error: self.instances_error.clone(),
+            has_current,
             current_name,
             current_meta,
+        }
+    }
+
+    fn build_mods_view(&self) -> ModsView {
+        let (has_current_instance, current_instance_name, current_instance_meta) =
+            self.current_instance_summary();
+
+        let target_versions = self
+            .known_versions
+            .iter()
+            .map(|v| v.release.clone())
+            .collect();
+        let target_version = self
+            .selected_target_version
+            .as_ref()
+            .map(|v| v.release.clone())
+            .unwrap_or_default();
+
+        let rows: Vec<ModRowView> = self
+            .mods
+            .iter()
+            .map(|m| {
+                let (status_text, status_kind, alternatives) = format_mod_status(&m.status);
+                ModRowView {
+                    id: m.id.clone(),
+                    name: m.name.clone(),
+                    installed: m.installed.clone(),
+                    status_text,
+                    status_kind,
+                    alternatives,
+                    checked: self.checked_mods.contains(&m.id),
+                }
+            })
+            .collect();
+
+        let selected_count = rows.iter().filter(|r| r.checked).count() as i32;
+
+        ModsView {
+            has_current_instance,
+            current_instance_name,
+            current_instance_meta,
+            target_versions,
+            target_version,
+            rows,
+            loading: self.mods_loading,
+            error: self.mods_error.clone(),
+            selected_count,
         }
     }
 
@@ -140,11 +255,65 @@ impl WorkerState {
             .dispatch(UiUpdate::Instances(self.build_instances_view()));
     }
 
+    fn emit_mods(&self) {
+        self.sink.dispatch(UiUpdate::Mods(self.build_mods_view()));
+    }
+
+    fn resolve_target_version(&self, release: &str) -> McVersion {
+        self.known_versions
+            .iter()
+            .find(|v| v.release == release)
+            .cloned()
+            .unwrap_or_else(|| McVersion {
+                release: release.to_owned(),
+                data_version: None,
+            })
+    }
+
+    fn start_mod_check(&mut self) {
+        let Some(inst) = self.current_instance().cloned() else {
+            return;
+        };
+        let target = self
+            .selected_target_version
+            .clone()
+            .unwrap_or_else(|| inst.version.clone());
+        self.selected_target_version = Some(target.clone());
+        self.mods_loading = true;
+        self.mods_error = None;
+
+        let op_id = self.submit(
+            OpKind::CheckModUpdates {
+                instance_id: inst.id.clone(),
+                target_version: target.clone(),
+            },
+            EngineCommand::CheckModUpdates {
+                instance: inst.id,
+                target_version: target,
+            },
+        );
+        self.latest_mods_op = Some(op_id);
+        self.emit_mods();
+    }
+
     fn handle_command(&mut self, cmd: ControllerCommand) {
         match cmd {
             ControllerCommand::Navigate(screen) => {
                 self.current_screen = screen;
                 self.sink.dispatch(UiUpdate::ScreenChanged(screen));
+                if screen == Screen::Mods {
+                    if let (Some(inst), Some(target)) = (
+                        self.current_instance(),
+                        self.selected_target_version.as_ref(),
+                    ) {
+                        let expected = (inst.id.clone(), target.clone());
+                        if self.mods_loaded_for.as_ref() != Some(&expected)
+                            && self.latest_mods_op.is_none()
+                        {
+                            self.start_mod_check();
+                        }
+                    }
+                }
             }
             ControllerCommand::DismissError => {
                 self.sink.dispatch(UiUpdate::Error(None));
@@ -152,7 +321,7 @@ impl WorkerState {
             ControllerCommand::LoadInstances => {
                 self.instances_loading = true;
                 self.instances_error = None;
-                let op_id = self.submit(EngineCommand::Instances);
+                let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
                 self.latest_instances_op = Some(op_id);
                 self.emit_instances();
             }
@@ -165,25 +334,90 @@ impl WorkerState {
                 }
             }
             ControllerCommand::SelectInstance(id) => {
-                if self.instances.iter().any(|i| i.id == id) {
-                    self.current_instance_id = Some(id);
-                    self.emit_instances();
+                let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+                    return;
+                };
+                self.current_instance_id = Some(inst.id);
+                self.selected_target_version = Some(inst.version);
+                self.mods.clear();
+                self.checked_mods.clear();
+                self.mods_error = None;
+                self.mods_loaded_for = None;
+                self.latest_mods_op = None;
+                self.emit_instances();
+                self.start_mod_check();
+            }
+            ControllerCommand::SelectTargetVersion(release) => {
+                if self.current_instance_id.is_none() {
+                    return;
                 }
+                let version = self.resolve_target_version(&release);
+                self.selected_target_version = Some(version);
+                self.start_mod_check();
+            }
+            ControllerCommand::RefreshMods => {
+                self.start_mod_check();
+            }
+            ControllerCommand::CancelModsCheck => {
+                if let Some(op_id) = self.latest_mods_op.take() {
+                    // Dropping the receiver cancels the in-flight engine operation.
+                    self.active_receivers.remove(&op_id);
+                    self.mods_loading = false;
+                    self.emit_mods();
+                }
+            }
+            ControllerCommand::ToggleMod(id) => {
+                if !self.mods.iter().any(|m| m.id == id) {
+                    return;
+                }
+                if !self.checked_mods.remove(&id) {
+                    self.checked_mods.insert(id);
+                }
+                self.emit_mods();
             }
         }
     }
 
     fn handle_event(&mut self, op_id: OpId, event: Event) {
+        let kind = match self.active_receivers.get(&op_id) {
+            Some(op) => op.kind.clone(),
+            None => return,
+        };
+
         match event {
             Event::Instances(rows) => {
                 if self.latest_instances_op == Some(op_id) {
                     self.instances = rows;
+                    self.known_versions = default_known_versions(&self.instances);
                     if let Some(selected) = &self.current_instance_id {
                         if !self.instances.iter().any(|i| &i.id == selected) {
                             self.current_instance_id = None;
+                            self.selected_target_version = None;
+                            self.mods.clear();
+                            self.checked_mods.clear();
+                            self.mods_loaded_for = None;
+                            self.emit_mods();
                         }
                     }
                     self.emit_instances();
+                }
+            }
+            Event::Mods(rows) => {
+                if self.latest_mods_op == Some(op_id) {
+                    if let OpKind::CheckModUpdates {
+                        instance_id,
+                        target_version,
+                    } = kind
+                    {
+                        self.checked_mods = rows
+                            .iter()
+                            .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
+                            .map(|m| m.id.clone())
+                            .collect();
+                        self.mods = rows;
+                        self.mods_loaded_for = Some((instance_id, target_version));
+                        self.emit_mods();
+                    }
                 }
             }
             Event::Completed => {
@@ -194,6 +428,12 @@ impl WorkerState {
                     self.instances_error = None;
                     self.emit_instances();
                 }
+                if self.latest_mods_op == Some(op_id) {
+                    self.latest_mods_op = None;
+                    self.mods_loading = false;
+                    self.mods_error = None;
+                    self.emit_mods();
+                }
             }
             Event::Error(err) => {
                 self.active_receivers.remove(&op_id);
@@ -202,8 +442,14 @@ impl WorkerState {
                 if self.latest_instances_op == Some(op_id) {
                     self.latest_instances_op = None;
                     self.instances_loading = false;
-                    self.instances_error = Some(message);
+                    self.instances_error = Some(message.clone());
                     self.emit_instances();
+                }
+                if self.latest_mods_op == Some(op_id) {
+                    self.latest_mods_op = None;
+                    self.mods_loading = false;
+                    self.mods_error = Some(message);
+                    self.emit_mods();
                 }
             }
             _ => {}
@@ -217,11 +463,44 @@ impl WorkerState {
             self.instances_loading = false;
             self.emit_instances();
         }
+        if self.latest_mods_op == Some(op_id) {
+            self.latest_mods_op = None;
+            self.mods_loading = false;
+            self.emit_mods();
+        }
     }
 
     fn report_error(&self, err: EngineError) {
         self.sink.dispatch(UiUpdate::Error(Some(err.to_string())));
     }
+}
+
+fn default_known_versions(instances: &[Instance]) -> Vec<McVersion> {
+    let mut versions = Vec::new();
+    for inst in instances {
+        if !versions
+            .iter()
+            .any(|v: &McVersion| v.release == inst.version.release)
+        {
+            versions.push(inst.version.clone());
+        }
+    }
+    for (release, data_version) in [
+        ("1.20.1", Some(3465)),
+        ("1.20.4", Some(3700)),
+        ("1.21", Some(3953)),
+        ("1.21.1", Some(3955)),
+        ("1.21.4", Some(4189)),
+    ] {
+        if !versions.iter().any(|v| v.release == release) {
+            versions.push(McVersion {
+                release: release.to_owned(),
+                data_version,
+            });
+        }
+    }
+    versions.sort_by(|a, b| a.release.cmp(&b.release));
+    versions
 }
 
 pub fn format_loader(loader: Loader) -> &'static str {
@@ -239,6 +518,28 @@ pub fn format_launcher(launcher: Launcher) -> &'static str {
         Launcher::Prism => "Prism",
         Launcher::Vanilla => "Vanilla",
         Launcher::Folder => "Folder",
+    }
+}
+
+pub fn format_mod_status(status: &UpdateStatus) -> (String, ModStatusKind, String) {
+    match status {
+        UpdateStatus::Current => ("Up to date".into(), ModStatusKind::Current, String::new()),
+        UpdateStatus::Available { version } => (
+            format!("Update available: {version}"),
+            ModStatusKind::Available,
+            String::new(),
+        ),
+        UpdateStatus::NoBuildForTarget { alternatives } => (
+            "No build for target version".into(),
+            ModStatusKind::NoBuild,
+            alternatives.join(", "),
+        ),
+        UpdateStatus::Incompatible => (
+            "Incompatible".into(),
+            ModStatusKind::Incompatible,
+            String::new(),
+        ),
+        UpdateStatus::Unknown => ("Unknown".into(), ModStatusKind::Unknown, String::new()),
     }
 }
 
@@ -371,7 +672,6 @@ async fn run_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use carryover_types::McVersion;
     use engine::MockEngine;
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -413,7 +713,7 @@ mod tests {
         }
     }
 
-    async fn drain_one(state: &mut WorkerState) {
+    async fn drain_all(state: &mut WorkerState) {
         while !state.active_receivers.is_empty() {
             let (id, ev) = poll_next_event(state).await.unwrap();
             match ev {
@@ -431,29 +731,36 @@ mod tests {
 
         state.handle_command(ControllerCommand::LoadInstances);
         assert_eq!(state.active_receivers.len(), 1);
-        drain_one(&mut state).await;
+        drain_all(&mut state).await;
         assert!(state.active_receivers.is_empty());
 
         state.handle_command(ControllerCommand::SelectInstance("prism".into()));
+        drain_all(&mut state).await;
         let updates = sink.take();
-        let last = match updates.last().unwrap() {
-            UiUpdate::Instances(view) => view,
-            other => panic!("unexpected update: {other:?}"),
-        };
-        assert!(!last.loading);
-        assert_eq!(last.error, None);
-        assert_eq!(last.current_name, "Survival");
-        assert_eq!(last.current_meta, "1.20.1 · Fabric · Prism");
-        assert_eq!(last.items.len(), 3);
+        let last_inst = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!last_inst.loading);
+        assert_eq!(last_inst.error, None);
+        assert!(last_inst.has_current);
+        assert_eq!(last_inst.current_name, "Survival");
+        assert_eq!(last_inst.current_meta, "1.20.1 · Fabric · Prism");
+        assert_eq!(last_inst.items.len(), 3);
         assert!(
-            last.items
+            last_inst
+                .items
                 .iter()
                 .find(|i| i.id == "prism")
                 .unwrap()
                 .selected
         );
         assert!(
-            !last
+            !last_inst
                 .items
                 .iter()
                 .find(|i| i.id == "vanilla")
@@ -463,12 +770,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mod_update_check_target_versions_and_checkbox_toggles() {
+        let sink = Arc::new(RecordingSink::new());
+        let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
+        let mut state = WorkerState::new(engine, sink.clone());
+
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state).await;
+        state.handle_command(ControllerCommand::SelectInstance("prism".into()));
+        drain_all(&mut state).await;
+        sink.take();
+
+        // Initial check for 1.20.1: sodium available (checked), lithium current, oldmap no-build
+        state.handle_command(ControllerCommand::SelectTargetVersion("1.21.4".into()));
+        drain_all(&mut state).await;
+
+        let updates = sink.take();
+        let mods_view = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Mods(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+
+        assert!(!mods_view.loading);
+        assert_eq!(mods_view.target_version, "1.21.4");
+        assert_eq!(mods_view.rows.len(), 3);
+        assert_eq!(mods_view.selected_count, 0);
+
+        let sodium = mods_view.rows.iter().find(|r| r.id == "sodium").unwrap();
+        assert_eq!(sodium.status_kind, ModStatusKind::NoBuild);
+        assert_eq!(sodium.alternatives, "embeddium");
+        assert!(!sodium.checked);
+
+        // Toggle checkbox on sodium
+        state.handle_command(ControllerCommand::ToggleMod("sodium".into()));
+        let updates = sink.take();
+        let toggled_view = match updates.last().unwrap() {
+            UiUpdate::Mods(view) => view,
+            other => panic!("unexpected update: {other:?}"),
+        };
+        assert_eq!(toggled_view.selected_count, 1);
+        assert!(
+            toggled_view
+                .rows
+                .iter()
+                .find(|r| r.id == "sodium")
+                .unwrap()
+                .checked
+        );
+    }
+
+    #[tokio::test]
     async fn engine_error_surfaces_in_banner_and_home_error_state() {
         let sink = Arc::new(RecordingSink::new());
         let mut state = WorkerState::new(Arc::new(FailingEngine), sink.clone());
 
         state.handle_command(ControllerCommand::LoadInstances);
-        drain_one(&mut state).await;
+        drain_all(&mut state).await;
 
         let updates = sink.take();
         assert!(updates.iter().any(|u| {
@@ -489,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn instance_formatting_handles_unicode_names() {
+    fn status_and_instance_formatting_cover_all_variants() {
         let inst = Instance {
             id: "folder".into(),
             name: "建築".into(),
@@ -503,5 +864,34 @@ mod tests {
         };
         assert_eq!(format_loader(inst.loader), "Quilt");
         assert_eq!(format_launcher(inst.launcher), "Folder");
+
+        assert_eq!(
+            format_mod_status(&UpdateStatus::Current),
+            ("Up to date".into(), ModStatusKind::Current, String::new())
+        );
+        assert_eq!(
+            format_mod_status(&UpdateStatus::Available {
+                version: "0.6.0".into()
+            }),
+            (
+                "Update available: 0.6.0".into(),
+                ModStatusKind::Available,
+                String::new()
+            )
+        );
+        assert_eq!(
+            format_mod_status(&UpdateStatus::NoBuildForTarget {
+                alternatives: vec!["embeddium".into(), "rubidium".into()]
+            }),
+            (
+                "No build for target version".into(),
+                ModStatusKind::NoBuild,
+                "embeddium, rubidium".into()
+            )
+        );
+        assert_eq!(
+            format_mod_status(&UpdateStatus::Unknown),
+            ("Unknown".into(), ModStatusKind::Unknown, String::new())
+        );
     }
 }

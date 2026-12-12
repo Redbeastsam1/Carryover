@@ -1,6 +1,6 @@
 import { Button } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Screen, InstanceItem } from "types.slint";
+import { Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
 import { MigrateScreen } from "screens/migrate.slint";
@@ -51,14 +51,27 @@ export component MainWindow inherits Window {
     in property <[InstanceItem]> instances;
     in property <bool> instances-loading;
     in property <string> instances-error;
+    in property <bool> has-current-instance;
     in property <string> current-instance-name;
     in property <string> current-instance-meta;
+
+    // Mods screen state
+    in property <[string]> target-versions;
+    in-out property <string> target-version;
+    in property <[ModRow]> mods;
+    in property <bool> mods-loading;
+    in property <string> mods-error;
+    in property <int> mods-selected-count;
 
     callback navigate(Screen);
     callback dismiss-error();
     callback refresh-instances();
     callback cancel-instances-load();
     callback select-instance(string);
+    callback select-target-version(string);
+    callback refresh-mods();
+    callback cancel-mods-check();
+    callback toggle-mod(string);
 
     HorizontalLayout {
         spacing: 0px;
@@ -132,8 +145,8 @@ export component MainWindow inherits Window {
                         }
 
                         Text {
-                            text: root.current-instance-name == "" ? "None selected" : root.current-instance-name;
-                            color: root.current-instance-name == "" ? Theme.text-muted : Theme.text;
+                            text: root.has-current-instance ? root.current-instance-name : "None selected";
+                            color: root.has-current-instance ? Theme.text : Theme.text-muted;
                             font-size: 12px;
                             font-weight: 600;
                             overflow: elide;
@@ -216,6 +229,20 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.mods: ModsScreen {
                     width: 100%;
                     height: 100%;
+                    has-current-instance: root.has-current-instance;
+                    current-instance-name: root.current-instance-name;
+                    current-instance-meta: root.current-instance-meta;
+                    target-versions: root.target-versions;
+                    target-version <=> root.target-version;
+                    mods: root.mods;
+                    loading: root.mods-loading;
+                    load-error: root.mods-error;
+                    selected-count: root.mods-selected-count;
+                    go-to-home => { root.navigate(Screen.home); }
+                    select-target-version(ver) => { root.select-target-version(ver); }
+                    refresh-mods => { root.refresh-mods(); }
+                    cancel-mods-check => { root.cancel-mods-check(); }
+                    toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
                 if root.current-screen == Screen.migrate: MigrateScreen {

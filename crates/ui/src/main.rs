@@ -3,14 +3,16 @@ mod controller;
 use std::sync::Arc;
 
 use engine::{Engine, MockEngine};
-use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
-use crate::controller::{AppController, ControllerCommand, InstancesView, UiSink, UiUpdate};
+use crate::controller::{
+    AppController, ControllerCommand, InstancesView, ModsView, UiSink, UiUpdate,
+};
 
 slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
-    export { Screen, InstanceItem } from "../ui/types.slint";
+    export { Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {
@@ -25,6 +27,7 @@ impl UiSink for SlintUiSink {
                 ui.set_error_message(message.unwrap_or_default().into());
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
+            UiUpdate::Mods(view) => apply_mods_view(&ui, view),
         });
     }
 }
@@ -45,8 +48,36 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
     ui.set_instances(ModelRc::new(VecModel::from(items)));
     ui.set_instances_loading(view.loading);
     ui.set_instances_error(view.error.unwrap_or_default().into());
+    ui.set_has_current_instance(view.has_current);
     ui.set_current_instance_name(view.current_name.into());
     ui.set_current_instance_meta(view.current_meta.into());
+}
+
+fn apply_mods_view(ui: &MainWindow, view: ModsView) {
+    let target_versions: Vec<SharedString> =
+        view.target_versions.into_iter().map(Into::into).collect();
+    let rows: Vec<ModRow> = view
+        .rows
+        .into_iter()
+        .map(|row| ModRow {
+            id: row.id.into(),
+            name: row.name.into(),
+            installed: row.installed.into(),
+            status_text: row.status_text.into(),
+            status_kind: row.status_kind,
+            alternatives: row.alternatives.into(),
+            checked: row.checked,
+        })
+        .collect();
+    ui.set_has_current_instance(view.has_current_instance);
+    ui.set_current_instance_name(view.current_instance_name.into());
+    ui.set_current_instance_meta(view.current_instance_meta.into());
+    ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
+    ui.set_target_version(view.target_version.into());
+    ui.set_mods(ModelRc::new(VecModel::from(rows)));
+    ui.set_mods_loading(view.loading);
+    ui.set_mods_error(view.error.unwrap_or_default().into());
+    ui.set_mods_selected_count(view.selected_count);
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -89,6 +120,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_select_instance(move |id| {
             controller.send(ControllerCommand::SelectInstance(id.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_target_version(move |ver| {
+            controller.send(ControllerCommand::SelectTargetVersion(ver.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_refresh_mods(move || {
+            controller.send(ControllerCommand::RefreshMods);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_cancel_mods_check(move || {
+            controller.send(ControllerCommand::CancelModsCheck);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_toggle_mod(move |id| {
+            controller.send(ControllerCommand::ToggleMod(id.to_string()));
         });
     }
 
