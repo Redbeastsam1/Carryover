@@ -312,6 +312,7 @@ async fn run_actions(
     tx: &Sender<Event>,
 ) -> Report {
     let mut report = Report {
+        resolved_destinations: Default::default(),
         snapshot_id: Some("mock-backup".into()),
         completed: vec![],
         failed: vec![],
@@ -362,6 +363,12 @@ async fn process(
         ListSnapshots => Event::Snapshots(vec![SnapshotInfo {
             id: "mock-backup".into(),
             name: "Before migration".into(),
+            created_at_unix_secs: 1_700_000_000,
+            completed_count: 2,
+            failed_count: 0,
+            backup_bytes: 4200,
+            written_bytes: 81_004_200,
+            can_undo: true,
         }]),
         GetSettings => Event::Settings(engine.settings.lock().unwrap().clone()),
         SetSettings(settings) => {
@@ -393,7 +400,17 @@ async fn process(
                     return Ok(());
                 }
             }
-            let report = run_actions(engine, &reviewed.actions, continue_on_error, tx).await;
+            let mut report = run_actions(engine, &reviewed.actions, continue_on_error, tx).await;
+            let root = destination(&reviewed.request.to)?.root;
+            for action in &reviewed.actions {
+                if report.completed.contains(&action.id) {
+                    if let Ok(path) = action.destination.strip_prefix(&root) {
+                        report
+                            .resolved_destinations
+                            .insert(action.id.clone(), path.to_owned());
+                    }
+                }
+            }
             let _ = tx.send(Event::Stage(Stage::Verify)).await;
             Event::Report(report)
         }
@@ -403,6 +420,7 @@ async fn process(
             }
             let _ = tx.send(Event::Stage(Stage::Undo)).await;
             Event::Report(Report {
+                resolved_destinations: Default::default(),
                 snapshot_id: Some(snapshot_id),
                 completed: vec![],
                 failed: vec![],
