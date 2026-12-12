@@ -12,7 +12,9 @@ use carryover_types::{
 use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
 
-use crate::{migration, review, DataSource, MigrationDraft, ModStatusKind, Screen};
+use crate::{
+    migration, review, run::Run, DataSource, MigrationDraft, ModStatusKind, RunView, Screen,
+};
 
 pub type OpId = u64;
 pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
@@ -95,6 +97,7 @@ pub enum UiUpdate {
     Planning(bool),
     Review(Option<Box<review::Review>>),
     Executing(bool),
+    Progress(RunView),
     ScreenChanged(Screen),
     DataSourceChanged(DataSource),
     Error(Option<String>),
@@ -114,6 +117,7 @@ pub enum ControllerCommand {
     EditMigration,
     ToggleAction(String),
     Execute(bool),
+    CancelRun,
     Navigate(Screen),
     SelectDataSource(DataSource),
     DismissError,
@@ -175,6 +179,7 @@ struct WorkerState {
     plan: Option<Plan>,
     plan_warnings: Vec<Warning>,
     executing: Option<OpId>,
+    run: Run,
     report: Option<Report>,
     snapshots: Vec<SnapshotInfo>,
     next_op_id: OpId,
@@ -230,6 +235,7 @@ impl WorkerState {
             plan: None,
             plan_warnings: Vec::new(),
             executing: None,
+            run: Run::default(),
             report: None,
             snapshots: Vec::new(),
             next_op_id: 1,
@@ -875,6 +881,20 @@ impl WorkerState {
         self.emit_review();
     }
 
+    fn show_progress(&mut self) {
+        self.sink.dispatch(UiUpdate::Progress(self.run.view()));
+        self.current_screen = Screen::Progress;
+        self.sink
+            .dispatch(UiUpdate::ScreenChanged(Screen::Progress));
+    }
+
+    fn finish_run(&mut self, message: &str) {
+        self.executing = None;
+        self.sink.dispatch(UiUpdate::Executing(false));
+        self.run.finish(message);
+        self.show_progress();
+    }
+
     fn handle_command(&mut self, cmd: ControllerCommand) {
         match cmd {
             ControllerCommand::EditMigration => {
@@ -892,6 +912,16 @@ impl WorkerState {
                     self.emit_review();
                 }
             }
+            ControllerCommand::CancelRun => {
+                // Close only on explicit confirmation. Still drain any queued report and terminal.
+                if let Some(op) = self
+                    .executing
+                    .and_then(|id| self.active_receivers.get_mut(&id))
+                {
+                    self.run.cancelled = true;
+                    op.rx.close();
+                }
+            }
             ControllerCommand::Execute(continue_on_error) => {
                 if self.data_source != DataSource::Demo
                     || self.planning.is_some()
@@ -907,6 +937,7 @@ impl WorkerState {
                     return;
                 }
                 if let Some(plan) = self.plan.take() {
+                    self.run = Run::migration(&plan);
                     self.report = None;
                     self.executing = Some(self.submit(
                         OpKind::Execute,
@@ -916,6 +947,7 @@ impl WorkerState {
                         },
                     ));
                     self.sink.dispatch(UiUpdate::Executing(true));
+                    self.show_progress();
                     self.clear_review();
                 }
             }
@@ -1119,9 +1151,15 @@ impl WorkerState {
             None => return,
         };
 
-        if self.executing == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
-            self.executing = None;
-            self.sink.dispatch(UiUpdate::Executing(false));
+        if self.executing == Some(op_id) {
+            if self.run.event(&event) {
+                self.sink.dispatch(UiUpdate::Progress(self.run.view()));
+            }
+            match &event {
+                Event::Completed => self.finish_run("Operation finished"),
+                Event::Error(err) => self.finish_run(&err.to_string()),
+                _ => {}
+            }
         }
         if self.planning == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
             self.planning = None;
@@ -1234,11 +1272,16 @@ impl WorkerState {
 
     fn handle_stream_closed(&mut self, op_id: OpId) {
         if self.executing == Some(op_id) {
-            self.executing = None;
-            self.sink.dispatch(UiUpdate::Executing(false));
-            self.report_error(EngineError::Failed(
-                "Migration stopped unexpectedly.".into(),
-            ));
+            if self.run.cancelled {
+                self.finish_run(
+                    "Cancellation requested. Check Backups for any files already copied.",
+                );
+            } else {
+                self.finish_run("Migration stopped unexpectedly.");
+                self.report_error(EngineError::Failed(
+                    "Migration stopped unexpectedly.".into(),
+                ));
+            }
         }
         if self.planning == Some(op_id) {
             self.planning = None;

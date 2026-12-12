@@ -1,6 +1,7 @@
 mod controller;
 mod migration;
 mod review;
+mod run;
 
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use crate::controller::{
 slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
-    export { ReviewAction, ReviewWarning, MigrationDraft, CategoryItem, DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+    export { RunView, ReviewAction, ReviewWarning, MigrationDraft, CategoryItem, DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {
@@ -32,6 +33,7 @@ impl UiSink for SlintUiSink {
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
             UiUpdate::Review(view) => review::apply(&ui, view),
+            UiUpdate::Progress(view) => ui.set_run_view(view),
             UiUpdate::Executing(busy) => ui.set_executing(busy),
             UiUpdate::Planning(busy) => ui.set_planning(busy),
             UiUpdate::Mods(view) => apply_mods_view(&ui, view),
@@ -292,6 +294,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    let worker = Arc::clone(&controller);
+    window.on_cancel_run(move || worker.send(ControllerCommand::CancelRun));
     review::connect(&window, Arc::clone(&controller));
     migration::connect(&window, Arc::clone(&controller));
     controller.send(ControllerCommand::LoadInstances);

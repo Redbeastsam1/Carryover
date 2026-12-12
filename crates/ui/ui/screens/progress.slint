@@ -1,0 +1,115 @@
+import { ScrollView } from "std-widgets.slint";
+import { AppButton, PageHeader, SurfaceCard, ConfirmOverlay } from "../components.slint";
+import { Metrics, Theme } from "../theme.slint";
+import { RunView } from "../types.slint";
+
+export component ProgressScreen inherits Rectangle {
+    in property <RunView> run;
+    in property <bool> active;
+    callback cancel();
+    private property <bool> confirming;
+    VerticalLayout {
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-lg;
+        PageHeader {
+            title: "Progress";
+            badge-text: "Demo data";
+            subtitle: root.active ? "You can visit other screens while this runs." : "Last operation";
+            if root.active: AppButton {
+                text: "Cancel";
+                clicked => { root.confirming = true; }
+            }
+        }
+        SurfaceCard {
+            VerticalLayout {
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-lg;
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    for stage in ["Backup", "Execute", "Verify"]: Rectangle {
+                        height: Metrics.sidebar-item-height;
+                        horizontal-stretch: 1;
+                        border-radius: Metrics.radius-sm;
+                        background: stage == root.run.stage ? Theme.accent-soft : Theme.surface-alt;
+                        border-width: stage == root.run.stage ? 1px : 0px;
+                        border-color: Theme.accent;
+                        Text {
+                            text: stage;
+                            color: stage == root.run.stage ? Theme.accent-text : Theme.text-muted;
+                            font-weight: Metrics.weight-semibold;
+                            font-size: Metrics.font-body;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-md;
+                    Text {
+                        text: root.run.current;
+                        color: Theme.text;
+                        font-size: Metrics.font-section-title;
+                        font-weight: Metrics.weight-semibold;
+                        horizontal-stretch: 1;
+                        wrap: char-wrap;
+                    }
+                    Text {
+                        text: root.run.percent + "%";
+                        color: Theme.accent-text;
+                        font-size: Metrics.font-section-title;
+                        font-weight: Metrics.weight-bold;
+                    }
+                }
+                Rectangle {
+                    height: 10px;
+                    border-radius: Metrics.radius-sm;
+                    background: Theme.neutral-soft;
+                    Rectangle {
+                        height: 100%;
+                        width: parent.width * root.run.percent / 100;
+                        x: 0px;
+                        background: Theme.accent;
+                        border-radius: Metrics.radius-sm;
+                    }
+                }
+                if root.run.detail != "": Text {
+                    text: root.run.detail;
+                    color: Theme.text-muted;
+                    font-size: Metrics.font-body;
+                }
+            }
+        }
+        SurfaceCard {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
+                HorizontalLayout {
+                    Text { text: "Event log"; color: Theme.text; font-size: Metrics.font-section-title; font-weight: Metrics.weight-semibold; horizontal-stretch: 1; }
+                    Text { text: "Newest first"; color: Theme.text-muted; font-size: Metrics.font-pill; }
+                }
+                Rectangle { height: 1px; background: Theme.border; }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        Text {
+                            text: root.run.log;
+                            color: Theme.text;
+                            font-size: Metrics.font-body;
+                            wrap: char-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if root.confirming && root.active: ConfirmOverlay {
+        title: "Cancel migration?";
+        message: "Stops at the next action boundary. Files already copied stay in place and can be undone.";
+        accept-label: "Stop migration";
+        dismiss-label: "Keep running";
+        accepted => { root.confirming = false; root.cancel(); }
+        dismissed => { root.confirming = false; }
+    }
+}

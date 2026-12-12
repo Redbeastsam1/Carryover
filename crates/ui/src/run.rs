@@ -1,0 +1,132 @@
+use crate::{review, RunView};
+use carryover_types::{Event, Plan, ProgressUnit, Stage};
+use std::collections::{HashMap, VecDeque};
+
+#[derive(Default)]
+pub struct Run {
+    pub labels: HashMap<String, String>,
+    pub cancelled: bool,
+    fractions: HashMap<String, f64>,
+    entries: VecDeque<String>,
+    view: RunView,
+}
+
+impl Run {
+    pub fn migration(plan: &Plan) -> Self {
+        let mut run = Self::default();
+        for action in plan.actions.iter().filter(|a| a.selected) {
+            let p = if action.source.as_os_str().is_empty() {
+                &action.destination
+            } else {
+                &action.source
+            };
+            run.labels.insert(action.id.clone(), review::path(p));
+            run.fractions.insert(action.id.clone(), 0.);
+        }
+        run.view.stage = "Backup".into();
+        run.view.current = "Preparing the migration".into();
+        run.log(format!(
+            "Migration requested · {} actions",
+            run.labels.len()
+        ));
+        run
+    }
+
+    fn log(&mut self, entry: String) {
+        self.entries.push_front(entry);
+        self.entries.truncate(150);
+    }
+
+    pub fn view(&self) -> RunView {
+        RunView {
+            log: self
+                .entries
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into(),
+            ..self.view.clone()
+        }
+    }
+
+    pub fn event(&mut self, event: &Event) -> bool {
+        match event {
+            Event::Stage(stage) => {
+                let (name, description) = match stage {
+                    Stage::Backup => ("Backup", "Backing up destination files"),
+                    Stage::Execute => ("Execute", "Applying selected actions"),
+                    Stage::Verify => ("Verify", "Checking the results"),
+                    Stage::Undo => ("Undo", "Restoring the snapshot"),
+                };
+                self.view.stage = name.into();
+                self.view.current = description.into();
+                self.view.detail = Default::default();
+                self.log(description.into());
+            }
+            Event::Progress {
+                action_id,
+                done,
+                total,
+                unit,
+            } => {
+                let label = self.labels.get(action_id).unwrap_or(action_id);
+                let detail = match unit {
+                    ProgressUnit::Bytes => format!(
+                        "{} of {}",
+                        review::size((*done).into()),
+                        review::size((*total).into())
+                    ),
+                    ProgressUnit::Items => format!("{done} of {total} items"),
+                };
+                // Units describe the same action. Count each action once even when both arrive.
+                let value = self.fractions.entry(action_id.clone()).or_default();
+                if *total != 0 {
+                    *value = value.max((*done as f64 / *total as f64).min(1.));
+                }
+                self.view.percent = (100. * self.fractions.values().sum::<f64>()
+                    / self.fractions.len() as f64)
+                    .floor() as i32;
+                let changed = self.view.current != label.as_str();
+                self.view.current = label.as_str().into();
+                self.view.detail = detail.clone().into();
+                if changed || done == total {
+                    self.log(format!("{label} · {detail}"));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn finish(&mut self, message: &str) {
+        self.log(message.into());
+        self.view.current = message.into();
+        self.view.detail = Default::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_units_do_not_double_count_an_action() {
+        let mut run = Run::default();
+        run.fractions.extend([("a".into(), 0.), ("b".into(), 0.)]);
+        for (action, done, unit, expected) in [
+            ("a", 1, ProgressUnit::Bytes, 25),
+            ("a", 2, ProgressUnit::Items, 50),
+            ("a", 2, ProgressUnit::Bytes, 50),
+            ("b", 1, ProgressUnit::Items, 75),
+        ] {
+            run.event(&Event::Progress {
+                action_id: action.into(),
+                done,
+                total: 2,
+                unit,
+            });
+            assert_eq!(run.view().percent, expected);
+        }
+    }
+}
