@@ -1,6 +1,6 @@
 import { Button, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { InstanceItem } from "../types.slint";
+import { DataSource, InstanceItem } from "../types.slint";
 
 component MetaBadge inherits Rectangle {
     in property <string> label;
@@ -93,6 +93,7 @@ component InstanceCard inherits Rectangle {
 }
 
 export component HomeScreen inherits Rectangle {
+    in property <DataSource> data-source;
     in property <[InstanceItem]> instances;
     in property <bool> loading;
     in property <string> load-error;
@@ -142,7 +143,7 @@ export component HomeScreen inherits Rectangle {
                 }
 
                 Button {
-                    text: "Refresh";
+                    text: root.data-source == DataSource.my-folders ? "Rescan" : "Refresh";
                     enabled: !root.loading;
                     clicked => { root.refresh-instances(); }
                 }
@@ -171,7 +172,9 @@ export component HomeScreen inherits Rectangle {
                 }
 
                 Text {
-                    text: "Loading instances...";
+                    text: root.data-source == DataSource.my-folders
+                        ? "Scanning for Minecraft instances..."
+                        : "Loading instances...";
                     color: Theme.text-muted;
                     font-size: 13px;
                     horizontal-alignment: center;
@@ -233,7 +236,7 @@ export component HomeScreen inherits Rectangle {
                 spacing: 12px;
 
                 Text {
-                    text: "No instances detected";
+                    text: "No Minecraft instances found";
                     color: Theme.text;
                     font-size: 15px;
                     font-weight: 600;
@@ -241,7 +244,9 @@ export component HomeScreen inherits Rectangle {
                 }
 
                 Text {
-                    text: "Click Refresh to scan for Minecraft instances again.";
+                    text: root.data-source == DataSource.my-folders
+                        ? "Click Rescan to search standard launcher locations again."
+                        : "Click Refresh to scan for Minecraft instances again.";
                     color: Theme.text-muted;
                     font-size: 13px;
                     horizontal-alignment: center;

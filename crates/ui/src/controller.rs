@@ -15,6 +15,8 @@ use crate::{DataSource, ModStatusKind, Screen};
 
 pub type OpId = u64;
 pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
+pub type DiscoverFn = Arc<dyn Fn() -> Vec<Instance> + Send + Sync>;
+type DiscoveryDone = (OpId, Result<Vec<Instance>, String>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceView {
@@ -104,6 +106,8 @@ struct ActiveOperation {
 struct WorkerState {
     engine: EngineHandle,
     mock_engine: Arc<dyn Engine>,
+    discover_fn: DiscoverFn,
+    discovery_tx: mpsc::UnboundedSender<DiscoveryDone>,
     sink: Arc<dyn UiSink>,
     active_receivers: HashMap<OpId, ActiveOperation>,
     next_op_id: OpId,
@@ -111,6 +115,9 @@ struct WorkerState {
     current_screen: Screen,
     data_source: DataSource,
 
+    discovered_instances: Vec<Instance>,
+    manual_instances: Vec<Instance>,
+    latest_discovery_op: Option<OpId>,
     instances: Vec<Instance>,
     instances_loading: bool,
     instances_error: Option<String>,
@@ -128,17 +135,27 @@ struct WorkerState {
 }
 
 impl WorkerState {
-    fn new(engine: EngineHandle, sink: Arc<dyn UiSink>) -> Self {
+    fn new(
+        engine: EngineHandle,
+        sink: Arc<dyn UiSink>,
+        discover_fn: DiscoverFn,
+        discovery_tx: mpsc::UnboundedSender<DiscoveryDone>,
+    ) -> Self {
         let mock_engine = Arc::clone(&*engine.read().unwrap());
         Self {
             engine,
             mock_engine,
+            discover_fn,
+            discovery_tx,
             sink,
             active_receivers: HashMap::new(),
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
             data_source: DataSource::Demo,
+            discovered_instances: Vec::new(),
+            manual_instances: Vec::new(),
+            latest_discovery_op: None,
             instances: Vec::new(),
             instances_loading: false,
             instances_error: None,
@@ -169,25 +186,95 @@ impl WorkerState {
         *self.engine.write().unwrap() = new_engine;
     }
 
+    fn merge_real_instances(&self) -> Vec<Instance> {
+        let mut merged = Vec::new();
+        let mut seen = HashSet::new();
+        for inst in self
+            .manual_instances
+            .iter()
+            .chain(self.discovered_instances.iter())
+        {
+            if seen.insert(inst.id.clone()) {
+                merged.push(inst.clone());
+            }
+        }
+        merged
+    }
+
+    fn rebuild_real_engine(&mut self) -> Result<(), EngineError> {
+        let combined = self.merge_real_instances();
+        let real = RealEngine::new(combined)?;
+        self.swap_engine(Arc::new(real));
+        Ok(())
+    }
+
+    fn start_discovery(&mut self) {
+        self.instances_loading = true;
+        self.instances_error = None;
+        self.latest_instances_op = None;
+        let op_id = self.next_op_id;
+        self.next_op_id += 1;
+        self.latest_discovery_op = Some(op_id);
+        self.emit_instances();
+
+        let discover = Arc::clone(&self.discover_fn);
+        let tx = self.discovery_tx.clone();
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || (discover)())
+                .await
+                .map_err(|e| format!("discovery task failed: {e}"));
+            let _ = tx.send((op_id, result));
+        });
+    }
+
+    fn handle_discovery_result(&mut self, op_id: OpId, result: Result<Vec<Instance>, String>) {
+        if self.latest_discovery_op != Some(op_id) {
+            return;
+        }
+        self.latest_discovery_op = None;
+        match result {
+            Ok(discovered) => {
+                self.discovered_instances = discovered;
+                if self.data_source != DataSource::MyFolders {
+                    return;
+                }
+                match self.rebuild_real_engine() {
+                    Ok(()) => {
+                        let engine_op = self.submit(OpKind::Instances, EngineCommand::Instances);
+                        self.latest_instances_op = Some(engine_op);
+                    }
+                    Err(err) => {
+                        self.instances_loading = false;
+                        self.instances_error = Some(err.to_string());
+                        self.report_error(err);
+                        self.emit_instances();
+                    }
+                }
+            }
+            Err(message) => {
+                self.instances_loading = false;
+                self.instances_error = Some(message.clone());
+                self.report_error(EngineError::Failed(message));
+                self.emit_instances();
+            }
+        }
+    }
+
     fn switch_data_source(&mut self, source: DataSource) {
         if self.data_source == source {
             return;
         }
-        let next_engine: Arc<dyn Engine> = match source {
-            DataSource::Demo => Arc::clone(&self.mock_engine),
-            DataSource::MyFolders => match RealEngine::new(Vec::new()) {
-                Ok(real) => Arc::new(real),
-                Err(err) => {
-                    self.report_error(err);
-                    return;
-                }
-            },
-        };
+        if source == DataSource::Demo {
+            self.swap_engine(Arc::clone(&self.mock_engine));
+        } else if let Err(err) = self.rebuild_real_engine() {
+            self.report_error(err);
+            return;
+        }
         self.data_source = source;
-        self.swap_engine(next_engine);
         self.instances.clear();
         self.instances_loading = false;
         self.instances_error = None;
+        self.latest_discovery_op = None;
         self.latest_instances_op = None;
         self.current_instance_id = None;
         self.known_versions = default_known_versions(&[]);
@@ -371,16 +458,26 @@ impl WorkerState {
                 self.sink.dispatch(UiUpdate::Error(None));
             }
             ControllerCommand::LoadInstances => {
-                self.instances_loading = true;
-                self.instances_error = None;
-                let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
-                self.latest_instances_op = Some(op_id);
-                self.emit_instances();
+                if self.data_source == DataSource::MyFolders {
+                    self.start_discovery();
+                } else {
+                    self.instances_loading = true;
+                    self.instances_error = None;
+                    let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
+                    self.latest_instances_op = Some(op_id);
+                    self.emit_instances();
+                }
             }
             ControllerCommand::CancelInstancesLoad => {
-                if let Some(op_id) = self.latest_instances_op.take() {
+                let cancelled_discovery = self.latest_discovery_op.take().is_some();
+                let cancelled_engine = if let Some(op_id) = self.latest_instances_op.take() {
                     // Dropping the receiver cancels the in-flight engine operation.
                     self.active_receivers.remove(&op_id);
+                    true
+                } else {
+                    false
+                };
+                if cancelled_discovery || cancelled_engine {
                     self.instances_loading = false;
                     self.emit_instances();
                 }
@@ -629,7 +726,12 @@ impl AppController {
                         return;
                     }
                 };
-                rt.block_on(run_worker(worker_engine, sink, cmd_rx));
+                rt.block_on(run_worker(
+                    worker_engine,
+                    sink,
+                    Arc::new(launchers::discover),
+                    cmd_rx,
+                ));
             })?;
 
         match ready_rx.recv() {
@@ -694,15 +796,26 @@ async fn poll_next_event(state: &mut WorkerState) -> Option<(OpId, Option<Event>
 async fn run_worker(
     engine: EngineHandle,
     sink: Arc<dyn UiSink>,
+    discover_fn: DiscoverFn,
     mut cmd_rx: mpsc::UnboundedReceiver<ControllerCommand>,
 ) {
-    let mut state = WorkerState::new(engine, sink);
+    let (discovery_tx, mut discovery_rx) = mpsc::unbounded_channel();
+    let mut state = WorkerState::new(engine, sink, discover_fn, discovery_tx);
 
     loop {
         if state.active_receivers.is_empty() {
-            match cmd_rx.recv().await {
-                Some(cmd) => state.handle_command(cmd),
-                None => break,
+            tokio::select! {
+                cmd = cmd_rx.recv() => {
+                    match cmd {
+                        Some(cmd) => state.handle_command(cmd),
+                        None => break,
+                    }
+                }
+                disc = discovery_rx.recv() => {
+                    if let Some((op_id, result)) = disc {
+                        state.handle_discovery_result(op_id, result);
+                    }
+                }
             }
         } else {
             tokio::select! {
@@ -710,6 +823,11 @@ async fn run_worker(
                     match cmd {
                         Some(cmd) => state.handle_command(cmd),
                         None => break,
+                    }
+                }
+                disc = discovery_rx.recv() => {
+                    if let Some((op_id, result)) = disc {
+                        state.handle_discovery_result(op_id, result);
                     }
                 }
                 ev = poll_next_event(&mut state) => {
@@ -769,33 +887,51 @@ mod tests {
         }
     }
 
-    async fn drain_all(state: &mut WorkerState) {
-        while !state.active_receivers.is_empty() {
-            let (id, ev) = poll_next_event(state).await.unwrap();
-            match ev {
-                Some(event) => state.handle_event(id, event),
-                None => state.handle_stream_closed(id),
+    async fn drain_all(
+        state: &mut WorkerState,
+        discovery_rx: &mut mpsc::UnboundedReceiver<DiscoveryDone>,
+    ) {
+        while !state.active_receivers.is_empty() || state.latest_discovery_op.is_some() {
+            if state.latest_discovery_op.is_some() {
+                if let Some((op_id, result)) = discovery_rx.recv().await {
+                    state.handle_discovery_result(op_id, result);
+                }
+            } else {
+                let (id, ev) = poll_next_event(state).await.unwrap();
+                match ev {
+                    Some(event) => state.handle_event(id, event),
+                    None => state.handle_stream_closed(id),
+                }
             }
         }
     }
 
-    fn test_handle(engine: Arc<dyn Engine>) -> EngineHandle {
-        Arc::new(RwLock::new(engine))
+    fn test_state(
+        engine: Arc<dyn Engine>,
+        sink: Arc<dyn UiSink>,
+        discover: DiscoverFn,
+    ) -> (WorkerState, mpsc::UnboundedReceiver<DiscoveryDone>) {
+        let (discovery_tx, discovery_rx) = mpsc::unbounded_channel();
+        let state = WorkerState::new(Arc::new(RwLock::new(engine)), sink, discover, discovery_tx);
+        (state, discovery_rx)
     }
 
     #[tokio::test]
     async fn load_and_select_instances_tracks_current_instance() {
         let sink = Arc::new(RecordingSink::new());
-        let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
-        let mut state = WorkerState::new(test_handle(engine), sink.clone());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
 
         state.handle_command(ControllerCommand::LoadInstances);
         assert_eq!(state.active_receivers.len(), 1);
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         assert!(state.active_receivers.is_empty());
 
         state.handle_command(ControllerCommand::SelectInstance("prism".into()));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         let updates = sink.take();
         let last_inst = updates
             .iter()
@@ -832,18 +968,21 @@ mod tests {
     #[tokio::test]
     async fn mod_update_check_target_versions_and_checkbox_toggles() {
         let sink = Arc::new(RecordingSink::new());
-        let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
-        let mut state = WorkerState::new(test_handle(engine), sink.clone());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
 
         state.handle_command(ControllerCommand::LoadInstances);
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         state.handle_command(ControllerCommand::SelectInstance("prism".into()));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         sink.take();
 
         // Initial check for 1.20.1: sodium available (checked), lithium current, oldmap no-build
         state.handle_command(ControllerCommand::SelectTargetVersion("1.21.4".into()));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
 
         let updates = sink.take();
         let mods_view = updates
@@ -886,10 +1025,11 @@ mod tests {
     #[tokio::test]
     async fn engine_error_surfaces_in_banner_and_home_error_state() {
         let sink = Arc::new(RecordingSink::new());
-        let mut state = WorkerState::new(test_handle(Arc::new(FailingEngine)), sink.clone());
+        let (mut state, mut disc_rx) =
+            test_state(Arc::new(FailingEngine), sink.clone(), Arc::new(Vec::new));
 
         state.handle_command(ControllerCommand::LoadInstances);
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
 
         let updates = sink.take();
         assert!(updates.iter().any(|u| {
@@ -912,17 +1052,31 @@ mod tests {
     #[tokio::test]
     async fn switching_data_source_swaps_engine_and_resets_state() {
         let sink = Arc::new(RecordingSink::new());
-        let mut state =
-            WorkerState::new(test_handle(Arc::new(MockEngine::default())), sink.clone());
+        let discovered = Instance {
+            id: "game-discovered".into(),
+            name: "Prism Fabric".into(),
+            root: PathBuf::from("/tmp/fake-prism"),
+            launcher: Launcher::Prism,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.20.1".into(),
+                data_version: None,
+            },
+        };
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || vec![discovered.clone()]),
+        );
 
         state.handle_command(ControllerCommand::LoadInstances);
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         state.handle_command(ControllerCommand::SelectInstance("prism".into()));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         sink.take();
 
         state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         let updates = sink.take();
         assert!(updates
             .iter()
@@ -935,12 +1089,13 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        assert!(real_instances.items.is_empty());
+        assert_eq!(real_instances.items.len(), 1);
+        assert_eq!(real_instances.items[0].id, "game-discovered");
         assert!(!real_instances.has_current);
 
         // Switch back to demo mode
         state.handle_command(ControllerCommand::SelectDataSource(DataSource::Demo));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         let updates = sink.take();
         assert!(updates
             .iter()

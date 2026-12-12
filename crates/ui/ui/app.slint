@@ -219,6 +219,7 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.home: HomeScreen {
                     width: 100%;
                     height: 100%;
+                    data-source: root.data-source;
                     instances: root.instances;
                     loading: root.instances-loading;
                     load-error: root.instances-error;
