@@ -78,6 +78,46 @@ commands can interleave, so keep each receiver with its request.
    a report with failures. ListSnapshots returns persistent summaries.
    Undo restores unchanged files and reports conflicts. MockEngine simulates recovery.
 
+## RealEngine filesystem event sequences
+
+Read each row from left to right. Backup, Execute, Verify and Undo denote
+`Event::Stage` values. P* means zero or more `Event::Progress` events for the
+indicated actions. W* means zero or more `Warning::SymlinkSkipped` events.
+Completed and Error are terminal. Keep draining the same receiver after Report.
+
+| Case | Events in order |
+|---|---|
+| Execute succeeds | W* → Backup → Execute → P* → Verify → Report → Completed |
+| Action fails, continue_on_error true | W* → Backup → Execute → P* including later attempts → Verify → Report → Error |
+| Action fails, continue_on_error false | W* → Backup → Execute → P* through first failure → Verify → Report → Error |
+| Cancellation by receiver drop | Any observed prefix → receiver dropped. No further events can be received |
+| Invalid plan or ordinary preflight refusal | Error |
+| GameRunning refusal on execute or undo | Warning(GameRunning) → Error |
+| Backup fails before directory allocation | W* → Backup → Error |
+| Backup fails after directory allocation | W* → Backup → Report → Error |
+| Fatal I/O after backup | W* → Backup → Execute → P* → Verify if reached → Report → Error |
+| Undo succeeds | Undo → P* → Verify → Report → Completed |
+| Undo has conflicts | Undo → P* for restored records only → Verify → Report → Error |
+| Repeated fully completed undo | Undo → Verify → Report with empty completed and failed lists → Completed |
+
+Once Execute creates a snapshot directory, it emits exactly one Report with
+the ID before either terminal event on a connected stream. Report.failed
+lists action failures. A store-level error may have no associated action, so
+inspect Error even if that list is empty. An ID alone does not guarantee
+recoverability. Check ListSnapshots and can_undo before offering recovery.
+Fatal errors stop work regardless of continue_on_error. Final verification
+checks all applied records. Undo opens an existing snapshot and can fail before
+Undo starts (Error only) or terminate on a store error during Undo (Error after
+the progress so far). The guarantee covers runs that create a snapshot.
+
+During copies each streamed block emits byte progress. Intermediate records
+emit item progress. Each successful action ends with byte and item totals.
+Undo emits byte then item progress per restored record. Failed attempts can
+emit partial progress. Cancellation unwinds the in-flight copy when observed.
+Use a fresh ListSnapshots request after the worker releases the store lock.
+A process crash cannot deliver events. The [recovery rules](STAGE-1.md#manifest-recovery)
+explain which changes undo can recover.
+
 ## Shared contract v0.4
 
 [carryover-types 0.4.0](crates/types/src/lib.rs) changes the JSON format.
