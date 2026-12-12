@@ -25,6 +25,14 @@ impl Store {
         events: &dyn Events,
     ) -> Result<Report, EngineError> {
         let preview = prepare(instances, plan).map_err(|_| EngineError::InvalidPlan)?;
+        events.start(
+            preview.resolved.len() as u64,
+            preview
+                .records
+                .iter()
+                .filter_map(|r| r.after.as_ref())
+                .fold(0u64, |n, d| n.saturating_add(d.bytes)),
+        );
         if preview.fingerprint != plan.fingerprint {
             return Err(EngineError::InvalidPlan);
         }
@@ -82,7 +90,8 @@ impl Store {
             check_cancel(events)?;
             events.emit(Event::Stage(Stage::Execute));
             let mut start = 0;
-            while start < m.records.len() && !events.cancelled() {
+            while start < m.records.len() && !events.stop_requested() {
+                events.boundary();
                 let id = m.records[start].action_id.clone();
                 active = Some(id.clone());
                 let end = start
@@ -197,6 +206,11 @@ impl Store {
                     }
                     Err(error) => {
                         m.failed.push(FailedAction {
+                            kind: if error.to_string().contains("verification") {
+                                FailureKind::VerificationFailed
+                            } else {
+                                FailureKind::Failed
+                            },
                             action_id: id.clone(),
                             reason: error.to_string(),
                         });
@@ -217,6 +231,7 @@ impl Store {
                         m.completed.retain(|id| id != &r.action_id);
                         if !m.failed.iter().any(|f| f.action_id == r.action_id) {
                             m.failed.push(FailedAction {
+                                kind: FailureKind::VerificationFailed,
                                 action_id: r.action_id.clone(),
                                 reason: e.to_string(),
                             });
@@ -231,6 +246,7 @@ impl Store {
             if !m.failed.iter().any(|f| f.action_id == action_id) {
                 m.completed.retain(|id| *id != action_id);
                 m.failed.push(FailedAction {
+                    kind: FailureKind::Failed,
                     action_id,
                     reason: error.to_string(),
                 });

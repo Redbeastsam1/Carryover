@@ -78,7 +78,14 @@ impl Fixture {
         plan
     }
     async fn events(&self, cmd: EngineCommand) -> Vec<Event> {
+        let stream_op = matches!(
+            cmd,
+            EngineCommand::Execute { .. } | EngineCommand::Undo { .. }
+        );
         let mut stream = self.engine.submit(cmd);
+        if stream_op {
+            assert!(matches!(stream.recv().await, Some(Event::Started { .. })));
+        }
         let mut result = vec![];
         while let Some(event) = stream.recv().await {
             result.push(event)
@@ -119,7 +126,7 @@ async fn stages_results_and_conflicted_undo() {
     assert_eq!(report.completed, ["a"]);
     assert!(progress.iter().all(|e| matches!(e, Event::Progress { .. })));
     for unit in [ProgressUnit::Bytes, ProgressUnit::Items] {
-        assert!(progress.iter().any(|e|matches!(e,Event::Progress{action_id,unit:u,done,total} if action_id=="a" && *u==unit && done==total && *done>0)));
+        assert!(progress.iter().any(|e|matches!(e,Event::Progress{action_id,unit:u,done,total,..} if action_id=="a" && *u==unit && done==total && *done>0)));
     }
     let id = report.snapshot_id.clone().unwrap();
     let list = f.events(EngineCommand::ListSnapshots).await;
@@ -129,7 +136,7 @@ async fn stages_results_and_conflicted_undo() {
     fs::write(f.dst.join("a"), b"user edit").unwrap();
     let undo = f.events(EngineCommand::Undo { snapshot_id: id }).await;
     assert!(
-        matches!(undo.as_slice(),[Event::Stage(Stage::Undo),Event::Stage(Stage::Verify),Event::Report(r),Event::Error(_)] if r.failed[0].action_id=="a" && r.completed.is_empty())
+        matches!(undo.as_slice(),[Event::Stage(Stage::Undo),Event::Stage(Stage::Verify),Event::Report(r),Event::Error(_)] if r.failed[0].kind==FailureKind::UndoConflict && r.failed[0].action_id=="a" && r.completed.is_empty())
     );
     assert_eq!(fs::read(f.dst.join("a")).unwrap(), b"user edit");
 }
@@ -146,6 +153,7 @@ async fn drop_during_directory_copy_preserves_finished_action() {
     fs::write(f.src.join("last"), b"never").unwrap();
     let plan = f.plan(&["first", "group", "last"]);
     let mut stream = f.engine.submit(execute(plan));
+    assert!(matches!(stream.recv().await, Some(Event::Started { .. })));
     assert_eq!(stream.recv().await, Some(Event::Stage(Stage::Backup)));
     assert_eq!(stream.recv().await, Some(Event::Stage(Stage::Execute)));
     loop {
@@ -243,6 +251,7 @@ async fn action_failure_reports_before_error_in_both_modes() {
             plan,
             continue_on_error: keep,
         });
+        assert!(matches!(stream.recv().await, Some(Event::Started { .. })));
         assert_eq!(stream.recv().await, Some(Event::Stage(Stage::Backup)));
         assert_eq!(stream.recv().await, Some(Event::Stage(Stage::Execute)));
         // The two-slot channel will block during the first large file.
@@ -288,6 +297,7 @@ async fn backup_failure_after_allocation_reports_snapshot() {
         std::os::unix::fs::symlink("../a", f.src.join(format!("dir/{i}"))).unwrap();
     }
     let mut rx = f.engine.submit(execute(f.plan(&["dir", "a"])));
+    assert!(matches!(rx.recv().await, Some(Event::Started { .. })));
     assert!(matches!(
         rx.recv().await,
         Some(Event::Warning(Warning::SymlinkSkipped { .. }))
@@ -308,4 +318,81 @@ async fn backup_failure_after_allocation_reports_snapshot() {
     assert!(matches!(rx.recv().await, Some(Event::Error(_))));
     assert_eq!(rx.recv().await, None);
     assert_eq!(fs::read(f.dst.join("a")).unwrap(), b"changed");
+}
+
+#[tokio::test]
+async fn cancel_keeps_report_and_deletion_requires_confirmation() {
+    let f = Fixture::new();
+    fs::write(f.src.join("one"), vec![3; 524288]).unwrap();
+    fs::write(f.src.join("two"), b"later").unwrap();
+    let mut stream = f.engine.submit(execute(f.plan(&["one", "two"])));
+    let Some(Event::Started {
+        operation_id,
+        total_actions: 2,
+        total_bytes: 524293,
+    }) = stream.recv().await
+    else {
+        panic!("missing totals")
+    };
+    while !matches!(stream.recv().await.unwrap(), Event::Progress { .. }) {}
+    assert_eq!(
+        f.events(EngineCommand::Cancel { operation_id }).await,
+        [Event::Completed]
+    );
+    let mut last = 0;
+    let id = loop {
+        match stream.recv().await.unwrap() {
+            Event::Progress { bytes_done, .. } => {
+                assert!(last <= bytes_done);
+                last = bytes_done;
+            }
+            Event::Stage(Stage::Verify) => {}
+            Event::Report(r) => {
+                assert_eq!(r.completed, ["one"]);
+                break r.snapshot_id.unwrap();
+            }
+            e => panic!("{e:?}"),
+        }
+    };
+    assert_eq!(last, 524288);
+    assert!(matches!(stream.recv().await, Some(Event::Error(_))));
+    assert_eq!(stream.recv().await, None);
+    let delete = |force| EngineCommand::DeleteSnapshot {
+        snapshot_id: id.clone(),
+        force,
+    };
+    assert!(matches!(
+        f.events(delete(false)).await.as_slice(),
+        [Event::Error(_)]
+    ));
+    assert!(matches!(
+        f.events(EngineCommand::DeleteSnapshot {
+            snapshot_id: "../dst".into(),
+            force: true
+        })
+        .await
+        .as_slice(),
+        [Event::Error(_)]
+    ));
+    assert!(f.dst.join("one").is_file());
+    assert!(!f.dst.join("two").exists());
+    f.events(EngineCommand::Undo {
+        snapshot_id: id.clone(),
+    })
+    .await;
+    assert_eq!(f.events(delete(false)).await, [Event::Completed]);
+    assert!(!f.store.join(id).exists());
+    let result = f.events(execute(f.plan(&["two"]))).await;
+    let [.., Event::Report(report), Event::Completed] = result.as_slice() else {
+        panic!()
+    };
+    assert_eq!(
+        f.events(EngineCommand::DeleteSnapshot {
+            snapshot_id: report.snapshot_id.clone().unwrap(),
+            force: true
+        })
+        .await,
+        [Event::Completed]
+    );
+    assert!(f.dst.join("two").exists());
 }

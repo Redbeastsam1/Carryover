@@ -101,6 +101,11 @@ mod undo;
 pub trait Events {
     fn emit(&self, event: Event);
     fn cancelled(&self) -> bool;
+    fn boundary(&self) {}
+    fn stop_requested(&self) -> bool {
+        self.cancelled()
+    }
+    fn start(&self, _actions: u64, _bytes: u64) {}
 }
 
 fn check_cancel(events: &dyn Events) -> io::Result<()> {
@@ -120,6 +125,7 @@ fn game_locks(dir: &Dir, events: &dyn Events) -> io::Result<Vec<std::fs::File>> 
 
 fn progress(events: &dyn Events, id: &str, unit: ProgressUnit, done: u64, total: u64) {
     events.emit(Event::Progress {
+        bytes_done: 0,
         action_id: id.to_owned(),
         unit,
         done,

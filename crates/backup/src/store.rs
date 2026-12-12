@@ -251,3 +251,23 @@ impl Manifest {
         )
     }
 }
+
+impl Store {
+    pub fn delete(&self, id: &str, force: bool) -> Result<(), EngineError> {
+        if !valid_id(id) {
+            return Err(EngineError::UnknownSnapshot(id.into()));
+        }
+        let (dir, _lock) = self.open(false).map_err(failure)?;
+        let meta = inspect(&dir, Path::new(id)).map_err(failure)?;
+        if !meta.is_some_and(|m| m.is_dir()) {
+            return Err(EngineError::UnknownSnapshot(id.into()));
+        }
+        if !force {
+            let (m, _) = load(&dir, id).map_err(failure)?;
+            if m.records.iter().any(|r| r.state.needs_undo()) {
+                return Err(failure("snapshot has outstanding changes"));
+            }
+        }
+        dir.remove_dir_all(id).map_err(failure)
+    }
+}

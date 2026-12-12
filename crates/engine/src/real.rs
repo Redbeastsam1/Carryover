@@ -1,9 +1,10 @@
 //! Backend for explicitly registered game roots.
-use super::Engine;
+use super::{Engine, Operation, Operations};
 use carryover_types::{
     EngineCommand, EngineError, Event, Instance, McVersion, ModInfo, UpdateStatus,
 };
 use providers::{Http, ModrinthClient, Provider, RustlsHttp};
+use std::cell::Cell;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,6 +15,7 @@ pub struct RealEngine<H = RustlsHttp> {
     instances: Arc<[Instance]>,
     client: Arc<ModrinthClient<H>>,
     store: Option<backup::Store>,
+    ops: Operations,
 }
 
 impl RealEngine {
@@ -48,19 +50,59 @@ impl<H: Http> RealEngine<H> {
     pub fn with_http(instances: Vec<Instance>, http: H) -> Self {
         Self {
             store: None,
+            ops: Operations::default(),
             instances: instances.into(),
             client: Arc::new(ModrinthClient::new(http)),
         }
     }
 }
 
-struct Sink(mpsc::Sender<Event>);
+struct Sink {
+    tx: mpsc::Sender<Event>,
+    op: Operation,
+    started: Cell<bool>,
+    bytes: Cell<u64>,
+    last: Cell<u64>,
+    undo: bool,
+}
 impl backup::Events for Sink {
-    fn emit(&self, event: Event) {
-        let _ = self.0.blocking_send(event);
+    fn start(&self, actions: u64, bytes: u64) {
+        if !self.started.replace(true) {
+            let _ = self.tx.blocking_send(self.op.start(actions, bytes));
+        }
+    }
+    fn emit(&self, mut event: Event) {
+        if let Event::Progress {
+            unit,
+            done,
+            bytes_done,
+            ..
+        } = &mut event
+        {
+            if *unit == carryover_types::ProgressUnit::Bytes {
+                let previous = if self.undo {
+                    0
+                } else {
+                    self.last.replace(*done)
+                };
+                self.bytes.set(
+                    self.bytes
+                        .get()
+                        .saturating_add(done.saturating_sub(previous)),
+                );
+            }
+            *bytes_done = self.bytes.get();
+        }
+        let _ = self.tx.blocking_send(event);
+    }
+    fn boundary(&self) {
+        self.last.set(0);
     }
     fn cancelled(&self) -> bool {
-        self.0.is_closed()
+        self.tx.is_closed()
+    }
+    fn stop_requested(&self) -> bool {
+        self.cancelled() || self.op.cancelled()
     }
 }
 
@@ -84,6 +126,9 @@ fn disk_command(
         EngineCommand::Undo { snapshot_id } => {
             store.undo(instances, &snapshot_id, sink).map(Event::Report)
         }
+        EngineCommand::DeleteSnapshot { snapshot_id, force } => {
+            store.delete(&snapshot_id, force).map(|_| Event::Completed)
+        }
         EngineCommand::ListSnapshots => store.list(instances).map(Event::Snapshots),
         _ => Err(EngineError::InvalidPlan),
     }
@@ -92,21 +137,41 @@ fn disk_command(
 impl<H: Http> Engine for RealEngine<H> {
     fn submit(&self, command: EngineCommand) -> Receiver<Event> {
         let (tx, rx) = mpsc::channel(2);
+        if let EngineCommand::Cancel { operation_id } = command {
+            let _ = tx.try_send(self.ops.cancel(&operation_id));
+            return rx;
+        }
         let instances = self.instances.clone();
         if matches!(
             command,
             EngineCommand::Execute { .. }
                 | EngineCommand::Undo { .. }
+                | EngineCommand::DeleteSnapshot { .. }
                 | EngineCommand::ListSnapshots
         ) {
+            let op = self.ops.register();
             let store = self.store.clone();
             tokio::task::spawn_blocking(move || {
-                let sink = Sink(tx);
+                let stream = matches!(
+                    command,
+                    EngineCommand::Execute { .. } | EngineCommand::Undo { .. }
+                );
+                let sink = Sink {
+                    tx,
+                    op,
+                    started: Cell::default(),
+                    bytes: Cell::default(),
+                    last: Cell::default(),
+                    undo: matches!(command, EngineCommand::Undo { .. }),
+                };
                 let terminal = match disk_command(store, &instances, command, &sink) {
+                    Ok(Event::Completed) => Event::Completed,
                     Ok(event) => {
                         let failed = matches!(&event,Event::Report(r) if !r.failed.is_empty());
-                        let _ = sink.0.blocking_send(event);
-                        if failed {
+                        let _ = sink.tx.blocking_send(event);
+                        if sink.op.cancelled() {
+                            Event::Error(EngineError::Failed("cancelled".into()))
+                        } else if failed {
                             Event::Error(EngineError::Failed(
                                 "one or more actions failed; see report".into(),
                             ))
@@ -116,7 +181,10 @@ impl<H: Http> Engine for RealEngine<H> {
                     }
                     Err(e) => Event::Error(e),
                 };
-                let _ = sink.0.blocking_send(terminal);
+                if stream {
+                    backup::Events::start(&sink, 0, 0);
+                }
+                let _ = sink.tx.blocking_send(terminal);
             });
             return rx;
         }

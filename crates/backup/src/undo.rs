@@ -104,6 +104,17 @@ impl Store {
     ) -> io::Result<Report> {
         let (dir, _guard) = self.open(false)?;
         let (mut manifest, snap) = store::load(&dir, id)?;
+        let active_records = manifest.records.iter().filter(|r| r.state.needs_undo());
+        events.start(
+            active_records
+                .clone()
+                .map(|r| &r.action_id)
+                .collect::<BTreeSet<_>>()
+                .len() as u64,
+            active_records
+                .filter_map(|r| r.before.as_ref())
+                .fold(0u64, |n, d| n.saturating_add(d.bytes)),
+        );
         self.location(&manifest.source_root, &manifest.destination_root)?;
         let dst = manifest.destination(instances)?;
         let _locks = game_locks(&dst, events)?;
@@ -117,7 +128,7 @@ impl Store {
             if !record.state.needs_undo() {
                 continue;
             }
-            if active.as_ref() != Some(&record.action_id) && events.cancelled() {
+            if active.as_ref() != Some(&record.action_id) && events.stop_requested() {
                 break;
             }
             let action = record.action_id.clone();
@@ -135,6 +146,7 @@ impl Store {
                 Err(e) => {
                     failed.insert(action.clone());
                     result.failed.push(FailedAction {
+                        kind: FailureKind::UndoConflict,
                         action_id: action,
                         reason: format!("{path:?}: {e}"),
                     });
