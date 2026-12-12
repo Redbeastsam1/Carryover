@@ -6,8 +6,14 @@ async fn events(cmd: EngineCommand) -> Vec<Event> {
 }
 
 async fn collect(engine: &MockEngine, cmd: EngineCommand) -> Vec<Event> {
-    let mut rx = engine.submit(cmd);
+    let mut rx = engine.submit(cmd.clone());
     let mut result = vec![];
+    if matches!(
+        cmd,
+        EngineCommand::Execute { .. } | EngineCommand::Undo { .. }
+    ) {
+        assert!(matches!(rx.recv().await, Some(Event::Started { .. })));
+    }
     while let Some(e) = rx.recv().await {
         result.push(e)
     }
@@ -63,6 +69,7 @@ async fn review_and_execute() {
         assert_eq!(
             event,
             &Event::Progress {
+                bytes_done: bytes,
                 action_id: expected.id.clone(),
                 done: bytes,
                 total: expected.size_bytes,

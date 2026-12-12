@@ -1,6 +1,8 @@
 //! Each submission owns its event stream. Submit from a Tokio runtime.
+mod operation;
 mod real;
 use carryover_types::*;
+use operation::{Operation, Operations};
 pub use real::RealEngine;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -13,6 +15,8 @@ pub trait Engine: Send + Sync {
 
 #[derive(Default, Clone)]
 pub struct MockEngine {
+    ops: Operations,
+    snapshot: Arc<std::sync::atomic::AtomicU8>,
     settings: Arc<Mutex<Settings>>,
     failure: Option<String>,
 }
@@ -30,6 +34,10 @@ impl MockEngine {
 impl Engine for MockEngine {
     fn submit(&self, command: EngineCommand) -> Receiver<Event> {
         let (tx, rx) = mpsc::channel(16);
+        if let EngineCommand::Cancel { operation_id } = command {
+            let _ = tx.try_send(self.ops.cancel(&operation_id));
+            return rx;
+        }
         let engine = self.clone();
         tokio::spawn(async move {
             tracing::debug!("processing mock command");
@@ -307,6 +315,7 @@ fn plan(request: PlanRequest) -> Result<Plan, EngineError> {
 
 async fn run_actions(
     engine: &MockEngine,
+    op: &Operation,
     actions: &[Action],
     continue_on_error: bool,
     tx: &Sender<Event>,
@@ -317,12 +326,14 @@ async fn run_actions(
         completed: vec![],
         failed: vec![],
     };
+    let mut bytes = 0;
     for action in actions.iter().filter(|a| a.selected) {
-        if tx.is_closed() {
+        if tx.is_closed() || op.cancelled() {
             break;
         }
         if engine.failure.as_ref() == Some(&action.id) {
             report.failed.push(FailedAction {
+                kind: FailureKind::Failed,
                 action_id: action.id.clone(),
                 reason: "simulated action failure".into(),
             });
@@ -335,6 +346,7 @@ async fn run_actions(
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
             let _ = tx
                 .send(Event::Progress {
+                    bytes_done: bytes + done,
                     action_id: action.id.clone(),
                     done,
                     total: action.size_bytes,
@@ -342,6 +354,7 @@ async fn run_actions(
                 })
                 .await;
         }
+        bytes += action.size_bytes;
         report.completed.push(action.id.clone());
     }
     report
@@ -352,8 +365,40 @@ async fn process(
     command: EngineCommand,
     tx: &Sender<Event>,
 ) -> Result<(), EngineError> {
+    use std::sync::atomic::Ordering::SeqCst;
     use EngineCommand::*;
+    let op = engine.ops.register();
+    match &command {
+        Execute { plan, .. } => {
+            let selected = plan
+                .actions
+                .iter()
+                .filter(|a| a.selected && a.kind != ActionKind::Skip);
+            let _ = tx
+                .send(op.start(
+                    selected.clone().count() as u64,
+                    selected.fold(0u64, |n, a| n.saturating_add(a.size_bytes)),
+                ))
+                .await;
+        }
+        Undo { .. } => {
+            let _ = tx.send(op.start(0, 0)).await;
+        }
+        _ => {}
+    }
     let event = match command {
+        Cancel { .. } => return Err(EngineError::InvalidPlan),
+        DeleteSnapshot { snapshot_id, force } => {
+            if snapshot_id != "mock-backup" || engine.snapshot.load(SeqCst) == 2 {
+                return Err(EngineError::UnknownSnapshot(snapshot_id));
+            }
+            if !force && engine.snapshot.load(SeqCst) == 0 {
+                return Err(EngineError::Failed("snapshot still active".into()));
+            }
+            engine.snapshot.store(2, SeqCst);
+            return Ok(());
+        }
+        ListSnapshots if engine.snapshot.load(SeqCst) == 2 => Event::Snapshots(vec![]),
         Instances => Event::Instances(instances()),
         Mods { instance } => Event::Mods(mods(&lookup(&instance)?, None)),
         CheckModUpdates {
@@ -368,7 +413,7 @@ async fn process(
             failed_count: 0,
             backup_bytes: 4200,
             written_bytes: 81_004_200,
-            can_undo: true,
+            can_undo: engine.snapshot.load(SeqCst) == 0,
         }]),
         GetSettings => Event::Settings(engine.settings.lock().unwrap().clone()),
         SetSettings(settings) => {
@@ -400,7 +445,9 @@ async fn process(
                     return Ok(());
                 }
             }
-            let mut report = run_actions(engine, &reviewed.actions, continue_on_error, tx).await;
+            engine.snapshot.store(0, SeqCst);
+            let mut report =
+                run_actions(engine, &op, &reviewed.actions, continue_on_error, tx).await;
             let root = destination(&reviewed.request.to)?.root;
             for action in &reviewed.actions {
                 if report.completed.contains(&action.id) {
@@ -415,10 +462,13 @@ async fn process(
             Event::Report(report)
         }
         Undo { snapshot_id } => {
-            if snapshot_id != "mock-backup" {
+            if snapshot_id != "mock-backup" || engine.snapshot.load(SeqCst) == 2 {
                 return Err(EngineError::UnknownSnapshot(snapshot_id));
             }
             let _ = tx.send(Event::Stage(Stage::Undo)).await;
+            if !op.cancelled() {
+                engine.snapshot.store(1, SeqCst);
+            }
             Event::Report(Report {
                 resolved_destinations: Default::default(),
                 snapshot_id: Some(snapshot_id),
@@ -428,6 +478,9 @@ async fn process(
         }
     };
     let _ = tx.send(event).await;
+    if op.cancelled() {
+        return Err(EngineError::Failed("cancelled".into()));
+    }
     Ok(())
 }
 
@@ -448,7 +501,8 @@ mod tests {
         .unwrap();
         let (tx, mut rx) = mpsc::channel(1);
         let engine = MockEngine::default();
-        let run = run_actions(&engine, &preview.actions, false, &tx);
+        let op = engine.ops.register();
+        let run = run_actions(&engine, &op, &preview.actions, false, &tx);
         let cancel = async move {
             assert!(matches!(
                 rx.recv().await,
