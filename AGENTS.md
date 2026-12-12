@@ -11,7 +11,7 @@
 cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-## Contract v0.4.0
+## Contract v0.5.0
 
 - Use `cargo run -p carryover-cli -- instances` for the CLI smoke test. The binary is still `carryover`.
 - Preserve the plan fingerprint, request, warnings, action order and IDs through review. Only toggle selection on non-Skip actions. Reject stale plans before backup.
@@ -27,3 +27,5 @@ cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test
 - Run Execute and Undo checks only in temporary fixtures, including a separate temporary snapshot store. Never test writes against a live instance or the user's app data.
 - Keep action paths relative to registered disjoint roots. Skip nested links with SymlinkSkipped and keep session locks local. Preserve reviewed fingerprints and report actual CopyAs paths in resolved_destinations.
 - Treat can_undo as a hint. Recheck hashes before restoration and preserve external edits. Never auto-delete snapshots. Keep the [Stage 1 safety matrix](STAGE-1.md) current.
+- Emit Started first on Execute and Undo. Keep the original receiver open for Cancel, Report and the terminal event. Preserve cumulative bytes_done and structured failure kinds.
+- Delete only a validated snapshot directory. Require explicit confirmation for force. Preserve pending recovery data by default.

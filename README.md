@@ -87,18 +87,28 @@ Completed and Error are terminal. Keep draining the same receiver after Report.
 
 | Case | Events in order |
 |---|---|
-| Execute succeeds | W* → Backup → Execute → P* → Verify → Report → Completed |
-| Action fails, continue_on_error true | W* → Backup → Execute → P* including later attempts → Verify → Report → Error |
-| Action fails, continue_on_error false | W* → Backup → Execute → P* through first failure → Verify → Report → Error |
+| Execute succeeds | Started → W* → Backup → Execute → P* → Verify → Report → Completed |
+| Action fails, continue_on_error true | Started → W* → Backup → Execute → P* including later attempts → Verify → Report → Error |
+| Action fails, continue_on_error false | Started → W* → Backup → Execute → P* through first failure → Verify → Report → Error |
 | Cancellation by receiver drop | Any observed prefix → receiver dropped. No further events can be received |
-| Invalid plan or ordinary preflight refusal | Error |
-| GameRunning refusal on execute or undo | Warning(GameRunning) → Error |
-| Backup fails before directory allocation | W* → Backup → Error |
-| Backup fails after directory allocation | W* → Backup → Report → Error |
-| Fatal I/O after backup | W* → Backup → Execute → P* → Verify if reached → Report → Error |
-| Undo succeeds | Undo → P* → Verify → Report → Completed |
-| Undo has conflicts | Undo → P* for restored records only → Verify → Report → Error |
-| Repeated fully completed undo | Undo → Verify → Report with empty completed and failed lists → Completed |
+| Invalid plan or ordinary preflight refusal | Started → Error |
+| GameRunning refusal on execute or undo | Started → Warning(GameRunning) → Error |
+| Backup fails before directory allocation | Started → W* → Backup → Error |
+| Backup fails after directory allocation | Started → W* → Backup → Report → Error |
+| Fatal I/O after backup | Started → W* → Backup → Execute → P* → Verify if reached → Report → Error |
+| Undo succeeds | Started → Undo → P* → Verify → Report → Completed |
+| Undo has conflicts | Started → Undo → P* for restored records only → Verify → Report → Error |
+| Repeated fully completed undo | Started → Undo → Verify → Report with empty completed and failed lists → Completed |
+
+Started is first on Execute and Undo, even for invalid inputs (zero totals
+when validation cannot compute them). It supplies operation_id, total_actions
+and total_bytes. Progress.bytes_done is cumulative across the operation.
+Cancel with that ID receives Completed on its own stream. The original stream
+stops at an action boundary, verifies, emits Report and ends with Error
+(cancelled). Keep the receiver open. Dropping it remains a fallback.
+DeleteSnapshot defaults force to false. Outstanding changes including conflicts
+block removal unless explicitly confirmed with force. Success emits Completed.
+Failures carry FailureKind (Failed, VerificationFailed or UndoConflict).
 
 Once Execute creates a snapshot directory, it emits exactly one Report with
 the ID before either terminal event on a connected stream. Report.failed
@@ -118,9 +128,9 @@ Use a fresh ListSnapshots request after the worker releases the store lock.
 A process crash cannot deliver events. The [recovery rules](STAGE-1.md#manifest-recovery)
 explain which changes undo can recover.
 
-## Shared contract v0.4
+## Shared contract v0.5
 
-[carryover-types 0.4.0](crates/types/src/lib.rs) changes the JSON format.
+[carryover-types 0.5.0](crates/types/src/lib.rs) changes the JSON format.
 Regenerate earlier plans. The foundation handoff describes the original v0.1 API.
 The following capabilities are
 available through the engine API even when there is no CLI or UI control.
