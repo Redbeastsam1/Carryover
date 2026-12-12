@@ -77,7 +77,14 @@ pub(crate) fn publish(
     let parent = dir.open_dir(parent)?;
     let name = Path::new(path.file_name().ok_or_else(|| bad("missing filename"))?);
     let temp = PathBuf::from(format!(".carryover-tmp-{}", uuid::Uuid::new_v4()));
-    let handle = parent.open_with(&temp, OpenOptions::new().create_new(true).write(true))?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let handle = parent.open_with(&temp, &options)?;
     let tmp = Temporary {
         parent: &parent,
         name: temp,

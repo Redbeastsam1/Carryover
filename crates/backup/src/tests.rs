@@ -422,3 +422,92 @@ fn generated_tree_roundtrips() {
         assert_eq!(tree(f.dst()), dst);
     }
 }
+
+#[test]
+fn world_copy_leaves_session_locks_local() {
+    let f = Fixture::new();
+    let world = "saves/world";
+    for root in [f.src(), f.dst()] {
+        write(&root.join(world).join("session.lock"), b"local");
+    }
+    write(&f.src().join(world).join("level.dat"), b"world");
+    let before = tree(f.dst());
+    let p = f.plan(vec![copy(world)]);
+    let report = f.execute(&p).unwrap();
+    assert_eq!(report.completed, [world]);
+    assert_eq!(f.store.list(&f.roots).unwrap()[0].backup_bytes, 0);
+    f.undo(&report.snapshot_id.unwrap());
+    assert_eq!(tree(f.dst()), before);
+}
+
+struct OnStage<F>(F);
+impl<F: Fn(Stage)> Events for OnStage<F> {
+    fn emit(&self, event: Event) {
+        if let Event::Stage(stage) = event {
+            (self.0)(stage);
+        }
+    }
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn changed_second_preimage_aborts_entire_backup() {
+    let f = Fixture::new();
+    for name in ["a", "b"] {
+        write(&f.src().join(name), b"new");
+        write(&f.dst().join(name), b"old");
+    }
+    let p = f.plan(vec![copy("a"), copy("b")]);
+    let sink = OnStage(|stage| {
+        assert_eq!(stage, Stage::Backup);
+        write(&f.dst().join("b"), b"external edit");
+    });
+    assert!(f.store.execute(&f.roots, &p, true, &sink).is_err());
+    assert_eq!(fs::read(f.dst().join("a")).unwrap(), b"old");
+    assert_eq!(fs::read(f.dst().join("b")).unwrap(), b"external edit");
+}
+
+#[test]
+fn final_verification_reports_all_external_changes() {
+    let f = Fixture::new();
+    let p = f.plan(
+        ["a", "b"]
+            .map(|name| action(name, ActionKind::WriteFile { content: vec![1] }))
+            .into(),
+    );
+    let sink = OnStage(|stage| {
+        if stage == Stage::Verify {
+            for name in ["a", "b"] {
+                write(&f.dst().join(name), b"external edit");
+            }
+        }
+    });
+    let result = f.store.execute(&f.roots, &p, true, &sink).unwrap();
+    assert!(result.completed.is_empty());
+    assert_eq!(result.failed.len(), 2);
+    let before = tree(f.dst());
+    assert_eq!(f.undo(&result.snapshot_id.unwrap()).failed.len(), 2);
+    assert_eq!(tree(f.dst()), before);
+}
+
+#[test]
+fn undo_rejects_manifest_escape_and_invalid_id() {
+    let f = Fixture::new();
+    write(&f.src().join("a"), b"file");
+    let id = f
+        .execute(&f.plan(vec![copy("a")]))
+        .unwrap()
+        .snapshot_id
+        .unwrap();
+    let path = f.store.path.join(&id).join("manifest.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    json["records"][0]["destination"] = "../source/a".into();
+    fs::write(path, serde_json::to_vec(&json).unwrap()).unwrap();
+    for invalid in ["../source", &id] {
+        assert!(f.store.undo(&f.roots, invalid, &f).is_err());
+    }
+    assert_eq!(tree(f.src()), tree(f.dst()));
+    assert!(f.src().join("a").exists());
+}

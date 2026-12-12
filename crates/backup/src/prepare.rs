@@ -163,6 +163,10 @@ impl Builder<'_> {
                     });
                     continue;
                 }
+                // World locks are local to a running game and never portable.
+                if key(Path::new(&name))? == "SESSION.LOCK" {
+                    continue;
+                }
                 self.expand(a, &child, &dst.join(name))?;
             }
         }

@@ -155,6 +155,7 @@ impl Store {
                     m.records[i].applied = true;
                     m.save(&snap)?;
                     m.records[i].verify(&dst)?;
+                    check_cancel(events)?;
                     if i + 1 < end {
                         progress(
                             events,

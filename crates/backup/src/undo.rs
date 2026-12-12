@@ -99,7 +99,7 @@ impl Store {
         id: &str,
         events: &dyn Events,
     ) -> io::Result<Report> {
-        let (dir, _guard) = self.open()?;
+        let (dir, _guard) = self.open(false)?;
         let (mut manifest, snap) = store::load(&dir, id)?;
         self.location(&manifest.source_root, &manifest.destination_root)?;
         let dst = manifest.destination(instances)?;
@@ -108,15 +108,17 @@ impl Store {
         events.emit(Event::Stage(Stage::Undo));
         let mut restored = BTreeSet::new();
         let mut failed = BTreeSet::new();
+        let mut active = None;
         for i in (0..manifest.records.len()).rev() {
             let record = &mut manifest.records[i];
             if !record.applied || record.undone {
                 continue;
             }
-            if events.cancelled() {
+            if active.as_ref() != Some(&record.action_id) && events.cancelled() {
                 break;
             }
             let action = record.action_id.clone();
+            active = Some(action.clone());
             let path = record.destination.clone();
             let bytes = record.before.as_ref().map_or(0, |h| h.bytes);
             match record.restore(&dst, &snap) {

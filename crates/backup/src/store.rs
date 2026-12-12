@@ -54,13 +54,13 @@ impl Store {
         Ok(base)
     }
 
-    pub(super) fn open(&self) -> io::Result<(Dir, std::fs::File)> {
+    pub(super) fn open(&self, create: bool) -> io::Result<(Dir, std::fs::File)> {
         let dir = anchor(&root(&self.path)?)?;
         inspect(&dir, Path::new("store.lock"))?;
         let lock = dir
             .open_with(
                 "store.lock",
-                OpenOptions::new().read(true).write(true).create(true),
+                OpenOptions::new().read(true).write(true).create(create),
             )?
             .into_std();
         lock.try_lock().map_err(io::Error::from)?;
@@ -74,7 +74,7 @@ impl Store {
         self.location(&preview.source, &preview.destination)?;
         fs::create_dir_all(&self.path)?;
         self.location(&preview.source, &preview.destination)?;
-        let (dir, lock) = self.open()?;
+        let (dir, lock) = self.open(true)?;
         let id = Uuid::new_v4().to_string();
         dir.create_dir(&id)?;
         let snapshot = dir.open_dir(&id)?;
