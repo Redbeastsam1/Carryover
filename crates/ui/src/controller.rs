@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::task::Poll;
 use std::thread::JoinHandle;
 
@@ -8,12 +8,13 @@ use carryover_types::{
     EngineCommand, EngineError, Event, Instance, InstanceId, Launcher, Loader, McVersion, ModInfo,
     UpdateStatus,
 };
-use engine::Engine;
+use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
 
-use crate::{ModStatusKind, Screen};
+use crate::{DataSource, ModStatusKind, Screen};
 
 pub type OpId = u64;
+pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceView {
@@ -62,6 +63,7 @@ pub struct ModsView {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiUpdate {
     ScreenChanged(Screen),
+    DataSourceChanged(DataSource),
     Error(Option<String>),
     Instances(InstancesView),
     Mods(ModsView),
@@ -74,6 +76,7 @@ pub trait UiSink: Send + Sync + 'static {
 #[derive(Debug)]
 pub enum ControllerCommand {
     Navigate(Screen),
+    SelectDataSource(DataSource),
     DismissError,
     LoadInstances,
     CancelInstancesLoad,
@@ -99,12 +102,14 @@ struct ActiveOperation {
 }
 
 struct WorkerState {
-    engine: Arc<dyn Engine>,
+    engine: EngineHandle,
+    mock_engine: Arc<dyn Engine>,
     sink: Arc<dyn UiSink>,
     active_receivers: HashMap<OpId, ActiveOperation>,
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
+    data_source: DataSource,
 
     instances: Vec<Instance>,
     instances_loading: bool,
@@ -123,14 +128,17 @@ struct WorkerState {
 }
 
 impl WorkerState {
-    fn new(engine: Arc<dyn Engine>, sink: Arc<dyn UiSink>) -> Self {
+    fn new(engine: EngineHandle, sink: Arc<dyn UiSink>) -> Self {
+        let mock_engine = Arc::clone(&*engine.read().unwrap());
         Self {
             engine,
+            mock_engine,
             sink,
             active_receivers: HashMap::new(),
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
+            data_source: DataSource::Demo,
             instances: Vec::new(),
             instances_loading: false,
             instances_error: None,
@@ -150,10 +158,51 @@ impl WorkerState {
     fn submit(&mut self, kind: OpKind, command: EngineCommand) -> OpId {
         let op_id = self.next_op_id;
         self.next_op_id += 1;
-        let rx = self.engine.submit(command);
+        let engine = Arc::clone(&*self.engine.read().unwrap());
+        let rx = engine.submit(command);
         self.active_receivers
             .insert(op_id, ActiveOperation { kind, rx });
         op_id
+    }
+
+    fn swap_engine(&mut self, new_engine: Arc<dyn Engine>) {
+        *self.engine.write().unwrap() = new_engine;
+    }
+
+    fn switch_data_source(&mut self, source: DataSource) {
+        if self.data_source == source {
+            return;
+        }
+        let next_engine: Arc<dyn Engine> = match source {
+            DataSource::Demo => Arc::clone(&self.mock_engine),
+            DataSource::MyFolders => match RealEngine::new(Vec::new()) {
+                Ok(real) => Arc::new(real),
+                Err(err) => {
+                    self.report_error(err);
+                    return;
+                }
+            },
+        };
+        self.data_source = source;
+        self.swap_engine(next_engine);
+        self.instances.clear();
+        self.instances_loading = false;
+        self.instances_error = None;
+        self.latest_instances_op = None;
+        self.current_instance_id = None;
+        self.known_versions = default_known_versions(&[]);
+        self.selected_target_version = None;
+        self.mods.clear();
+        self.checked_mods.clear();
+        self.mods_loading = false;
+        self.mods_error = None;
+        self.latest_mods_op = None;
+        self.mods_loaded_for = None;
+
+        self.sink.dispatch(UiUpdate::DataSourceChanged(source));
+        self.emit_instances();
+        self.emit_mods();
+        self.handle_command(ControllerCommand::LoadInstances);
     }
 
     fn current_instance(&self) -> Option<&Instance> {
@@ -314,6 +363,9 @@ impl WorkerState {
                         }
                     }
                 }
+            }
+            ControllerCommand::SelectDataSource(source) => {
+                self.switch_data_source(source);
             }
             ControllerCommand::DismissError => {
                 self.sink.dispatch(UiUpdate::Error(None));
@@ -543,16 +595,20 @@ pub fn format_mod_status(status: &UpdateStatus) -> (String, ModStatusKind, Strin
     }
 }
 
-/// App-level controller owning the engine, tokio worker thread, and active event receivers.
+/// App-level controller owning a swappable engine handle, tokio worker thread, and active event receivers.
 pub struct AppController {
     #[allow(dead_code)]
-    engine: Arc<dyn Engine>,
+    engine: EngineHandle,
     cmd_tx: Option<mpsc::UnboundedSender<ControllerCommand>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl AppController {
-    pub fn new(engine: Arc<dyn Engine>, sink: Arc<dyn UiSink>) -> Result<Self, std::io::Error> {
+    pub fn new(
+        initial_engine: Arc<dyn Engine>,
+        sink: Arc<dyn UiSink>,
+    ) -> Result<Self, std::io::Error> {
+        let engine = Arc::new(RwLock::new(initial_engine));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let worker_engine = Arc::clone(&engine);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -561,7 +617,7 @@ impl AppController {
             .name("carryover-engine-worker".into())
             .spawn(move || {
                 let rt = match tokio::runtime::Builder::new_current_thread()
-                    .enable_time()
+                    .enable_all()
                     .build()
                 {
                     Ok(rt) => {
@@ -636,7 +692,7 @@ async fn poll_next_event(state: &mut WorkerState) -> Option<(OpId, Option<Event>
 }
 
 async fn run_worker(
-    engine: Arc<dyn Engine>,
+    engine: EngineHandle,
     sink: Arc<dyn UiSink>,
     mut cmd_rx: mpsc::UnboundedReceiver<ControllerCommand>,
 ) {
@@ -723,11 +779,15 @@ mod tests {
         }
     }
 
+    fn test_handle(engine: Arc<dyn Engine>) -> EngineHandle {
+        Arc::new(RwLock::new(engine))
+    }
+
     #[tokio::test]
     async fn load_and_select_instances_tracks_current_instance() {
         let sink = Arc::new(RecordingSink::new());
         let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
-        let mut state = WorkerState::new(engine, sink.clone());
+        let mut state = WorkerState::new(test_handle(engine), sink.clone());
 
         state.handle_command(ControllerCommand::LoadInstances);
         assert_eq!(state.active_receivers.len(), 1);
@@ -773,7 +833,7 @@ mod tests {
     async fn mod_update_check_target_versions_and_checkbox_toggles() {
         let sink = Arc::new(RecordingSink::new());
         let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
-        let mut state = WorkerState::new(engine, sink.clone());
+        let mut state = WorkerState::new(test_handle(engine), sink.clone());
 
         state.handle_command(ControllerCommand::LoadInstances);
         drain_all(&mut state).await;
@@ -826,7 +886,7 @@ mod tests {
     #[tokio::test]
     async fn engine_error_surfaces_in_banner_and_home_error_state() {
         let sink = Arc::new(RecordingSink::new());
-        let mut state = WorkerState::new(Arc::new(FailingEngine), sink.clone());
+        let mut state = WorkerState::new(test_handle(Arc::new(FailingEngine)), sink.clone());
 
         state.handle_command(ControllerCommand::LoadInstances);
         drain_all(&mut state).await;
@@ -847,6 +907,53 @@ mod tests {
             last.error.as_deref(),
             Some("operation failed: simulated scan error")
         );
+    }
+
+    #[tokio::test]
+    async fn switching_data_source_swaps_engine_and_resets_state() {
+        let sink = Arc::new(RecordingSink::new());
+        let mut state =
+            WorkerState::new(test_handle(Arc::new(MockEngine::default())), sink.clone());
+
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state).await;
+        state.handle_command(ControllerCommand::SelectInstance("prism".into()));
+        drain_all(&mut state).await;
+        sink.take();
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state).await;
+        let updates = sink.take();
+        assert!(updates
+            .iter()
+            .any(|u| matches!(u, UiUpdate::DataSourceChanged(DataSource::MyFolders))));
+        let real_instances = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert!(real_instances.items.is_empty());
+        assert!(!real_instances.has_current);
+
+        // Switch back to demo mode
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::Demo));
+        drain_all(&mut state).await;
+        let updates = sink.take();
+        assert!(updates
+            .iter()
+            .any(|u| matches!(u, UiUpdate::DataSourceChanged(DataSource::Demo))));
+        let demo_instances = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(demo_instances.items.len(), 3);
     }
 
     #[test]

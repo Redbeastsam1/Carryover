@@ -1,24 +1,131 @@
 import { Theme } from "../theme.slint";
+import { DataSource } from "../types.slint";
+
+component DataSourceOption inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> selected;
+    callback clicked;
+
+    min-height: 68px;
+    border-radius: 8px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
+    background: root.selected ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : Theme.surface);
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 12px;
+
+        // Radio indicator
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: 2px;
+                border-color: root.selected ? Theme.accent : Theme.border-strong;
+                background: Theme.surface;
+
+                if root.selected: Rectangle {
+                    x: 4px;
+                    y: 4px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 5px;
+                    background: Theme.accent;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            alignment: center;
+
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 600;
+            }
+
+            Text {
+                text: root.description;
+                color: Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
 
 export component SettingsScreen inherits Rectangle {
+    in property <DataSource> data-source;
+    callback select-data-source(DataSource);
+
     background: transparent;
 
     VerticalLayout {
         padding: 24px;
-        spacing: 8px;
+        spacing: 20px;
         alignment: start;
 
-        Text {
-            text: "Settings";
-            color: Theme.text;
-            font-size: 22px;
-            font-weight: 600;
+        VerticalLayout {
+            spacing: 4px;
+
+            Text {
+                text: "Settings";
+                color: Theme.text;
+                font-size: 22px;
+                font-weight: 600;
+            }
+
+            Text {
+                text: "Choose where Carryover reads instances and mod update data from.";
+                color: Theme.text-muted;
+                font-size: 13px;
+            }
         }
 
-        Text {
-            text: "Application settings are not implemented yet.";
-            color: Theme.text-muted;
-            font-size: 13px;
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                Text {
+                    text: "Data source";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                }
+
+                DataSourceOption {
+                    title: "Demo data";
+                    description: "Use built-in sample instances and simulated mod checks without touching disk or network.";
+                    selected: root.data-source == DataSource.demo;
+                    clicked => { root.select-data-source(DataSource.demo); }
+                }
+
+                DataSourceOption {
+                    title: "My folders";
+                    description: "Read-only scan of your Minecraft folders and Modrinth update lookup. Never writes, downloads, or deletes files.";
+                    selected: root.data-source == DataSource.my-folders;
+                    clicked => { root.select-data-source(DataSource.my-folders); }
+                }
+            }
         }
     }
 }

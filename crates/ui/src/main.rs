@@ -12,7 +12,7 @@ use crate::controller::{
 slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
-    export { Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+    export { DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {
@@ -23,6 +23,7 @@ impl UiSink for SlintUiSink {
     fn dispatch(&self, update: UiUpdate) {
         let _ = self.window.upgrade_in_event_loop(move |ui| match update {
             UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
+            UiUpdate::DataSourceChanged(source) => ui.set_data_source(source),
             UiUpdate::Error(message) => {
                 ui.set_error_message(message.unwrap_or_default().into());
             }
@@ -92,6 +93,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_navigate(move |screen| {
             controller.send(ControllerCommand::Navigate(screen));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_data_source(move |source| {
+            controller.send(ControllerCommand::SelectDataSource(source));
         });
     }
 

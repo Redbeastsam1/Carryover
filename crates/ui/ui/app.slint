@@ -1,6 +1,6 @@
 import { Button } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Screen, InstanceItem, ModRow } from "types.slint";
+import { DataSource, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
 import { MigrateScreen } from "screens/migrate.slint";
@@ -45,6 +45,7 @@ export component MainWindow inherits Window {
     background: Theme.bg;
 
     in-out property <Screen> current-screen: Screen.home;
+    in property <DataSource> data-source: DataSource.demo;
     in property <string> error-message;
 
     // Home screen state
@@ -64,6 +65,7 @@ export component MainWindow inherits Window {
     in property <int> mods-selected-count;
 
     callback navigate(Screen);
+    callback select-data-source(DataSource);
     callback dismiss-error();
     callback refresh-instances();
     callback cancel-instances-load();
@@ -258,6 +260,8 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.settings: SettingsScreen {
                     width: 100%;
                     height: 100%;
+                    data-source: root.data-source;
+                    select-data-source(source) => { root.select-data-source(source); }
                 }
             }
         }
