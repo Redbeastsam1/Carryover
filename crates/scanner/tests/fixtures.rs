@@ -144,3 +144,30 @@ fn does_not_follow_links() {
     std::os::unix::fs::symlink(target, dir.path().join("linked.jar")).unwrap();
     assert!(scan_mods(dir.path()).unwrap()[0].result.is_err());
 }
+
+#[test]
+fn fabric_multiline_description() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("synthetic.jar");
+    let description = r#"{
+        "schemaVersion":1,
+        "id":"synthetic",
+        "name":"Line Test",
+        "description":"First \"quoted\" line
+Second line with an escaped backslash \\
+Last line",
+        "version":"1.2.3",
+        "depends":{"minecraft":"26.4"}
+    }"#;
+    for json in [description.to_owned(), description.replace('\n', "\r\n")] {
+        assert!(serde_json::from_str::<serde_json::Value>(&json).is_err());
+        jar(&path, &[("fabric.mod.json", &json)]);
+        let meta = &read_jar(&path).unwrap().mods[0];
+        assert_eq!(meta.id, "synthetic");
+        assert_eq!(meta.name, "Line Test");
+        assert_eq!(meta.version, "1.2.3");
+        assert_eq!(meta.minecraft_versions, ["26.4"]);
+    }
+    jar(&path, &[("fabric.mod.json", r#"{"id":"broken",}"#)]);
+    assert!(read_jar(&path).is_err());
+}

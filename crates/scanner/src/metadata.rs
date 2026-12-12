@@ -159,13 +159,50 @@ fn legacy(row: &Value) -> io::Result<ModMeta> {
     Ok(meta)
 }
 
+// Some Fabric descriptors contain literal line breaks in a quoted description.
+// Retry only failed parses, preserving existing escapes and structural whitespace.
+fn escape_line_breaks(data: &str) -> String {
+    let mut output = String::with_capacity(data.len());
+    let mut quoted = false;
+    let mut escaped = false;
+    for ch in data.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '"' {
+            quoted = !quoted;
+        } else if quoted {
+            match ch {
+                '\\' => escaped = true,
+                '\n' => {
+                    output.push_str("\\n");
+                    continue;
+                }
+                '\r' => {
+                    output.push_str("\\r");
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        output.push(ch);
+    }
+    output
+}
+
 pub fn parse(data: &str, loader: Loader, name: &str) -> io::Result<Vec<ModMeta>> {
     let data = data.trim_start_matches('\u{feff}');
     if name.ends_with(".toml") {
         let root = toml::from_str(data).map_err(|e| invalid(e.message()))?;
         return forge(&root, loader);
     }
-    let root: Value = serde_json::from_str(data).map_err(|e| invalid(e.to_string()))?;
+    let root: Value = match serde_json::from_str(data) {
+        Ok(value) => value,
+        Err(original) if loader == Loader::Fabric => {
+            serde_json::from_str(&escape_line_breaks(data))
+                .map_err(|_| invalid(original.to_string()))?
+        }
+        Err(error) => return Err(invalid(error.to_string())),
+    };
     match loader {
         Loader::Fabric => Ok(vec![fabric(&root)?]),
         Loader::Quilt => Ok(vec![quilt(&root)?]),
