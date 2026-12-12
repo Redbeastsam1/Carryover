@@ -93,6 +93,7 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
             launcher: item.launcher.into(),
             selected: item.selected,
             removable: item.removable,
+            missing: item.missing,
             unresolved_metadata: item.unresolved_metadata,
         })
         .collect();

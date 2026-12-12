@@ -233,6 +233,7 @@ impl WorkerState {
         }
         self.theme = Choice::System;
         self.manual_instances.clear();
+        self.missing_manual.clear();
         self.discovered_instances.clear();
         self.confirmed_overrides.clear();
         self.removed_instance_ids.clear();

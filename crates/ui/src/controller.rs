@@ -34,6 +34,7 @@ pub struct InstanceView {
     pub selected: bool,
     pub removable: bool,
     pub unresolved_metadata: bool,
+    pub missing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +207,7 @@ struct WorkerState {
 
     discovered_instances: Vec<Instance>,
     manual_instances: Vec<Instance>,
+    missing_manual: HashSet<InstanceId>,
     confirmed_overrides: HashMap<InstanceId, (Loader, McVersion)>,
     removed_instance_ids: HashSet<InstanceId>,
     pending_add_folder: Option<PathBuf>,
@@ -265,6 +267,7 @@ impl WorkerState {
             store: None,
             discovered_instances: Vec::new(),
             manual_instances: Vec::new(),
+            missing_manual: HashSet::new(),
             confirmed_overrides: HashMap::new(),
             removed_instance_ids: HashSet::new(),
             pending_add_folder: None,
@@ -310,6 +313,7 @@ impl WorkerState {
         for inst in self
             .manual_instances
             .iter()
+            .filter(|inst| !self.missing_manual.contains(&inst.id))
             .chain(self.discovered_instances.iter())
         {
             if self.removed_instance_ids.contains(&inst.id) {
@@ -334,6 +338,13 @@ impl WorkerState {
     }
 
     fn rebuild_real_engine(&mut self) -> Result<(), EngineError> {
+        // Keep unavailable manual links for Home, outside the engine's registered roots.
+        self.missing_manual = self
+            .manual_instances
+            .iter()
+            .filter(|inst| !inst.root.is_dir())
+            .map(|inst| inst.id.clone())
+            .collect();
         let combined = self.merge_real_instances();
         let real = RealEngine::new(combined)?;
         self.swap_engine(Arc::new(real));
@@ -455,10 +466,18 @@ impl WorkerState {
     }
 
     fn build_instances_view(&self) -> InstancesView {
+        let missing = self.manual_instances.iter().filter(|inst| {
+            self.data_source == DataSource::MyFolders
+                && self.missing_manual.contains(&inst.id)
+                && !self.instances.iter().any(|i| i.id == inst.id)
+        });
         let items = self
             .instances
             .iter()
-            .map(|inst| InstanceView {
+            .map(|i| (i, false))
+            .chain(missing.map(|i| (i, true)))
+            .map(|(inst, missing)| InstanceView {
+                missing,
                 id: inst.id.clone(),
                 name: inst.name.clone(),
                 version: inst.version.release.clone(),
@@ -466,7 +485,7 @@ impl WorkerState {
                 launcher: format_launcher(inst.launcher).to_owned(),
                 selected: self.current_instance_id.as_deref() == Some(inst.id.as_str()),
                 removable: self.data_source == DataSource::MyFolders,
-                unresolved_metadata: self.is_instance_unresolved(inst),
+                unresolved_metadata: !missing && self.is_instance_unresolved(inst),
             })
             .collect();
 
@@ -1782,6 +1801,104 @@ async fn run_worker(
 #[cfg(test)]
 mod tests {
     mod screenshots;
+    #[tokio::test]
+    async fn settings_restart_keeps_missing_folder_out_of_discovery_until_it_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/settings.json");
+        let manual = dir.path().join("manual");
+        let moved = dir.path().join("moved");
+        let found = dir.path().join("automatic");
+        std::fs::create_dir_all(manual.join("mods")).unwrap();
+        std::fs::create_dir_all(found.join("mods")).unwrap();
+        let discovered = Instance {
+            id: "found".into(),
+            name: "Automatic".into(),
+            root: found.clone(),
+            launcher: Launcher::Folder,
+            loader: Loader::Unknown,
+            version: McVersion {
+                release: "unknown".into(),
+                data_version: None,
+            },
+        };
+        let start = || {
+            let sink = Arc::new(RecordingSink::new());
+            let inst = discovered.clone();
+            let (mut state, rx) = test_state(
+                Arc::new(MockEngine::default()),
+                sink.clone(),
+                Arc::new(move || vec![inst.clone()]),
+            );
+            state.initialize(Some(file.clone()));
+            (state, rx, sink)
+        };
+        let (mut state, mut rx, sink) = start();
+        drain_all(&mut state, &mut rx).await;
+        assert!(!file.exists());
+        assert!(sink.take().iter().any(|u| matches!(u, UiUpdate::Notice(_))));
+        state.handle_command(ControllerCommand::SetTheme(2));
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut rx).await;
+        state.handle_command(ControllerCommand::OpenMetadataConfirm("found".into()));
+        state.handle_command(ControllerCommand::ConfirmMetadata {
+            loader: "Quilt".into(),
+            version: "1.21".into(),
+        });
+        drain_all(&mut state, &mut rx).await;
+        state.handle_command(ControllerCommand::PickedFolder(Some(manual.clone())));
+        state.handle_command(ControllerCommand::ConfirmAddFolder {
+            name: "Home pack".into(),
+            loader: "Fabric".into(),
+            version: "1.20.1".into(),
+        });
+        drain_all(&mut state, &mut rx).await;
+        state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+        drop(state);
+        std::fs::rename(&manual, &moved).unwrap();
+
+        let (mut state, mut rx, sink) = start();
+        drain_all(&mut state, &mut rx).await;
+        assert!(sink.take().contains(&UiUpdate::Theme(2)));
+        assert!(state.modrinth_hash_notice_accepted);
+        assert_eq!(state.data_source, DataSource::MyFolders);
+        assert_eq!(state.instances.len(), 1);
+        assert_eq!(state.instances[0].loader, Loader::Quilt);
+        assert_eq!(state.instances[0].version.release, "1.21");
+        let view = state.build_instances_view();
+        assert_eq!(view.items.len(), 2);
+        let missing = view.items.iter().find(|i| i.missing).unwrap();
+        assert_eq!(missing.name, "Home pack");
+        assert!(missing.removable);
+        state.handle_command(ControllerCommand::SelectInstance(missing.id.clone()));
+        assert!(state.current_instance_id.is_none());
+        std::fs::rename(&moved, &manual).unwrap();
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut rx).await;
+        assert_eq!(state.instances.len(), 2);
+        assert!(state
+            .build_instances_view()
+            .items
+            .iter()
+            .all(|i| !i.missing));
+        std::fs::rename(&manual, &moved).unwrap();
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut rx).await;
+        state.handle_command(ControllerCommand::RemoveInstance(missing.id.clone()));
+        drain_all(&mut state, &mut rx).await;
+        drop(state);
+        let (mut state, mut rx, _) = start();
+        drain_all(&mut state, &mut rx).await;
+        assert!(state.manual_instances.is_empty());
+        assert!(!state.confirmed_overrides.contains_key(&missing.id));
+        state.handle_command(ControllerCommand::ResetSettings);
+        drain_all(&mut state, &mut rx).await;
+        assert!(!file.exists());
+        assert_eq!(state.data_source, DataSource::Demo);
+        assert!(!state.modrinth_hash_notice_accepted);
+        assert!(state.confirmed_overrides.is_empty());
+        assert!(found.join("mods").is_dir() && moved.join("mods").is_dir());
+    }
+
     #[tokio::test]
     async fn report_survives_both_terminals_and_confirmed_cancel() {
         for terminal in [
