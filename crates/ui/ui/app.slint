@@ -1,0 +1,265 @@
+import { Button } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Screen, InstanceItem, ModRow } from "types.slint";
+import { HomeScreen } from "screens/home.slint";
+import { ModsScreen } from "screens/mods.slint";
+import { MigrateScreen } from "screens/migrate.slint";
+import { BackupsScreen } from "screens/backups.slint";
+import { SettingsScreen } from "screens/settings.slint";
+
+component SidebarItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+
+    height: 36px;
+    border-radius: 6px;
+    background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : transparent);
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: start;
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.accent : Theme.text;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Carryover";
+    min-width: 780px;
+    min-height: 520px;
+    preferred-width: 960px;
+    preferred-height: 640px;
+    background: Theme.bg;
+
+    in-out property <Screen> current-screen: Screen.home;
+    in property <string> error-message;
+
+    // Home screen state
+    in property <[InstanceItem]> instances;
+    in property <bool> instances-loading;
+    in property <string> instances-error;
+    in property <bool> has-current-instance;
+    in property <string> current-instance-name;
+    in property <string> current-instance-meta;
+
+    // Mods screen state
+    in property <[string]> target-versions;
+    in-out property <string> target-version;
+    in property <[ModRow]> mods;
+    in property <bool> mods-loading;
+    in property <string> mods-error;
+    in property <int> mods-selected-count;
+
+    callback navigate(Screen);
+    callback dismiss-error();
+    callback refresh-instances();
+    callback cancel-instances-load();
+    callback select-instance(string);
+    callback select-target-version(string);
+    callback refresh-mods();
+    callback cancel-mods-check();
+    callback toggle-mod(string);
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Sidebar
+        Rectangle {
+            width: 200px;
+            background: Theme.sidebar-bg;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+
+                Text {
+                    text: "Carryover";
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+
+                Rectangle { height: 12px; }
+
+                SidebarItem {
+                    label: "Home";
+                    active: root.current-screen == Screen.home;
+                    clicked => { root.navigate(Screen.home); }
+                }
+
+                SidebarItem {
+                    label: "Mods";
+                    active: root.current-screen == Screen.mods;
+                    clicked => { root.navigate(Screen.mods); }
+                }
+
+                SidebarItem {
+                    label: "Migrate";
+                    active: root.current-screen == Screen.migrate;
+                    clicked => { root.navigate(Screen.migrate); }
+                }
+
+                SidebarItem {
+                    label: "Backups";
+                    active: root.current-screen == Screen.backups;
+                    clicked => { root.navigate(Screen.backups); }
+                }
+
+                SidebarItem {
+                    label: "Settings";
+                    active: root.current-screen == Screen.settings;
+                    clicked => { root.navigate(Screen.settings); }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Active instance summary in sidebar footer
+                Rectangle {
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.surface;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 3px;
+
+                        Text {
+                            text: "CURRENT INSTANCE";
+                            color: Theme.text-muted;
+                            font-size: 10px;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            text: root.has-current-instance ? root.current-instance-name : "None selected";
+                            color: root.has-current-instance ? Theme.text : Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+
+                        if root.current-instance-meta != "": Text {
+                            text: root.current-instance-meta;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sidebar divider
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        // Main content column
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            if root.error-message != "": Rectangle {
+                background: Theme.danger-soft;
+
+                VerticalLayout {
+                    spacing: 0px;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 12px;
+
+                        Text {
+                            text: root.error-message;
+                            color: Theme.danger;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+
+                        Button {
+                            text: "Dismiss";
+                            clicked => { root.dismiss-error(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.danger;
+                        opacity: 0.35;
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.bg;
+
+                if root.current-screen == Screen.home: HomeScreen {
+                    width: 100%;
+                    height: 100%;
+                    instances: root.instances;
+                    loading: root.instances-loading;
+                    load-error: root.instances-error;
+                    current-instance-name: root.current-instance-name;
+                    refresh-instances => { root.refresh-instances(); }
+                    cancel-instances-load => { root.cancel-instances-load(); }
+                    select-instance(id) => { root.select-instance(id); }
+                }
+
+                if root.current-screen == Screen.mods: ModsScreen {
+                    width: 100%;
+                    height: 100%;
+                    has-current-instance: root.has-current-instance;
+                    current-instance-name: root.current-instance-name;
+                    current-instance-meta: root.current-instance-meta;
+                    target-versions: root.target-versions;
+                    target-version <=> root.target-version;
+                    mods: root.mods;
+                    loading: root.mods-loading;
+                    load-error: root.mods-error;
+                    selected-count: root.mods-selected-count;
+                    go-to-home => { root.navigate(Screen.home); }
+                    select-target-version(ver) => { root.select-target-version(ver); }
+                    refresh-mods => { root.refresh-mods(); }
+                    cancel-mods-check => { root.cancel-mods-check(); }
+                    toggle-mod(id) => { root.toggle-mod(id); }
+                }
+
+                if root.current-screen == Screen.migrate: MigrateScreen {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                if root.current-screen == Screen.backups: BackupsScreen {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                if root.current-screen == Screen.settings: SettingsScreen {
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+        }
+    }
+}

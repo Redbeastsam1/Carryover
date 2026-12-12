@@ -1,0 +1,34 @@
+export enum Screen {
+    home,
+    mods,
+    migrate,
+    backups,
+    settings,
+}
+
+export struct InstanceItem {
+    id: string,
+    name: string,
+    version: string,
+    loader: string,
+    launcher: string,
+    selected: bool,
+}
+
+export enum ModStatusKind {
+    current,
+    available,
+    no-build,
+    incompatible,
+    unknown,
+}
+
+export struct ModRow {
+    id: string,
+    name: string,
+    installed: string,
+    status-text: string,
+    status-kind: ModStatusKind,
+    alternatives: string,
+    checked: bool,
+}

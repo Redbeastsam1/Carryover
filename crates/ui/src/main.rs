@@ -1,49 +1,159 @@
-use carryover_types::{EngineCommand, Event};
+mod controller;
+
+use std::sync::Arc;
+
 use engine::{Engine, MockEngine};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
+
+use crate::controller::{
+    AppController, ControllerCommand, InstancesView, ModsView, UiSink, UiUpdate,
+};
 
 slint::slint! {
     #[edition = "1.19"]
-    export component MainWindow inherits Window {
-        title: "Carryover";
-        width: 400px;
-        height: 220px;
-        in property <[string]> instances;
-        VerticalLayout {
-            padding: 20px;
-            for name in instances: Text { text: name; }
-        }
+    export { MainWindow } from "../ui/app.slint";
+    export { Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+}
+
+struct SlintUiSink {
+    window: Weak<MainWindow>,
+}
+
+impl UiSink for SlintUiSink {
+    fn dispatch(&self, update: UiUpdate) {
+        let _ = self.window.upgrade_in_event_loop(move |ui| match update {
+            UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
+            UiUpdate::Error(message) => {
+                ui.set_error_message(message.unwrap_or_default().into());
+            }
+            UiUpdate::Instances(view) => apply_instances_view(&ui, view),
+            UiUpdate::Mods(view) => apply_mods_view(&ui, view),
+        });
     }
+}
+
+fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
+    let items: Vec<InstanceItem> = view
+        .items
+        .into_iter()
+        .map(|item| InstanceItem {
+            id: item.id.into(),
+            name: item.name.into(),
+            version: item.version.into(),
+            loader: item.loader.into(),
+            launcher: item.launcher.into(),
+            selected: item.selected,
+        })
+        .collect();
+    ui.set_instances(ModelRc::new(VecModel::from(items)));
+    ui.set_instances_loading(view.loading);
+    ui.set_instances_error(view.error.unwrap_or_default().into());
+    ui.set_has_current_instance(view.has_current);
+    ui.set_current_instance_name(view.current_name.into());
+    ui.set_current_instance_meta(view.current_meta.into());
+}
+
+fn apply_mods_view(ui: &MainWindow, view: ModsView) {
+    let target_versions: Vec<SharedString> =
+        view.target_versions.into_iter().map(Into::into).collect();
+    let rows: Vec<ModRow> = view
+        .rows
+        .into_iter()
+        .map(|row| ModRow {
+            id: row.id.into(),
+            name: row.name.into(),
+            installed: row.installed.into(),
+            status_text: row.status_text.into(),
+            status_kind: row.status_kind,
+            alternatives: row.alternatives.into(),
+            checked: row.checked,
+        })
+        .collect();
+    ui.set_has_current_instance(view.has_current_instance);
+    ui.set_current_instance_name(view.current_instance_name.into());
+    ui.set_current_instance_meta(view.current_instance_meta.into());
+    ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
+    ui.set_target_version(view.target_version.into());
+    ui.set_mods(ModelRc::new(VecModel::from(rows)));
+    ui.set_mods_loading(view.loading);
+    ui.set_mods_error(view.error.unwrap_or_default().into());
+    ui.set_mods_selected_count(view.selected_count);
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = MainWindow::new()?;
-    let weak = window.as_weak();
-    let worker = std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()?
-            .block_on(async move {
-                let mut events = MockEngine::default().submit(EngineCommand::Instances);
-                while let Some(event) = events.recv().await {
-                    if let Event::Instances(rows) = event {
-                        let _ = weak.upgrade_in_event_loop(move |ui| {
-                            let names = rows
-                                .into_iter()
-                                .map(|i| {
-                                    format!("{} · {} · {:?}", i.name, i.version.release, i.loader)
-                                        .into()
-                                })
-                                .collect::<Vec<slint::SharedString>>();
-                            ui.set_instances(slint::ModelRc::new(slint::VecModel::from(names)));
-                        });
-                        break;
-                    }
-                }
-            });
-        Ok::<_, std::io::Error>(())
+    let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
+    let sink = Arc::new(SlintUiSink {
+        window: window.as_weak(),
     });
+    let controller = Arc::new(AppController::new(engine, sink)?);
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_navigate(move |screen| {
+            controller.send(ControllerCommand::Navigate(screen));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_dismiss_error(move || {
+            controller.send(ControllerCommand::DismissError);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_refresh_instances(move || {
+            controller.send(ControllerCommand::LoadInstances);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_cancel_instances_load(move || {
+            controller.send(ControllerCommand::CancelInstancesLoad);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_instance(move |id| {
+            controller.send(ControllerCommand::SelectInstance(id.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_target_version(move |ver| {
+            controller.send(ControllerCommand::SelectTargetVersion(ver.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_refresh_mods(move || {
+            controller.send(ControllerCommand::RefreshMods);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_cancel_mods_check(move || {
+            controller.send(ControllerCommand::CancelModsCheck);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_toggle_mod(move |id| {
+            controller.send(ControllerCommand::ToggleMod(id.to_string()));
+        });
+    }
+
+    controller.send(ControllerCommand::LoadInstances);
+
     window.run()?;
-    worker.join().map_err(|_| "engine thread panicked")??;
+    drop(controller);
     Ok(())
 }

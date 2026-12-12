@@ -1,0 +1,438 @@
+import { Button, CheckBox, ComboBox, ScrollView, Spinner } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ModRow, ModStatusKind } from "../types.slint";
+
+component StatusPill inherits Rectangle {
+    in property <string> label;
+    in property <ModStatusKind> kind;
+
+    height: 24px;
+    border-radius: 12px;
+    background: root.kind == ModStatusKind.current
+        ? Theme.success-soft
+        : (root.kind == ModStatusKind.available
+            ? Theme.accent-soft
+            : (root.kind == ModStatusKind.no-build
+                ? Theme.warning-soft
+                : (root.kind == ModStatusKind.incompatible
+                    ? Theme.danger-soft
+                    : Theme.neutral-soft)));
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+
+        Text {
+            text: root.label;
+            color: root.kind == ModStatusKind.current
+                ? Theme.success
+                : (root.kind == ModStatusKind.available
+                    ? Theme.accent
+                    : (root.kind == ModStatusKind.no-build
+                        ? Theme.warning
+                        : (root.kind == ModStatusKind.incompatible
+                            ? Theme.danger
+                            : Theme.text-muted)));
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ModsScreen inherits Rectangle {
+    in property <bool> has-current-instance;
+    in property <string> current-instance-name;
+    in property <string> current-instance-meta;
+    in property <[string]> target-versions;
+    in-out property <string> target-version;
+    in property <[ModRow]> mods;
+    in property <bool> loading;
+    in property <string> load-error;
+    in property <int> selected-count;
+
+    callback go-to-home();
+    callback select-target-version(string);
+    callback refresh-mods();
+    callback cancel-mods-check();
+    callback toggle-mod(string);
+
+    background: transparent;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+
+        // Header
+        HorizontalLayout {
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                Text {
+                    text: "Mods";
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: root.has-current-instance
+                        ? root.current-instance-name + " (" + root.current-instance-meta + ")"
+                        : "No instance selected.";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                }
+            }
+
+            if root.has-current-instance: HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+
+                Text {
+                    text: "Target MC:";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+
+                ComboBox {
+                    width: 130px;
+                    model: root.target-versions;
+                    current-value <=> root.target-version;
+                    enabled: !root.loading;
+                    selected(value) => { root.select-target-version(value); }
+                }
+
+                if root.loading: Button {
+                    text: "Cancel";
+                    clicked => { root.cancel-mods-check(); }
+                }
+
+                Button {
+                    text: "Check Updates";
+                    enabled: !root.loading;
+                    clicked => { root.refresh-mods(); }
+                }
+            }
+        }
+
+        // No current instance state
+        if !root.has-current-instance: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: "Select an instance first";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Choose a Minecraft instance on the Home screen to check mod updates.";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Go to Home";
+                        primary: true;
+                        clicked => { root.go-to-home(); }
+                    }
+                }
+            }
+        }
+
+        // Loading state
+        if root.has-current-instance && root.loading: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Spinner {
+                        indeterminate: true;
+                        width: 28px;
+                        height: 28px;
+                    }
+                }
+
+                Text {
+                    text: "Checking mod updates for " + root.target-version + "...";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Error state
+        if root.has-current-instance && !root.loading && root.load-error != "": Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.danger;
+            background: Theme.danger-soft;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: "Mod update check failed";
+                    color: Theme.danger;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: root.load-error;
+                    color: Theme.text;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Retry";
+                        primary: true;
+                        clicked => { root.refresh-mods(); }
+                    }
+                }
+            }
+        }
+
+        // Empty mods list
+        if root.has-current-instance && !root.loading && root.load-error == "" && root.mods.length == 0: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                spacing: 8px;
+
+                Text {
+                    text: "No mods found";
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "This instance has no installed mods to check.";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Mods table
+        if root.has-current-instance && !root.loading && root.load-error == "" && root.mods.length > 0: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+            clip: true;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                // Table header
+                Rectangle {
+                    height: 38px;
+                    background: Theme.surface-alt;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 12px;
+
+                        Text {
+                            width: 36px;
+                            text: "";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 2;
+                            text: "NAME";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            width: 100px;
+                            text: "CURRENT";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 2;
+                            text: "STATUS";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: "ALTERNATIVES";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        spacing: 0px;
+                        alignment: start;
+
+                        for row[idx] in root.mods: Rectangle {
+                            min-height: 46px;
+                            background: Math.mod(idx, 2) == 1 ? Theme.surface-alt : Theme.surface;
+
+                            VerticalLayout {
+                                spacing: 0px;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 12px;
+
+                                    Rectangle {
+                                        width: 36px;
+
+                                        CheckBox {
+                                            x: 0px;
+                                            y: (parent.height - self.height) / 2;
+                                            checked: row.checked;
+                                            toggled => { root.toggle-mod(row.id); }
+                                        }
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 2;
+                                        text: row.name;
+                                        color: Theme.text;
+                                        font-size: 13px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        width: 100px;
+                                        text: row.installed;
+                                        color: Theme.text-muted;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    HorizontalLayout {
+                                        horizontal-stretch: 2;
+                                        alignment: start;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            StatusPill {
+                                                label: row.status-text;
+                                                kind: row.status-kind;
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: row.alternatives == "" ? "—" : row.alternatives;
+                                        color: row.alternatives == "" ? Theme.text-muted : Theme.text;
+                                        font-size: 12px;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.border;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Footer summary
+                Rectangle {
+                    height: 36px;
+                    background: Theme.surface-alt;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+
+                        Text {
+                            text: root.selected-count + " of " + root.mods.length + " selected";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
