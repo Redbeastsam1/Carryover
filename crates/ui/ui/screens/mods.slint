@@ -10,6 +10,16 @@ component StatusPill inherits Rectangle {
 
     height: Metrics.pill-height;
     border-radius: Metrics.radius-pill;
+    border-width: 1px;
+    border-color: root.kind == ModStatusKind.current
+        ? Theme.success
+        : (root.kind == ModStatusKind.available
+            ? Theme.accent-text
+            : (root.kind == ModStatusKind.no-build
+                ? Theme.warning
+                : (root.kind == ModStatusKind.incompatible
+                    ? Theme.danger
+                    : Theme.border-strong)));
     background: root.kind == ModStatusKind.current
         ? Theme.success-soft
         : (root.kind == ModStatusKind.available
@@ -29,7 +39,7 @@ component StatusPill inherits Rectangle {
             color: root.kind == ModStatusKind.current
                 ? Theme.success
                 : (root.kind == ModStatusKind.available
-                    ? Theme.accent
+                    ? Theme.accent-text
                     : (root.kind == ModStatusKind.no-build
                         ? Theme.warning
                         : (root.kind == ModStatusKind.incompatible
