@@ -1083,8 +1083,13 @@ name = "engine"
 version = "0.1.0"
 dependencies = [
  "carryover-types",
+ "providers",
+ "scanner",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
+ "zip",
 ]
 
 [[package]]

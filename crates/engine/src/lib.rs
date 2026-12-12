@@ -1,5 +1,7 @@
 //! Each submission owns its event stream. Submit from a Tokio runtime.
+mod real;
 use carryover_types::*;
+pub use real::RealEngine;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{self, Receiver, Sender};

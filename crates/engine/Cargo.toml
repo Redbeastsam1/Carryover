@@ -8,3 +8,10 @@ publish = false
 carryover-types.workspace = true
 tokio.workspace = true
 tracing = "0.1"
+scanner = { path = "../scanner" }
+providers = { path = "../providers" }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"
+zip = { version = "6", default-features = false, features = ["deflate"] }
