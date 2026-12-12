@@ -8,3 +8,6 @@ pub trait Provider {
 }
 pub trait Modrinth: Provider {}
 pub trait CurseForge: Provider {}
+
+mod modrinth;
+pub use modrinth::*;

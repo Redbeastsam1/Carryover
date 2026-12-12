@@ -1,0 +1,168 @@
+use carryover_types::*;
+use providers::*;
+use serde_json::{json, Value};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::Instant;
+
+type Call = (String, Value, Instant);
+
+#[derive(Clone, Default)]
+struct Fake {
+    replies: Arc<Mutex<VecDeque<Response>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+}
+
+impl Http for Fake {
+    async fn post(&self, url: &str, agent: &str, body: &Value) -> Result<Response, EngineError> {
+        assert!(agent.contains("Carryover/") && agent.contains("Minecraft"));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((url.into(), body.clone(), Instant::now()));
+        Ok(self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected request"))
+    }
+}
+
+fn response(status: u16, body: Value) -> Response {
+    Response {
+        status,
+        remaining: None,
+        reset_seconds: None,
+        retry_after: None,
+        body,
+    }
+}
+
+fn target() -> Instance {
+    Instance {
+        id: "folder".into(),
+        name: "local".into(),
+        root: "private".into(),
+        loader: Loader::NeoForge,
+        launcher: Launcher::Folder,
+        version: McVersion {
+            release: "1.21.1".into(),
+            data_version: None,
+        },
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn matches_by_hash_and_version_id() {
+    let fake = Fake::default();
+    let hashes: Vec<String> = ["a", "b", "c", "d", "a"].map(|v| v.repeat(128)).into();
+    let v = |id: &str| json!({"id":id,"project_id":"p","version_number":"2.0"});
+    fake.replies.lock().unwrap().extend([
+        response(
+            200,
+            json!({
+                (hashes[2].clone()): v("1"),
+                (hashes[0].clone()): v("1"),
+                (hashes[1].clone()): v("2")
+            }),
+        ),
+        response(
+            200,
+            json!({
+                (hashes[1].clone()): v("2"),
+                (hashes[0].clone()): v("2")
+            }),
+        ),
+    ]);
+    let client = ModrinthClient::new(fake.clone()).with_hashes(hashes.clone());
+    let item = ModInfo {
+        id: "test".into(),
+        name: "Test".into(),
+        installed: "local".into(),
+        status: UpdateStatus::Unknown,
+    };
+    let installed = vec![item; 5];
+    let rows = client.updates(&target(), &installed).await.unwrap();
+    assert_eq!(
+        rows[0].status,
+        UpdateStatus::Available {
+            version: "2.0".into()
+        }
+    );
+    assert_eq!(rows[1].status, UpdateStatus::Current);
+    assert!(matches!(
+        rows[2].status,
+        UpdateStatus::NoBuildForTarget { .. }
+    ));
+    assert_eq!(rows[3].status, UpdateStatus::Unknown);
+    assert_eq!(rows[4], rows[0]);
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "https://api.modrinth.com/v2/version_files");
+    assert_eq!(
+        calls[0].1,
+        json!({"algorithm":"sha512","hashes":hashes[..4]})
+    );
+    assert_eq!(
+        calls[1].0,
+        "https://api.modrinth.com/v2/version_files/update"
+    );
+    assert_eq!(
+        calls[1].1,
+        json!({"algorithm":"sha512","hashes":hashes[..4],"loaders":["neoforge"],"game_versions":["1.21.1"]})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn batching_and_limits() {
+    let fake = Fake::default();
+    fake.replies.lock().unwrap().extend([
+        Response {
+            retry_after: Some(3),
+            ..response(429, Value::Null)
+        },
+        Response {
+            remaining: Some(0),
+            reset_seconds: Some(7),
+            ..response(200, json!({}))
+        },
+        response(200, json!({})),
+    ]);
+    let client = ModrinthClient::new(fake.clone());
+    assert!(client.lookup().await.unwrap().is_empty());
+    client
+        .with_hashes((0..101).map(|i| format!("{i:0128x}")).collect())
+        .lookup()
+        .await
+        .unwrap();
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls[0].1["hashes"].as_array().unwrap().len(), 100);
+    assert_eq!(calls[2].1["hashes"].as_array().unwrap().len(), 1);
+    assert!(calls[1].2 - calls[0].2 >= Duration::from_secs(3));
+    assert!(calls[2].2 - calls[1].2 >= Duration::from_secs(7));
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounded_retry_and_errors() {
+    let fake = Fake::default();
+    fake.replies
+        .lock()
+        .unwrap()
+        .extend((0..4).map(|_| response(429, Value::Null)));
+    let client = ModrinthClient::new(fake.clone()).with_hashes(vec!["a".repeat(128)]);
+    assert!(client.lookup().await.is_err());
+    assert_eq!(fake.calls.lock().unwrap().len(), 4);
+    for reply in [response(500, Value::Null), response(200, json!({"bad":{}}))] {
+        fake.replies.lock().unwrap().push_back(reply);
+        assert!(client.lookup().await.is_err());
+    }
+    let calls = fake.calls.lock().unwrap();
+    for (i, pair) in calls.windows(2).take(3).enumerate() {
+        assert!(pair[1].2 - pair[0].2 >= Duration::from_secs(1 << i));
+    }
+}
