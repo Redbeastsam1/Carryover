@@ -1,20 +1,37 @@
 //! Each submission owns its event stream. Submit from a Tokio runtime.
 use carryover_types::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
 pub trait Engine: Send + Sync {
+    /// Drop the receiver to stop execution before the next action.
     fn submit(&self, command: EngineCommand) -> Receiver<Event>;
 }
 
-#[derive(Default, Clone, Copy)]
-pub struct MockEngine;
+#[derive(Default, Clone)]
+pub struct MockEngine {
+    settings: Arc<Mutex<Settings>>,
+    failure: Option<String>,
+}
+
+impl MockEngine {
+    /// Simulate a failure without modifying a reviewed action.
+    pub fn failing_action(id: impl Into<String>) -> Self {
+        Self {
+            failure: Some(id.into()),
+            ..Self::default()
+        }
+    }
+}
 
 impl Engine for MockEngine {
     fn submit(&self, command: EngineCommand) -> Receiver<Event> {
         let (tx, rx) = mpsc::channel(16);
+        let engine = self.clone();
         tokio::spawn(async move {
             tracing::debug!("processing mock command");
-            let terminal = match process(command, &tx).await {
+            let terminal = match process(&engine, command, &tx).await {
                 Ok(()) => Event::Completed,
                 Err(e) => Event::Error(e),
             };
@@ -76,17 +93,91 @@ fn lookup(id: &str) -> Result<Instance, EngineError> {
         .find(|i| i.id == id)
         .ok_or_else(|| EngineError::UnknownInstance(id.into()))
 }
+fn sodium_status(target: &McVersion) -> UpdateStatus {
+    match target.release.as_str() {
+        "1.20.1" => UpdateStatus::Available {
+            version: "0.5.11".into(),
+        },
+        "1.21" | "1.21.1" => UpdateStatus::Available {
+            version: "0.6.0".into(),
+        },
+        _ => UpdateStatus::NoBuildForTarget {
+            alternatives: vec!["embeddium".into()],
+        },
+    }
+}
+
+fn mods(instance: &Instance, version: Option<&McVersion>) -> Vec<ModInfo> {
+    if instance.loader == Loader::Vanilla {
+        return vec![];
+    }
+    let checking = version.is_some();
+    let target = version.unwrap_or(&instance.version);
+    [
+        ("sodium", "Sodium", "0.5.8", sodium_status(target)),
+        ("lithium", "Lithium", "0.11.2", UpdateStatus::Current),
+        (
+            "oldmap",
+            "Old Map",
+            "1.0",
+            if checking {
+                UpdateStatus::NoBuildForTarget {
+                    alternatives: vec!["xaero-minimap".into()],
+                }
+            } else {
+                UpdateStatus::Incompatible
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|(id, name, installed, status)| ModInfo {
+        id: id.into(),
+        name: name.into(),
+        installed: installed.into(),
+        status,
+    })
+    .collect()
+}
+
+fn destination(to: &Destination) -> Result<Instance, EngineError> {
+    match to {
+        Destination::Existing(id) => lookup(id),
+        Destination::NewInstance {
+            name,
+            version,
+            loader,
+            launcher,
+        } => {
+            if name.trim().is_empty()
+                || matches!(name.as_str(), "." | "..")
+                || name.contains(['/', '\\', ':', '\0'])
+            {
+                return Err(EngineError::InvalidPlan);
+            }
+            Ok(Instance {
+                id: format!("new:{name}"),
+                name: name.clone(),
+                root: std::path::Path::new("NewInstances").join(name),
+                version: version.clone(),
+                loader: *loader,
+                launcher: *launcher,
+            })
+        }
+    }
+}
+
 fn plan(request: PlanRequest) -> Result<Plan, EngineError> {
     let from = lookup(&request.from)?;
-    let to = lookup(&request.to)?;
+    let to = destination(&request.to)?;
+    let target = request.target_version.as_ref().unwrap_or(&to.version);
     if from.id == to.id {
         return Err(EngineError::SameInstance);
     }
     let mut warnings = vec![];
-    if matches!((from.version.data_version,to.version.data_version),(Some(a),Some(b)) if a>b) {
+    if matches!((from.version.data_version,target.data_version),(Some(a),Some(b)) if a>b) {
         warnings.push(Warning::Downgrade {
-            from: from.version,
-            to: to.version,
+            from: from.version.clone(),
+            to: target.clone(),
         });
     }
     let mut actions = vec![];
@@ -107,12 +198,37 @@ fn plan(request: PlanRequest) -> Result<Plan, EngineError> {
             continue;
         }
         let id = format!("{}/{}/{}", from.id, to.id, path);
+        let mut destination = to.root.join(path);
         let kind = match category {
-            Category::Options | Category::Servers => {
+            Category::Options | Category::Servers
+                if matches!(request.to, Destination::Existing(_)) =>
+            {
                 warnings.push(Warning::DestinationExists {
                     action_id: id.clone(),
                 });
-                ActionKind::Overwrite
+                match request.conflict_policy {
+                    ConflictPolicy::Overwrite => ActionKind::Overwrite,
+                    ConflictPolicy::Skip => ActionKind::Skip,
+                    ConflictPolicy::KeepBoth => {
+                        destination = to.root.join(format!("{path}.carryover"));
+                        ActionKind::CopyAs
+                    }
+                }
+            }
+            Category::Mods if from.loader == Loader::Vanilla => continue,
+            Category::Mods if matches!(to.loader, Loader::Fabric | Loader::Quilt) => {
+                match sodium_status(target) {
+                    UpdateStatus::Available { version } => ActionKind::Download {
+                        project_id: "sodium".into(),
+                        version_id: format!("{}-{version}", target.release),
+                        sha: "a".repeat(64),
+                        url: format!("https://example.invalid/sodium-{version}.jar"),
+                    },
+                    _ => {
+                        warnings.push(Warning::ReviewCompatibility { category });
+                        ActionKind::Skip
+                    }
+                }
             }
             Category::Mods | Category::ModConfigs => {
                 warnings.push(Warning::ReviewCompatibility { category });
@@ -122,51 +238,87 @@ fn plan(request: PlanRequest) -> Result<Plan, EngineError> {
         };
         actions.push(Action {
             id,
-            kind,
             source: from.root.join(path),
-            destination: to.root.join(path),
+            destination,
             category,
             size_bytes,
             selected: kind != ActionKind::Skip,
+            kind,
         });
     }
+    // Hash the canonical preview before the user edits selection.
+    let mut hash = DefaultHasher::new();
+    (&from, &to, &request, &actions, &warnings).hash(&mut hash);
     Ok(Plan {
+        fingerprint: format!("mock-v2-{:016x}", hash.finish()),
         request,
         actions,
         warnings,
     })
 }
 
-async fn process(command: EngineCommand, tx: &Sender<Event>) -> Result<(), EngineError> {
+async fn run_actions(
+    engine: &MockEngine,
+    actions: &[Action],
+    continue_on_error: bool,
+    tx: &Sender<Event>,
+) -> Report {
+    let mut report = Report {
+        snapshot_id: Some("mock-backup".into()),
+        completed: vec![],
+        failed: vec![],
+    };
+    for action in actions.iter().filter(|a| a.selected) {
+        if tx.is_closed() {
+            break;
+        }
+        if engine.failure.as_ref() == Some(&action.id) {
+            report.failed.push(FailedAction {
+                action_id: action.id.clone(),
+                reason: "simulated action failure".into(),
+            });
+            if !continue_on_error {
+                break;
+            }
+            continue;
+        }
+        for done in [0, action.size_bytes / 2, action.size_bytes] {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            let _ = tx
+                .send(Event::Progress {
+                    action_id: action.id.clone(),
+                    done,
+                    total: action.size_bytes,
+                    unit: ProgressUnit::Bytes,
+                })
+                .await;
+        }
+        report.completed.push(action.id.clone());
+    }
+    report
+}
+
+async fn process(
+    engine: &MockEngine,
+    command: EngineCommand,
+    tx: &Sender<Event>,
+) -> Result<(), EngineError> {
     use EngineCommand::*;
     let event = match command {
         Instances => Event::Instances(instances()),
-        Mods { instance } => {
-            let i = lookup(&instance)?;
-            Event::Mods(if i.loader == Loader::Vanilla {
-                vec![]
-            } else {
-                [
-                    (
-                        "sodium",
-                        "Sodium",
-                        "0.5.8",
-                        UpdateStatus::Available {
-                            version: "0.5.11".into(),
-                        },
-                    ),
-                    ("lithium", "Lithium", "0.11.2", UpdateStatus::Current),
-                    ("oldmap", "Old Map", "1.0", UpdateStatus::Incompatible),
-                ]
-                .into_iter()
-                .map(|(id, name, installed, status)| ModInfo {
-                    id: id.into(),
-                    name: name.into(),
-                    installed: installed.into(),
-                    status,
-                })
-                .collect()
-            })
+        Mods { instance } => Event::Mods(mods(&lookup(&instance)?, None)),
+        CheckModUpdates {
+            instance,
+            target_version,
+        } => Event::Mods(mods(&lookup(&instance)?, Some(&target_version))),
+        ListSnapshots => Event::Snapshots(vec![SnapshotInfo {
+            id: "mock-backup".into(),
+            name: "Before migration".into(),
+        }]),
+        GetSettings => Event::Settings(engine.settings.lock().unwrap().clone()),
+        SetSettings(settings) => {
+            *engine.settings.lock().unwrap() = settings.clone();
+            Event::Settings(settings)
         }
         Plan(request) => {
             let p = plan(request)?;
@@ -175,7 +327,10 @@ async fn process(command: EngineCommand, tx: &Sender<Event>) -> Result<(), Engin
             }
             Event::PlanReady(p)
         }
-        Execute(reviewed) => {
+        Execute {
+            plan: reviewed,
+            continue_on_error,
+        } => {
             let mut expected = plan(reviewed.request.clone())?;
             for (a, b) in expected.actions.iter_mut().zip(&reviewed.actions) {
                 if a.kind != ActionKind::Skip {
@@ -185,37 +340,14 @@ async fn process(command: EngineCommand, tx: &Sender<Event>) -> Result<(), Engin
             if expected != reviewed {
                 return Err(EngineError::InvalidPlan);
             }
-            let mut completed = vec![];
-            for stage in [Stage::Backup, Stage::Execute, Stage::Verify] {
+            for stage in [Stage::Backup, Stage::Execute] {
                 if tx.send(Event::Stage(stage)).await.is_err() {
                     return Ok(());
                 }
-                if stage != Stage::Execute {
-                    continue;
-                }
-                for a in reviewed.actions.iter().filter(|a| a.selected) {
-                    for done in [0, a.size_bytes / 2, a.size_bytes] {
-                        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-                        if tx
-                            .send(Event::Progress {
-                                action_id: a.id.clone(),
-                                done,
-                                total: a.size_bytes,
-                                unit: ProgressUnit::Bytes,
-                            })
-                            .await
-                            .is_err()
-                        {
-                            return Ok(());
-                        }
-                    }
-                    completed.push(a.id.clone());
-                }
             }
-            Event::Report(Report {
-                snapshot_id: Some("mock-backup".into()),
-                completed,
-            })
+            let report = run_actions(engine, &reviewed.actions, continue_on_error, tx).await;
+            let _ = tx.send(Event::Stage(Stage::Verify)).await;
+            Event::Report(report)
         }
         Undo { snapshot_id } => {
             if snapshot_id != "mock-backup" {
@@ -225,9 +357,40 @@ async fn process(command: EngineCommand, tx: &Sender<Event>) -> Result<(), Engin
             Event::Report(Report {
                 snapshot_id: Some(snapshot_id),
                 completed: vec![],
+                failed: vec![],
             })
         }
     };
     let _ = tx.send(event).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dropping_receiver_finishes_only_current_action() {
+        let preview = plan(PlanRequest {
+            from: "prism".into(),
+            to: Destination::Existing("folder".into()),
+            target_version: None,
+            include: vec![Category::Worlds, Category::Options],
+            conflict_policy: ConflictPolicy::Overwrite,
+        })
+        .unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let engine = MockEngine::default();
+        let run = run_actions(&engine, &preview.actions, false, &tx);
+        let cancel = async move {
+            assert!(matches!(
+                rx.recv().await,
+                Some(Event::Progress { done: 0, .. })
+            ));
+            drop(rx);
+        };
+        let (report, ()) = tokio::join!(run, cancel);
+        assert_eq!(report.completed, [preview.actions[0].id.as_str()]);
+        assert!(report.failed.is_empty());
+    }
 }

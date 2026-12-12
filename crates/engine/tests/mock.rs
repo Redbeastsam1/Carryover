@@ -2,7 +2,11 @@ use carryover_types::*;
 use engine::{Engine, MockEngine};
 
 async fn events(cmd: EngineCommand) -> Vec<Event> {
-    let mut rx = MockEngine.submit(cmd);
+    collect(&MockEngine::default(), cmd).await
+}
+
+async fn collect(engine: &MockEngine, cmd: EngineCommand) -> Vec<Event> {
+    let mut rx = engine.submit(cmd);
     let mut result = vec![];
     while let Some(e) = rx.recv().await {
         result.push(e)
@@ -13,7 +17,9 @@ async fn events(cmd: EngineCommand) -> Vec<Event> {
 async fn preview() -> Plan {
     let result = events(EngineCommand::Plan(PlanRequest {
         from: "vanilla".into(),
-        to: "prism".into(),
+        to: Destination::Existing("prism".into()),
+        target_version: None,
+        conflict_policy: ConflictPolicy::Overwrite,
         include: vec![Category::Options, Category::Worlds],
     }))
     .await;
@@ -38,7 +44,11 @@ async fn review_and_execute() {
     assert_eq!(p, preview().await);
     p.actions[1].selected = false;
     let expected = p.actions[0].clone();
-    let result = events(EngineCommand::Execute(p)).await;
+    let result = events(EngineCommand::Execute {
+        plan: p,
+        continue_on_error: false,
+    })
+    .await;
     let [Event::Stage(Stage::Backup), Event::Stage(Stage::Execute), progress @ .., Event::Stage(Stage::Verify), Event::Report(report), Event::Completed] =
         result.as_slice()
     else {
@@ -76,7 +86,11 @@ async fn reject_modified_destination() {
     let mut p = preview().await;
     p.actions[0].destination = "elsewhere".into();
     assert_eq!(
-        events(EngineCommand::Execute(p)).await,
+        events(EngineCommand::Execute {
+            plan: p,
+            continue_on_error: false
+        })
+        .await,
         [Event::Error(EngineError::InvalidPlan)]
     );
 }
@@ -96,4 +110,151 @@ async fn discovery_and_errors() {
         .await,
         [Event::Error(EngineError::UnknownInstance("missing".into()))]
     );
+}
+
+#[tokio::test]
+async fn stale_preview_rejected_before_backup() {
+    let mut plan = preview().await;
+    assert!(!plan.fingerprint.is_empty());
+    plan.fingerprint.push('!');
+    assert_eq!(
+        events(EngineCommand::Execute {
+            plan,
+            continue_on_error: true
+        })
+        .await,
+        [Event::Error(EngineError::InvalidPlan)]
+    );
+    let mut plan = preview().await;
+    plan.request.include.reverse();
+    assert_eq!(
+        events(EngineCommand::Execute {
+            plan,
+            continue_on_error: false
+        })
+        .await,
+        [Event::Error(EngineError::InvalidPlan)]
+    );
+}
+
+#[tokio::test]
+async fn failure_policy() {
+    let plan = preview().await;
+    let first = &plan.actions[0].id;
+    let engine = MockEngine::failing_action(first);
+    for continue_on_error in [false, true] {
+        let stream = collect(
+            &engine,
+            EngineCommand::Execute {
+                plan: plan.clone(),
+                continue_on_error,
+            },
+        )
+        .await;
+        let [.., Event::Stage(Stage::Verify), Event::Report(report), Event::Completed] =
+            stream.as_slice()
+        else {
+            panic!("{stream:?}")
+        };
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(&report.failed[0].action_id, first);
+        assert!(!report.failed[0].reason.is_empty());
+        if continue_on_error {
+            assert_eq!(report.completed, [plan.actions[1].id.as_str()])
+        } else {
+            assert!(report.completed.is_empty())
+        }
+    }
+}
+
+#[tokio::test]
+async fn settings_and_snapshots() {
+    let engine = MockEngine::default();
+    let settings = Settings {
+        backup_dir: Some("存档".into()),
+        ..Settings::default()
+    };
+    for cmd in [
+        EngineCommand::SetSettings(settings.clone()),
+        EngineCommand::GetSettings,
+    ] {
+        assert_eq!(
+            collect(&engine.clone(), cmd).await,
+            [Event::Settings(settings.clone()), Event::Completed]
+        );
+    }
+    assert_eq!(
+        events(EngineCommand::GetSettings).await,
+        [Event::Settings(Settings::default()), Event::Completed]
+    );
+    assert!(
+        matches!(events(EngineCommand::ListSnapshots).await.as_slice(),[Event::Snapshots(rows),Event::Completed] if rows[0].id=="mock-backup")
+    );
+}
+
+async fn planned(request: PlanRequest) -> Plan {
+    let stream = events(EngineCommand::Plan(request)).await;
+    let [.., Event::PlanReady(plan), Event::Completed] = stream.as_slice() else {
+        panic!("{stream:?}")
+    };
+    plan.clone()
+}
+
+#[tokio::test]
+async fn conflicts() {
+    let mut request = preview().await.request;
+    request.conflict_policy = ConflictPolicy::Skip;
+    let skipped = planned(request.clone()).await;
+    assert_eq!(skipped.actions[1].kind, ActionKind::Skip);
+    assert!(!skipped.actions[1].selected);
+    request.conflict_policy = ConflictPolicy::KeepBoth;
+    let both = planned(request).await;
+    assert_eq!(both.actions[1].kind, ActionKind::CopyAs);
+    assert_ne!(both.actions[1].destination, skipped.actions[1].destination);
+}
+
+#[tokio::test]
+async fn updates_require_review() {
+    let version = McVersion {
+        release: "1.21".into(),
+        data_version: Some(3953),
+    };
+    let check = events(EngineCommand::CheckModUpdates {
+        instance: "prism".into(),
+        target_version: version.clone(),
+    })
+    .await;
+    let [Event::Mods(rows), Event::Completed] = check.as_slice() else {
+        panic!("{check:?}")
+    };
+    assert!(rows.iter().any(|m|matches!(&m.status,UpdateStatus::NoBuildForTarget{alternatives} if !alternatives.is_empty())));
+    let mut request = PlanRequest {
+        from: "prism".into(),
+        to: Destination::NewInstance {
+            name: "新".into(),
+            version,
+            loader: Loader::Fabric,
+            launcher: Launcher::Prism,
+        },
+        target_version: None,
+        include: vec![Category::Mods],
+        conflict_policy: ConflictPolicy::Skip,
+    };
+    let p = planned(request.clone()).await;
+    assert!(
+        matches!(&p.actions[0].kind,ActionKind::Download{project_id,..} if project_id=="sodium")
+    );
+    let stream = events(EngineCommand::Execute {
+        plan: p,
+        continue_on_error: false,
+    })
+    .await;
+    assert!(
+        matches!(stream.as_slice(),[..,Event::Report(r),Event::Completed] if r.completed.len()==1)
+    );
+    request.target_version = Some(McVersion {
+        release: "unknown".into(),
+        data_version: None,
+    });
+    assert_eq!(planned(request).await.actions[0].kind, ActionKind::Skip);
 }

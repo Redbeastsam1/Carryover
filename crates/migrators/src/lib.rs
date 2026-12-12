@@ -7,6 +7,7 @@ pub trait Migrator: Send + Sync {
     }
     fn plan(&self, request: &PlanRequest) -> Result<Plan, EngineError> {
         Ok(Plan {
+            fingerprint: String::new(),
             request: request.clone(),
             actions: vec![],
             warnings: vec![],
