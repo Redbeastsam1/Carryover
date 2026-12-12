@@ -18,6 +18,7 @@ use crate::controller::{
 slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
+    export { Theme } from "../ui/theme.slint";
     export { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, MigrationDraft, CategoryItem, DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 

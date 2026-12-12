@@ -1751,6 +1751,7 @@ async fn run_worker(
 
 #[cfg(test)]
 mod tests {
+    mod screenshots;
     #[tokio::test]
     async fn report_survives_both_terminals_and_confirmed_cancel() {
         for terminal in [
