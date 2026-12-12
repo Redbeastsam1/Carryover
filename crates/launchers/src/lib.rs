@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Preserve uncertainty before mapping to the v0.2 Instance contract.
+/// Optional metadata before mapping missing loaders to Loader::Unknown.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Detected {
     pub loader: Option<Loader>,
