@@ -76,8 +76,6 @@ impl Store {
         self.location(&preview.source, &preview.destination)?;
         let (dir, lock) = self.open(true)?;
         let id = Uuid::new_v4().to_string();
-        dir.create_dir(&id)?;
-        let snapshot = dir.open_dir(&id)?;
         let manifest = Manifest {
             id,
             created_at_unix_secs: SystemTime::now()
@@ -93,7 +91,9 @@ impl Store {
             failed: vec![],
             created_dirs: vec![],
         };
-        Ok((manifest, snapshot, lock))
+        // No fallible work after allocating the ID until the report guard is active.
+        dir.create_dir(&manifest.id)?;
+        Ok((manifest, dir, lock))
     }
 
     pub fn list(&self, instances: &[Instance]) -> Result<Vec<SnapshotInfo>, EngineError> {

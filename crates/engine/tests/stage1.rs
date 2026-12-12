@@ -117,6 +117,7 @@ async fn stages_results_and_conflicted_undo() {
         panic!("{events:?}")
     };
     assert_eq!(report.completed, ["a"]);
+    assert!(progress.iter().all(|e| matches!(e, Event::Progress { .. })));
     for unit in [ProgressUnit::Bytes, ProgressUnit::Items] {
         assert!(progress.iter().any(|e|matches!(e,Event::Progress{action_id,unit:u,done,total} if action_id=="a" && *u==unit && done==total && *done>0)));
     }
@@ -145,6 +146,8 @@ async fn drop_during_directory_copy_preserves_finished_action() {
     fs::write(f.src.join("last"), b"never").unwrap();
     let plan = f.plan(&["first", "group", "last"]);
     let mut stream = f.engine.submit(execute(plan));
+    assert_eq!(stream.recv().await, Some(Event::Stage(Stage::Backup)));
+    assert_eq!(stream.recv().await, Some(Event::Stage(Stage::Execute)));
     loop {
         match stream.recv().await.expect("early channel close") {
             Event::Progress {
@@ -153,8 +156,8 @@ async fn drop_during_directory_copy_preserves_finished_action() {
                 unit: ProgressUnit::Bytes,
                 ..
             } if action_id == "group" && done > 65536 => break,
-            Event::Error(e) => panic!("{e}"),
-            _ => {}
+            Event::Progress { .. } => {}
+            e => panic!("{e:?}"),
         }
     }
     drop(stream);
@@ -195,6 +198,114 @@ async fn drop_during_directory_copy_preserves_finished_action() {
     );
     assert!(!f.dst.join("first").exists());
     assert!(
-        matches!(f.events(undo).await.as_slice(),[..,Event::Report(r),Event::Completed] if r.completed.is_empty() && r.failed.is_empty())
+        matches!(f.events(undo).await.as_slice(),[Event::Stage(Stage::Undo),Event::Stage(Stage::Verify),Event::Report(r),Event::Completed] if r.completed.is_empty() && r.failed.is_empty())
     );
+}
+
+#[tokio::test]
+async fn refusal_busy_game_and_unallocated_backup_failure() {
+    let f = Fixture::new();
+    fs::write(f.src.join("a"), b"a").unwrap();
+    let p = f.plan(&["a"]);
+    fs::write(f.src.join("a"), b"stale").unwrap();
+    assert_eq!(
+        f.events(execute(p)).await,
+        [Event::Error(EngineError::InvalidPlan)]
+    );
+    let p = f.plan(&["a"]);
+    let lock = fs::File::create(f.dst.join("session.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(matches!(
+        f.events(execute(p.clone())).await.as_slice(),
+        [Event::Warning(Warning::GameRunning), Event::Error(_)]
+    ));
+    drop(lock);
+    fs::create_dir_all(&f.store).unwrap();
+    let lock = fs::File::create(f.store.join("store.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert!(matches!(
+        f.events(execute(p)).await.as_slice(),
+        [Event::Stage(Stage::Backup), Event::Error(_)]
+    ));
+    assert!(!f.dst.join("a").exists());
+}
+
+#[tokio::test]
+async fn action_failure_reports_before_error_in_both_modes() {
+    for keep in [false, true] {
+        let f = Fixture::new();
+        fs::write(f.src.join("first"), vec![1; 512 * 1024]).unwrap();
+        for name in ["bad", "last"] {
+            fs::write(f.src.join(name), b"x").unwrap();
+        }
+        let plan = f.plan(&["first", "bad", "last"]);
+        let mut stream = f.engine.submit(EngineCommand::Execute {
+            plan,
+            continue_on_error: keep,
+        });
+        assert_eq!(stream.recv().await, Some(Event::Stage(Stage::Backup)));
+        assert_eq!(stream.recv().await, Some(Event::Stage(Stage::Execute)));
+        // The two-slot channel will block during the first large file.
+        fs::write(f.dst.join("bad"), b"external").unwrap();
+        let mut rest = vec![];
+        while let Some(e) = stream.recv().await {
+            rest.push(e);
+        }
+        let [progress @ .., Event::Stage(Stage::Verify), Event::Report(r), Event::Error(_)] =
+            rest.as_slice()
+        else {
+            panic!("{rest:?}")
+        };
+        assert!(progress.iter().all(|e| matches!(e, Event::Progress { .. })));
+        assert!(f
+            .store
+            .join(r.snapshot_id.as_ref().unwrap())
+            .join("manifest.json")
+            .is_file());
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(r.failed[0].action_id, "bad");
+        assert_eq!(
+            r.completed,
+            if keep {
+                vec!["first", "last"]
+            } else {
+                vec!["first"]
+            }
+        );
+        assert_eq!(f.dst.join("last").exists(), keep);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn backup_failure_after_allocation_reports_snapshot() {
+    let f = Fixture::new();
+    fs::write(f.src.join("a"), b"replacement").unwrap();
+    fs::write(f.dst.join("a"), b"original").unwrap();
+    fs::create_dir(f.src.join("dir")).unwrap();
+    // Backpressure from three warnings holds the worker before Backup.
+    for i in 0..4 {
+        std::os::unix::fs::symlink("../a", f.src.join(format!("dir/{i}"))).unwrap();
+    }
+    let mut rx = f.engine.submit(execute(f.plan(&["dir", "a"])));
+    assert!(matches!(
+        rx.recv().await,
+        Some(Event::Warning(Warning::SymlinkSkipped { .. }))
+    ));
+    fs::write(f.dst.join("a"), b"changed").unwrap();
+    for _ in 0..3 {
+        assert!(matches!(
+            rx.recv().await,
+            Some(Event::Warning(Warning::SymlinkSkipped { .. }))
+        ));
+    }
+    assert_eq!(rx.recv().await, Some(Event::Stage(Stage::Backup)));
+    let Some(Event::Report(report)) = rx.recv().await else {
+        panic!("missing snapshot report")
+    };
+    assert!(f.store.join(report.snapshot_id.unwrap()).is_dir());
+    assert_eq!(report.failed[0].action_id, "a");
+    assert!(matches!(rx.recv().await, Some(Event::Error(_))));
+    assert_eq!(rx.recv().await, None);
+    assert_eq!(fs::read(f.dst.join("a")).unwrap(), b"changed");
 }
