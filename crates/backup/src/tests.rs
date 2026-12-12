@@ -583,3 +583,31 @@ fn original_boolean_manifest_is_still_undoable() {
     assert_eq!(f.undo(&id).completed, ["a"]);
     assert!(!f.dst().join("a").exists());
 }
+
+#[test]
+fn count_interrupted_snapshots_and_preserve_contents() {
+    let f = Fixture::new();
+    for _ in 0..2 {
+        write(
+            &f.store
+                .path
+                .join(uuid::Uuid::new_v4().to_string())
+                .join("0.bak"),
+            b"kept",
+        );
+    }
+    write(&f.store.path.join("unrelated/0.bak"), b"ignore");
+    let before = tree(&f.store.path);
+    assert!(f.store.list(&f.roots).unwrap().is_empty());
+    assert_eq!(tree(&f.store.path), before);
+    let report = f
+        .execute(&f.plan(vec![action("new", ActionKind::Create)]))
+        .unwrap();
+    let (ids, count) = store::inventory(&anchor(&f.store.path).unwrap()).unwrap();
+    assert_eq!(ids, [report.snapshot_id.unwrap()]);
+    assert_eq!(count, 2);
+    let after = tree(&f.store.path);
+    for (path, content) in before {
+        assert_eq!(after[&path], content);
+    }
+}

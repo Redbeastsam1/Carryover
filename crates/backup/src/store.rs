@@ -68,6 +68,7 @@ impl Store {
             )?
             .into_std();
         lock.try_lock().map_err(io::Error::from)?;
+        inventory(&dir)?;
         Ok((dir, lock))
     }
 
@@ -111,14 +112,7 @@ impl Store {
         // Listing never creates the store or its lock.
         let dir = anchor(&root(&self.path)?)?;
         let mut summaries = vec![];
-        for entry in dir.entries()? {
-            let entry = entry?;
-            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if !valid_id(&id) {
-                continue;
-            }
+        for id in inventory(&dir)?.0 {
             let (manifest, snap) = match load(&dir, &id) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 other => other?,
@@ -154,6 +148,34 @@ impl Store {
         summaries.sort_by_key(|s| std::cmp::Reverse(s.created_at_unix_secs));
         Ok(summaries)
     }
+}
+
+/// A reader can also see an in-progress backup before its first manifest.
+pub(super) fn inventory(dir: &Dir) -> io::Result<(Vec<String>, usize)> {
+    let mut ids = Vec::new();
+    let mut interrupted_count = 0;
+    for entry in dir.entries()? {
+        let entry = entry?;
+        let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !valid_id(&id) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let manifest = Path::new(&id).join("manifest.json");
+        if inspect(dir, &manifest)?.is_none() {
+            interrupted_count += 1;
+        } else {
+            ids.push(id);
+        }
+    }
+    if interrupted_count > 0 {
+        tracing::warn!(
+            interrupted_count,
+            "Snapshot directories without a manifest, possibly interrupted backups"
+        );
+    }
+    Ok((ids, interrupted_count))
 }
 
 fn bad_path(e: std::path::StripPrefixError) -> io::Error {
