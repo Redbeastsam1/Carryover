@@ -4,7 +4,10 @@ use carryover_types::{
     EngineCommand, EngineError, Event, Instance, McVersion, ModInfo, UpdateStatus,
 };
 use providers::{Http, ModrinthClient, Provider, RustlsHttp};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio::sync::mpsc::{self, Receiver};
 
 pub struct RealEngine<H = RustlsHttp> {
@@ -21,6 +24,15 @@ impl RealEngine {
 }
 
 impl<H: Http> RealEngine<H> {
+    /// The path at each index belongs to the corresponding Mods row from
+    /// this scan, including multi-mod archives and unreadable entries.
+    pub async fn query_with_files(
+        &self,
+        command: EngineCommand,
+    ) -> Result<(Event, Vec<PathBuf>), EngineError> {
+        handle(&self.instances, &self.client, command).await
+    }
+
     pub fn with_http(instances: Vec<Instance>, http: H) -> Self {
         Self {
             instances: instances.into(),
@@ -41,7 +53,7 @@ impl<H: Http> Engine for RealEngine<H> {
                 response = handle(&instances, &client, command) => response,
             };
             let terminal = match result {
-                Ok(event) => {
+                Ok((event, _)) => {
                     if tx.send(event).await.is_err() {
                         return;
                     }
@@ -59,9 +71,9 @@ async fn handle<H: Http>(
     instances: &[Instance],
     client: &ModrinthClient<H>,
     command: EngineCommand,
-) -> Result<Event, EngineError> {
+) -> Result<(Event, Vec<PathBuf>), EngineError> {
     let (id, target) = match command {
-        EngineCommand::Instances => return Ok(Event::Instances(instances.to_vec())),
+        EngineCommand::Instances => return Ok((Event::Instances(instances.to_vec()), vec![])),
         EngineCommand::Mods { instance } => (instance, None),
         EngineCommand::CheckModUpdates {
             instance,
@@ -77,14 +89,15 @@ async fn handle<H: Http>(
         .iter()
         .find(|item| item.id == id)
         .ok_or(EngineError::UnknownInstance(id))?;
-    check(instance, client, target).await.map(Event::Mods)
+    check(instance, client, target).await
 }
 
 #[derive(Default)]
 struct Installed {
     rows: Vec<ModInfo>,
     hashes: Vec<String>,
-    unreadable: Vec<ModInfo>,
+    files: Vec<PathBuf>,
+    unreadable: Vec<(PathBuf, ModInfo)>,
 }
 
 fn scan(root: &Path, loader: carryover_types::Loader) -> std::io::Result<Installed> {
@@ -101,12 +114,15 @@ fn scan(root: &Path, loader: carryover_types::Loader) -> std::io::Result<Install
                     .to_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("{file:?}"));
-                installed.unreadable.push(ModInfo {
-                    id: format!("unreadable:{name}"),
-                    name,
-                    installed: String::new(),
-                    status: UpdateStatus::Unknown,
-                });
+                installed.unreadable.push((
+                    entry.path,
+                    ModInfo {
+                        id: format!("unreadable:{name}"),
+                        name,
+                        installed: String::new(),
+                        status: UpdateStatus::Unknown,
+                    },
+                ));
                 continue;
             }
         };
@@ -115,6 +131,7 @@ fn scan(root: &Path, loader: carryover_types::Loader) -> std::io::Result<Install
             if has_native && meta.loader != loader {
                 continue;
             }
+            installed.files.push(entry.path.clone());
             installed.hashes.push(jar.sha512.clone());
             installed.rows.push(ModInfo {
                 id: meta.id,
@@ -131,7 +148,7 @@ async fn check<H: Http>(
     instance: &Instance,
     client: &ModrinthClient<H>,
     target: Option<McVersion>,
-) -> Result<Vec<ModInfo>, EngineError> {
+) -> Result<(Event, Vec<PathBuf>), EngineError> {
     let root = instance.root.clone();
     let loader = instance.loader;
     let mut installed = tokio::task::spawn_blocking(move || scan(&root, loader))
@@ -148,6 +165,9 @@ async fn check<H: Http>(
             .updates(&target, &installed.rows)
             .await?;
     }
-    installed.rows.extend(installed.unreadable);
-    Ok(installed.rows)
+    for (path, row) in installed.unreadable {
+        installed.files.push(path);
+        installed.rows.push(row);
+    }
+    Ok((Event::Mods(installed.rows), installed.files))
 }

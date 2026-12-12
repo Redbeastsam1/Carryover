@@ -88,6 +88,14 @@ async fn real_archive_to_mock_http() {
         Some(Event::Error(EngineError::UnknownInstance(_)))
     ));
     assert!(missing.recv().await.is_none());
+    let (event, files) = engine
+        .query_with_files(EngineCommand::Mods {
+            instance: "a".into(),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(event,Event::Mods(rows) if rows.len()==files.len()));
+    assert_eq!(files, [path.clone(), mods.join("bad.jar")]);
     let mut local = engine.submit(EngineCommand::Mods {
         instance: "a".into(),
     });
