@@ -29,6 +29,8 @@ enum Command {
     Run {
         #[arg(long)]
         plan: Option<String>,
+        #[arg(long)]
+        continue_on_error: bool,
     },
 }
 fn parse_category(s: &str) -> Result<Category, String> {
@@ -36,25 +38,41 @@ fn parse_category(s: &str) -> Result<Category, String> {
 }
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut demo = false;
+    let engine = MockEngine::default();
+    let mut demo = None;
     let mut cmd = match Cli::parse().command {
         Command::Instances => EngineCommand::Instances,
         Command::Mods { instance } => EngineCommand::Mods { instance },
-        Command::Plan { from, to, include } => {
-            EngineCommand::Plan(PlanRequest { from, to, include })
-        }
-        Command::Run { plan: Some(json) } => EngineCommand::Execute(serde_json::from_str(&json)?),
-        Command::Run { plan: None } => {
-            demo = true;
+        Command::Plan { from, to, include } => EngineCommand::Plan(PlanRequest {
+            from,
+            to: Destination::Existing(to),
+            include,
+            target_version: None,
+            conflict_policy: ConflictPolicy::Overwrite,
+        }),
+        Command::Run {
+            plan: Some(json),
+            continue_on_error,
+        } => EngineCommand::Execute {
+            plan: serde_json::from_str(&json)?,
+            continue_on_error,
+        },
+        Command::Run {
+            plan: None,
+            continue_on_error,
+        } => {
+            demo = Some(continue_on_error);
             EngineCommand::Plan(PlanRequest {
                 from: "prism".into(),
-                to: "vanilla".into(),
+                to: Destination::Existing("vanilla".into()),
+                target_version: None,
+                conflict_policy: ConflictPolicy::Overwrite,
                 include: vec![Category::Worlds, Category::Options],
             })
         }
     };
     loop {
-        let mut stream = MockEngine.submit(cmd);
+        let mut stream = engine.submit(cmd);
         let mut next = None;
         while let Some(event) = stream.recv().await {
             match event {
@@ -68,8 +86,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 Event::Mods(rows) => println!("{}", serde_json::to_string_pretty(&rows)?),
-                Event::PlanReady(p) if demo => next = Some(EngineCommand::Execute(p)),
-                Event::PlanReady(p) => println!("{}", serde_json::to_string_pretty(&p)?),
+                Event::PlanReady(plan) => match demo.take() {
+                    Some(continue_on_error) => {
+                        next = Some(EngineCommand::Execute {
+                            plan,
+                            continue_on_error,
+                        })
+                    }
+                    None => println!("{}", serde_json::to_string_pretty(&plan)?),
+                },
                 Event::Warning(w) => eprintln!("Warning: {w:?}"),
                 Event::Completed => break,
                 other => println!("{}", serde_json::to_string(&other)?),
