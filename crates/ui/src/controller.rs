@@ -80,6 +80,7 @@ pub struct ModsView {
     pub target_versions: Vec<String>,
     pub target_version: String,
     pub rows: Vec<ModRowView>,
+    pub has_alternatives: bool,
     pub loading: bool,
     pub error: Option<String>,
     pub file_errors_summary: String,
@@ -503,6 +504,7 @@ impl WorkerState {
             current_instance_meta,
             target_versions,
             target_version,
+            has_alternatives: rows.iter().any(|row| !row.alternatives.trim().is_empty()),
             rows,
             loading: self.mods_loading,
             error: self.mods_error.clone(),
@@ -2145,6 +2147,31 @@ mod tests {
             Some(Loader::Fabric),
         );
         assert_eq!(avail_text, "1.1.0");
+    }
+
+    #[tokio::test]
+    async fn alternatives_column_tracks_current_rows() {
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            Arc::new(RecordingSink::new()),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+        state.handle_command(ControllerCommand::SelectInstance("prism".into()));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert!(state.build_mods_view().has_alternatives);
+
+        let index = state
+            .mods
+            .iter()
+            .position(|m| matches!(m.status, UpdateStatus::NoBuildForTarget { .. }))
+            .unwrap();
+        let row = state.mods.remove(index);
+        assert!(!state.mods.is_empty());
+        assert!(!state.build_mods_view().has_alternatives);
+        state.mods.push(row);
+        assert!(state.build_mods_view().has_alternatives);
     }
 
     #[tokio::test]

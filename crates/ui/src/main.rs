@@ -106,6 +106,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_current_instance_meta(view.current_instance_meta.into());
     ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
     ui.set_target_version(view.target_version.into());
+    ui.set_mods_have_alternatives(view.has_alternatives);
     ui.set_mods(ModelRc::new(VecModel::from(rows)));
     ui.set_mods_loading(view.loading);
     ui.set_mods_error(view.error.unwrap_or_default().into());

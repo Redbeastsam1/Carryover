@@ -71,6 +71,7 @@ export component MainWindow inherits Window {
     in property <string> mods-summary-line;
     in property <bool> mods-hash-notice-open;
     in property <int> mods-selected-count;
+    in property <bool> mods-have-alternatives;
     in property <int> mods-updatable-count;
 
     // Add folder dialog state
@@ -267,6 +268,7 @@ export component MainWindow inherits Window {
                     mods-summary-line: root.mods-summary-line;
                     hash-notice-open: root.mods-hash-notice-open;
                     selected-count: root.mods-selected-count;
+                    show-alternatives: root.mods-have-alternatives;
                     updatable-count: root.mods-updatable-count;
                     go-to-home => { root.navigate(Screen.home); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
