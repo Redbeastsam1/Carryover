@@ -1,3 +1,4 @@
+mod real_mods;
 use carryover_types::*;
 use clap::{Parser, Subcommand};
 use engine::{Engine, MockEngine};
@@ -5,7 +6,7 @@ use engine::{Engine, MockEngine};
 #[derive(Parser)]
 #[command(
     name = "carryover",
-    about = "Carryover mock engine (no filesystem changes)"
+    about = "Carryover read-only checks and mock migration previews"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -13,6 +14,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Check a real mods folder against Modrinth without installing anything.
+    RealMods(real_mods::Args),
     Instances,
     Mods {
         instance: String,
@@ -41,6 +44,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine = MockEngine::default();
     let mut demo = None;
     let mut cmd = match Cli::parse().command {
+        Command::RealMods(args) => return real_mods::run(args).await,
         Command::Instances => EngineCommand::Instances,
         Command::Mods { instance } => EngineCommand::Mods { instance },
         Command::Plan { from, to, include } => EngineCommand::Plan(PlanRequest {

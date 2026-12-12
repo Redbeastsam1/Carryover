@@ -8,6 +8,7 @@ publish = false
 carryover-types.workspace = true
 tokio.workspace = true
 engine.workspace = true
+launchers = { path = "../launchers" }
 clap = { version = "4", features = ["derive"] }
 serde_json.workspace = true
 
