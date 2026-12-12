@@ -1,0 +1,193 @@
+import { Button } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { HomeScreen } from "screens/home.slint";
+import { ModsScreen } from "screens/mods.slint";
+import { MigrateScreen } from "screens/migrate.slint";
+import { BackupsScreen } from "screens/backups.slint";
+import { SettingsScreen } from "screens/settings.slint";
+
+export enum Screen {
+    home,
+    mods,
+    migrate,
+    backups,
+    settings,
+}
+
+component SidebarItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+
+    height: 36px;
+    border-radius: 6px;
+    background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : transparent);
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        alignment: start;
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.accent : Theme.text;
+            font-size: 13px;
+            font-weight: root.active ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Carryover";
+    min-width: 780px;
+    min-height: 520px;
+    preferred-width: 960px;
+    preferred-height: 640px;
+    background: Theme.bg;
+
+    in-out property <Screen> current-screen: Screen.home;
+    in property <string> error-message;
+
+    callback navigate(Screen);
+    callback dismiss-error();
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // Sidebar
+        Rectangle {
+            width: 200px;
+            background: Theme.sidebar-bg;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                alignment: start;
+
+                Text {
+                    text: "Carryover";
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+
+                Rectangle { height: 12px; }
+
+                SidebarItem {
+                    label: "Home";
+                    active: root.current-screen == Screen.home;
+                    clicked => { root.navigate(Screen.home); }
+                }
+
+                SidebarItem {
+                    label: "Mods";
+                    active: root.current-screen == Screen.mods;
+                    clicked => { root.navigate(Screen.mods); }
+                }
+
+                SidebarItem {
+                    label: "Migrate";
+                    active: root.current-screen == Screen.migrate;
+                    clicked => { root.navigate(Screen.migrate); }
+                }
+
+                SidebarItem {
+                    label: "Backups";
+                    active: root.current-screen == Screen.backups;
+                    clicked => { root.navigate(Screen.backups); }
+                }
+
+                SidebarItem {
+                    label: "Settings";
+                    active: root.current-screen == Screen.settings;
+                    clicked => { root.navigate(Screen.settings); }
+                }
+            }
+        }
+
+        // Sidebar divider
+        Rectangle {
+            width: 1px;
+            background: Theme.border;
+        }
+
+        // Main content column
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 0px;
+
+            if root.error-message != "": Rectangle {
+                background: Theme.danger-soft;
+                border-width: 0px;
+
+                VerticalLayout {
+                    spacing: 0px;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 12px;
+
+                        Text {
+                            text: root.error-message;
+                            color: Theme.danger;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+
+                        Button {
+                            text: "Dismiss";
+                            clicked => { root.dismiss-error(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.danger;
+                        opacity: 0.35;
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.bg;
+
+                if root.current-screen == Screen.home: HomeScreen {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                if root.current-screen == Screen.mods: ModsScreen {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                if root.current-screen == Screen.migrate: MigrateScreen {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                if root.current-screen == Screen.backups: BackupsScreen {
+                    width: 100%;
+                    height: 100%;
+                }
+
+                if root.current-screen == Screen.settings: SettingsScreen {
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+        }
+    }
+}

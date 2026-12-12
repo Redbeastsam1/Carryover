@@ -1,0 +1,24 @@
+import { Theme } from "../theme.slint";
+
+export component ModsScreen inherits Rectangle {
+    background: transparent;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 8px;
+        alignment: start;
+
+        Text {
+            text: "Mods";
+            color: Theme.text;
+            font-size: 22px;
+            font-weight: 600;
+        }
+
+        Text {
+            text: "Mod update checks will appear here.";
+            color: Theme.text-muted;
+            font-size: 13px;
+        }
+    }
+}

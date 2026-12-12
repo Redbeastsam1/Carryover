@@ -1,0 +1,34 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    // Surfaces
+    out property <color> bg: dark ? #12151a : #f5f7fa;
+    out property <color> sidebar-bg: dark ? #181c23 : #e9eef4;
+    out property <color> surface: dark ? #1d222b : #ffffff;
+    out property <color> surface-alt: dark ? #242a35 : #f0f3f7;
+    out property <color> surface-hover: dark ? #2a313e : #e3e8f0;
+
+    // Borders
+    out property <color> border: dark ? #2e3644 : #d4dbe5;
+    out property <color> border-strong: dark ? #424d61 : #aeb9c9;
+
+    // Typography
+    out property <color> text: dark ? #eef1f6 : #171c24;
+    out property <color> text-muted: dark ? #9aa5b5 : #566375;
+
+    // Accent & selection
+    out property <color> accent: dark ? #4f8ff7 : #2563eb;
+    out property <color> accent-soft: dark ? #203252 : #dbeafe;
+    out property <color> accent-fg: #ffffff;
+
+    // Status
+    out property <color> success: dark ? #4ade80 : #15803d;
+    out property <color> success-soft: dark ? #163325 : #dcfce7;
+    out property <color> warning: dark ? #fbbf24 : #b45309;
+    out property <color> warning-soft: dark ? #382a13 : #fef3c7;
+    out property <color> danger: dark ? #f87171 : #b91c1c;
+    out property <color> danger-soft: dark ? #3b191d : #fee2e2;
+    out property <color> neutral-soft: dark ? #282f3b : #e5e9f0;
+}

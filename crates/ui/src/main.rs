@@ -1,49 +1,55 @@
-use carryover_types::{EngineCommand, Event};
+mod controller;
+
+use std::sync::Arc;
+
 use engine::{Engine, MockEngine};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Weak};
+
+use crate::controller::{AppController, ControllerCommand, UiSink, UiUpdate};
 
 slint::slint! {
     #[edition = "1.19"]
-    export component MainWindow inherits Window {
-        title: "Carryover";
-        width: 400px;
-        height: 220px;
-        in property <[string]> instances;
-        VerticalLayout {
-            padding: 20px;
-            for name in instances: Text { text: name; }
-        }
+    export { MainWindow, Screen } from "../ui/app.slint";
+}
+
+struct SlintUiSink {
+    window: Weak<MainWindow>,
+}
+
+impl UiSink for SlintUiSink {
+    fn dispatch(&self, update: UiUpdate) {
+        let _ = self.window.upgrade_in_event_loop(move |ui| match update {
+            UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
+            UiUpdate::Error(message) => {
+                ui.set_error_message(message.unwrap_or_default().into());
+            }
+        });
     }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = MainWindow::new()?;
-    let weak = window.as_weak();
-    let worker = std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()?
-            .block_on(async move {
-                let mut events = MockEngine::default().submit(EngineCommand::Instances);
-                while let Some(event) = events.recv().await {
-                    if let Event::Instances(rows) = event {
-                        let _ = weak.upgrade_in_event_loop(move |ui| {
-                            let names = rows
-                                .into_iter()
-                                .map(|i| {
-                                    format!("{} · {} · {:?}", i.name, i.version.release, i.loader)
-                                        .into()
-                                })
-                                .collect::<Vec<slint::SharedString>>();
-                            ui.set_instances(slint::ModelRc::new(slint::VecModel::from(names)));
-                        });
-                        break;
-                    }
-                }
-            });
-        Ok::<_, std::io::Error>(())
+    let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
+    let sink = Arc::new(SlintUiSink {
+        window: window.as_weak(),
     });
+    let controller = Arc::new(AppController::new(engine, sink)?);
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_navigate(move |screen| {
+            controller.send(ControllerCommand::Navigate(screen));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_dismiss_error(move || {
+            controller.send(ControllerCommand::DismissError);
+        });
+    }
+
     window.run()?;
-    worker.join().map_err(|_| "engine thread panicked")??;
+    drop(controller);
     Ok(())
 }
