@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .enable_time()
             .build()?
             .block_on(async move {
-                let mut events = MockEngine.submit(EngineCommand::Instances);
+                let mut events = MockEngine::default().submit(EngineCommand::Instances);
                 while let Some(event) = events.recv().await {
                     if let Event::Instances(rows) = event {
                         let _ = weak.upgrade_in_event_loop(move |ui| {
