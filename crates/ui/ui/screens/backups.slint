@@ -1,21 +1,71 @@
-import { EmptyStateCard, PageHeader } from "../components.slint";
-import { Metrics } from "../theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { AppButton, EmptyStateCard, LoadingStateCard, PageHeader, SurfaceCard } from "../components.slint";
+import { Metrics, Theme } from "../theme.slint";
+import { SnapshotRow } from "../types.slint";
 
 export component BackupsScreen inherits Rectangle {
-    background: transparent;
-
+    in property <[SnapshotRow]> rows;
+    in property <bool> loading;
+    in property <bool> demo;
+    in property <bool> busy;
+    callback refresh();
+    callback request-undo(string);
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
-
         PageHeader {
             title: "Backups";
-            subtitle: "View snapshots created before instance changes.";
+            badge-text: root.demo ? "Demo data" : "Read-only";
+            subtitle: root.demo ? "Undo rechecks each file and leaves later edits in place." : "Undo isn’t available for real folders yet.";
+            AppButton { text: "Refresh"; enabled: !root.loading; clicked => { root.refresh(); } }
         }
-
-        EmptyStateCard {
-            title: "Backups are not implemented yet";
-            message: "Snapshot listing and recovery will appear here in a later milestone.";
+        if root.loading: LoadingStateCard { message: "Loading snapshots…"; }
+        if !root.loading && root.rows.length == 0: EmptyStateCard {
+            title: "No snapshots";
+            message: "Backups created before migrations will appear here.";
+        }
+        if !root.loading && root.rows.length > 0: ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: Metrics.space-md;
+                for row in root.rows: SurfaceCard {
+                    HorizontalLayout {
+                        padding: Metrics.space-xl;
+                        spacing: Metrics.space-lg;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: Metrics.space-xs;
+                            Text { text: row.destination; color: Theme.text; font-size: Metrics.font-section-title; font-weight: Metrics.weight-semibold; wrap: char-wrap; }
+                            Text { text: row.date; color: Theme.text; font-size: Metrics.font-body; }
+                            Text { text: row.id; color: Theme.text-muted; font-size: Metrics.font-pill; wrap: char-wrap; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: Metrics.space-sm;
+                            width: 260px;
+                            Text { text: row.counts; color: row.has-failures ? Theme.warning : Theme.text; font-size: Metrics.font-body; font-weight: Metrics.weight-semibold; }
+                            Text { text: row.sizes; color: Theme.text-muted; font-size: Metrics.font-body; wrap: word-wrap; }
+                        }
+                        if root.demo: VerticalLayout {
+                            alignment: center;
+                            AppButton {
+                                text: "Undo";
+                                enabled: row.can-undo && !root.busy;
+                                clicked => { root.request-undo(row.id); }
+                                if !row.can-undo: Tooltip {
+                                    SurfaceCard {
+                                        HorizontalLayout {
+                                            padding: Metrics.space-md;
+                                            Text { text: "No unchanged files are available to restore from this snapshot."; max-width: 240px; wrap: word-wrap; color: Theme.text; font-size: Metrics.font-body; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

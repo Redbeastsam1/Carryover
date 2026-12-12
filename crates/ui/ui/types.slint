@@ -2,6 +2,7 @@ export enum Screen {
     home,
     mods,
     migrate,
+    progress,
     backups,
     settings,
 }
@@ -74,4 +75,36 @@ export struct ReviewAction {
 export struct ReviewWarning {
     text: string,
     urgent: bool,
+}
+
+export struct RunView {
+    undo: bool,
+    stage: string,
+    current: string,
+    percent: int,
+    detail: string,
+    log: string,
+}
+
+export struct ReportView {
+    undo: bool,
+    received: bool,
+    snapshot: string,
+    outcome: string,
+    completed: int,
+    failed: int,
+    completed-list: string,
+    failures: string,
+    conflicts: string,
+    renamed: string,
+}
+
+export struct SnapshotRow {
+    id: string,
+    destination: string,
+    date: string,
+    counts: string,
+    sizes: string,
+    has-failures: bool,
+    can-undo: bool,
 }
