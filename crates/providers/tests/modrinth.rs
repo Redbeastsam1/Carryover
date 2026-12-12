@@ -19,6 +19,8 @@ struct Fake {
 impl Http for Fake {
     async fn post(&self, url: &str, agent: &str, body: &Value) -> Result<Response, EngineError> {
         assert!(agent.contains("Carryover/") && agent.contains("Minecraft"));
+        assert!(agent.contains(env!("CARGO_PKG_VERSION")));
+        assert!(agent.contains(env!("CARGO_PKG_REPOSITORY")));
         self.calls
             .lock()
             .unwrap()

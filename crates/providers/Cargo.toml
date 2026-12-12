@@ -3,6 +3,7 @@ name = "providers"
 version.workspace = true
 edition.workspace = true
 publish = false
+repository = "https://example.invalid/carryover"
 
 [dependencies]
 carryover-types.workspace = true

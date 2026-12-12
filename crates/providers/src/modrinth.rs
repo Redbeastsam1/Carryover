@@ -12,7 +12,9 @@ use tokio::{
 const AGENT: &str = concat!(
     "Carryover/",
     env!("CARGO_PKG_VERSION"),
-    " (Minecraft desktop mod updater)"
+    " (Minecraft desktop mod updater, ",
+    env!("CARGO_PKG_REPOSITORY"),
+    ")"
 );
 const BATCH: usize = 100;
 const LOOKUP: &str = "https://api.modrinth.com/v2/version_files";
