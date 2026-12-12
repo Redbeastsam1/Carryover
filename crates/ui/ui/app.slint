@@ -1,7 +1,7 @@
 import { ComboBox, LineEdit } from "std-widgets.slint";
 import { AppButton, StatusBanner } from "components.slint";
 import { Metrics, Theme } from "theme.slint";
-import { DataSource, Screen, InstanceItem, ModRow } from "types.slint";
+import { CategoryItem, MigrationDraft, DataSource, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
 import { MigrateScreen } from "screens/migrate.slint";
@@ -50,6 +50,15 @@ export component MainWindow inherits Window {
     in-out property <Screen> current-screen: Screen.home;
     in property <DataSource> data-source: DataSource.demo;
     in property <string> error-message;
+
+    in property <[string]> sources;
+    in property <[string]> destinations;
+    in property <[CategoryItem]> categories;
+    in property <int> category-count;
+    in property <bool> real-planning-available;
+    in property <bool> planning;
+    callback toggle-category(int);
+    callback create-plan(MigrationDraft);
 
     // Home screen state
     in property <[InstanceItem]> instances;
@@ -283,7 +292,17 @@ export component MainWindow inherits Window {
                     toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
-                if root.current-screen == Screen.migrate: MigrateScreen {
+                MigrateScreen {
+                    visible: root.current-screen == Screen.migrate;
+                    available: root.data-source == DataSource.demo || root.real-planning-available;
+                    instances: root.instances;
+                    sources: root.sources;
+                    destinations: root.destinations;
+                    categories: root.categories;
+                    category-count: root.category-count;
+                    busy: root.planning;
+                    toggle-category(i) => { root.toggle-category(i); }
+                    create-plan(draft) => { root.create-plan(draft); }
                     width: 100%;
                     height: 100%;
                 }

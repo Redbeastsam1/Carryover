@@ -1,4 +1,5 @@
 mod controller;
+mod migration;
 
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use crate::controller::{
 slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
-    export { DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+    export { MigrationDraft, CategoryItem, DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {
@@ -29,6 +30,7 @@ impl UiSink for SlintUiSink {
                 ui.set_error_message(message.unwrap_or_default().into());
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
+            UiUpdate::Planning(busy) => ui.set_planning(busy),
             UiUpdate::Mods(view) => apply_mods_view(&ui, view),
             UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
             UiUpdate::ConfirmMetadataDialog(view) => apply_confirm_metadata_dialog(&ui, view),
@@ -72,6 +74,7 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
             unresolved_metadata: item.unresolved_metadata,
         })
         .collect();
+    migration::set_choices(ui, &items);
     ui.set_instances(ModelRc::new(VecModel::from(items)));
     ui.set_instances_loading(view.loading);
     ui.set_instances_error(view.error.unwrap_or_default().into());
@@ -286,6 +289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    migration::connect(&window, Arc::clone(&controller));
     controller.send(ControllerCommand::LoadInstances);
 
     window.run()?;

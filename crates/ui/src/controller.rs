@@ -6,13 +6,13 @@ use std::task::Poll;
 use std::thread::JoinHandle;
 
 use carryover_types::{
-    EngineCommand, EngineError, Event, Instance, InstanceId, Launcher, Loader, McVersion, ModInfo,
-    UpdateStatus,
+    Category, EngineCommand, EngineError, Event, Instance, InstanceId, Launcher, Loader, McVersion,
+    ModInfo, Plan, UpdateStatus,
 };
 use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
 
-use crate::{DataSource, ModStatusKind, Screen};
+use crate::{migration, DataSource, MigrationDraft, ModStatusKind, Screen};
 
 pub type OpId = u64;
 pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
@@ -92,6 +92,7 @@ pub struct ModsView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiUpdate {
+    Planning(bool),
     ScreenChanged(Screen),
     DataSourceChanged(DataSource),
     Error(Option<String>),
@@ -107,6 +108,7 @@ pub trait UiSink: Send + Sync + 'static {
 
 #[derive(Debug)]
 pub enum ControllerCommand {
+    Plan(MigrationDraft, Vec<Category>),
     Navigate(Screen),
     SelectDataSource(DataSource),
     DismissError,
@@ -142,6 +144,7 @@ pub enum ControllerCommand {
 
 #[derive(Debug, Clone)]
 enum OpKind {
+    Plan,
     Instances,
     CheckModUpdates {
         instance_id: InstanceId,
@@ -162,6 +165,8 @@ struct WorkerState {
     folder_pick_tx: mpsc::UnboundedSender<Option<PathBuf>>,
     sink: Arc<dyn UiSink>,
     active_receivers: HashMap<OpId, ActiveOperation>,
+    planning: Option<OpId>,
+    plan: Option<Plan>,
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
@@ -211,6 +216,8 @@ impl WorkerState {
             folder_pick_tx,
             sink,
             active_receivers: HashMap::new(),
+            planning: None,
+            plan: None,
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
@@ -354,6 +361,9 @@ impl WorkerState {
             self.report_error(err);
             return;
         }
+        self.plan = None;
+        self.planning = None;
+        self.sink.dispatch(UiUpdate::Planning(false));
         self.data_source = source;
         self.instances.clear();
         self.instances_loading = false;
@@ -838,6 +848,23 @@ impl WorkerState {
 
     fn handle_command(&mut self, cmd: ControllerCommand) {
         match cmd {
+            ControllerCommand::Plan(draft, include) => {
+                if self.planning.is_some()
+                    || (self.data_source == DataSource::MyFolders
+                        && !migration::REAL_PLANNING_AVAILABLE)
+                {
+                    return;
+                }
+                match migration::request(draft, include, &self.instances, &self.known_versions) {
+                    Ok(request) => {
+                        self.plan = None;
+                        self.planning =
+                            Some(self.submit(OpKind::Plan, EngineCommand::Plan(request)));
+                        self.sink.dispatch(UiUpdate::Planning(true));
+                    }
+                    Err(err) => self.report_error(err),
+                }
+            }
             ControllerCommand::Navigate(screen) => {
                 self.current_screen = screen;
                 self.sink.dispatch(UiUpdate::ScreenChanged(screen));
@@ -1019,7 +1046,17 @@ impl WorkerState {
             None => return,
         };
 
+        if self.planning == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
+            self.planning = None;
+            self.sink.dispatch(UiUpdate::Planning(false));
+            if matches!(event, Event::Error(_)) {
+                self.plan = None;
+            }
+        }
         match event {
+            Event::PlanReady(plan) if self.planning == Some(op_id) => {
+                self.plan = Some(plan);
+            }
             Event::Instances(rows) => {
                 if self.latest_instances_op == Some(op_id) {
                     self.instances = rows;
@@ -1099,6 +1136,12 @@ impl WorkerState {
     }
 
     fn handle_stream_closed(&mut self, op_id: OpId) {
+        if self.planning == Some(op_id) {
+            self.planning = None;
+            self.plan = None;
+            self.sink.dispatch(UiUpdate::Planning(false));
+            self.report_error(EngineError::Failed("Planning stopped unexpectedly.".into()));
+        }
         self.active_receivers.remove(&op_id);
         if self.latest_instances_op == Some(op_id) {
             self.latest_instances_op = None;
@@ -1153,7 +1196,7 @@ fn folder_display_label(path: &std::path::Path) -> String {
         .unwrap_or_else(|| "Minecraft folder".to_owned())
 }
 
-fn parse_mod_loader(label: &str) -> Option<Loader> {
+pub fn parse_mod_loader(label: &str) -> Option<Loader> {
     match label {
         "Fabric" => Some(Loader::Fabric),
         "Quilt" => Some(Loader::Quilt),
@@ -1488,6 +1531,65 @@ async fn run_worker(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn planning_validates_input_and_survives_navigation() {
+        use carryover_types::{ConflictPolicy, Destination};
+        let (mut state, mut rx) = test_state(
+            Arc::new(MockEngine::default()),
+            Arc::new(RecordingSink::new()),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut rx).await;
+        let draft = MigrationDraft {
+            source: "prism".into(),
+            destination: "prism".into(),
+            policy: 2,
+            ..Default::default()
+        };
+        let make =
+            |d, include| migration::request(d, include, &state.instances, &state.known_versions);
+        assert_eq!(
+            make(draft.clone(), vec![Category::Worlds]),
+            Err(EngineError::SameInstance)
+        );
+        assert!(make(draft.clone(), vec![]).is_err());
+        let draft = MigrationDraft {
+            destination: "".into(),
+            name: "New world".into(),
+            version: "1.21".into(),
+            loader: "Fabric".into(),
+            target: "1.21.1".into(),
+            ..draft
+        };
+        state.handle_command(ControllerCommand::Plan(
+            draft.clone(),
+            vec![Category::Worlds],
+        ));
+        state.handle_command(ControllerCommand::Navigate(Screen::Settings));
+        assert!(state
+            .active_receivers
+            .contains_key(&state.planning.unwrap()));
+        drain_all(&mut state, &mut rx).await;
+        let request = &state.plan.as_ref().unwrap().request;
+        assert!(matches!(
+            request.to,
+            Destination::NewInstance {
+                loader: Loader::Fabric,
+                launcher: Launcher::Prism,
+                ..
+            }
+        ));
+        assert_eq!(request.conflict_policy, ConflictPolicy::KeepBoth);
+        assert_eq!(
+            request.target_version.as_ref().unwrap().data_version,
+            Some(3955)
+        );
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        state.handle_command(ControllerCommand::Plan(draft, vec![Category::Worlds]));
+        assert!(state.planning.is_none() && state.plan.is_none());
+        drain_all(&mut state, &mut rx).await;
+    }
     use super::*;
     use engine::MockEngine;
     use std::path::PathBuf;

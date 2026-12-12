@@ -42,3 +42,19 @@ export struct ModRow {
     checked: bool,
     unreadable: bool,
 }
+
+export struct CategoryItem {
+    title: string,
+    description: string,
+    checked: bool,
+}
+
+export struct MigrationDraft {
+    source: string,
+    destination: string,
+    name: string,
+    version: string,
+    loader: string,
+    target: string,
+    policy: int,
+}

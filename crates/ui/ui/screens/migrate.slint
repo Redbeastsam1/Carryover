@@ -1,21 +1,166 @@
-import { EmptyStateCard, PageHeader } from "../components.slint";
-import { Metrics } from "../theme.slint";
+import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { AppButton, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
+import { Metrics, Theme } from "../theme.slint";
+import { CategoryItem, InstanceItem, MigrationDraft } from "../types.slint";
+
+component Label inherits Text {
+    color: Theme.text;
+    font-size: Metrics.font-body;
+    font-weight: Metrics.weight-semibold;
+}
 
 export component MigrateScreen inherits Rectangle {
-    background: transparent;
+    in property <[InstanceItem]> instances;
+    in property <[string]> sources;
+    in property <[string]> destinations;
+    in property <[CategoryItem]> categories;
+    in property <int> category-count;
+    in property <bool> available;
+    in property <bool> busy;
+    callback toggle-category(int);
+    callback create-plan(MigrationDraft);
+
+    private property <string> instance-name;
+    private property <string> instance-version;
+    private property <int> loader-index: 0;
+    private property <[string]> loaders: ["Vanilla", "Fabric", "Quilt", "Forge", "NeoForge"];
+    private property <bool> creating: dest.current-index == root.instances.length;
+    private property <bool> valid: source.current-index >= 0 && source.current-index < root.instances.length
+        && dest.current-index >= 0 && source.current-index != dest.current-index
+        && (root.creating ? root.instance-name != "" && root.instance-version != "" : dest.current-index < root.instances.length);
 
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
-
         PageHeader {
             title: "Migrate";
-            subtitle: "Copy worlds, settings, and resource packs between Minecraft instances.";
+            subtitle: "Choose what to copy. You’ll review the plan before anything changes.";
         }
-
-        EmptyStateCard {
-            title: "Migration is not implemented yet";
-            message: "Plan review and safe copy execution will appear here in a later milestone.";
+        if !root.available: StatusBanner {
+            message: "Migration planning isn't available for real folders yet. Switch to Demo data to try the flow.";
+            is-error: false;
+            dismissible: false;
+        }
+        if !root.available: Rectangle { vertical-stretch: 1; }
+        SurfaceCard {
+            visible: root.available;
+            VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                HorizontalLayout {
+                    spacing: Metrics.space-lg;
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        horizontal-stretch: 1;
+                        Label { text: "Source"; }
+                        source := ComboBox { model: root.sources; height: Metrics.button-height; }
+                    }
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        horizontal-stretch: 1;
+                        Label { text: "Destination"; }
+                        dest := ComboBox {
+                            model: root.destinations;
+                            current-index: root.instances.length > 1 ? 1 : 0;
+                            height: Metrics.button-height;
+                        }
+                    }
+                }
+                if root.creating: HorizontalLayout {
+                    spacing: Metrics.space-md;
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        Label { text: "New instance name"; }
+                        LineEdit { text <=> root.instance-name; placeholder-text: "Instance name"; height: Metrics.button-height; }
+                    }
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        Label { text: "Minecraft version"; }
+                        LineEdit { text <=> root.instance-version; placeholder-text: "e.g. 1.21.1"; height: Metrics.button-height; }
+                    }
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        Label { text: "Loader"; }
+                        ComboBox { model: root.loaders; current-index <=> root.loader-index; height: Metrics.button-height; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Metrics.space-lg;
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        horizontal-stretch: 1;
+                        Label { text: "Target Minecraft version"; }
+                        target := LineEdit {
+                            placeholder-text: root.creating ? root.instance-version : (dest.current-index >= 0 && dest.current-index < root.instances.length ? root.instances[dest.current-index].version : "Destination version");
+                            height: Metrics.button-height;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        horizontal-stretch: 1;
+                        Label { text: "If a file already exists"; }
+                        policy := ComboBox { model: ["Overwrite", "Skip", "Keep both"]; current-index: 2; height: Metrics.button-height; }
+                    }
+                }
+            }
+        }
+        if root.available: SurfaceCard {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-sm;
+                HorizontalLayout {
+                    Label { text: "What to copy"; font-size: Metrics.font-section-title; horizontal-stretch: 1; }
+                    Text { text: root.category-count + " of " + root.categories.length + " selected"; color: Theme.text-muted; font-size: Metrics.font-body; }
+                }
+                list := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: ceil(root.categories.length / 2) * Metrics.row-height;
+                    for item[i] in root.categories: Rectangle {
+                        width: list.visible-width / 2;
+                        height: Metrics.row-height;
+                        x: mod(i, 2) * self.width;
+                        y: floor(i / 2) * self.height;
+                        HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            padding-right: Metrics.space-sm;
+                            CheckBox { checked: item.checked; toggled => { root.toggle-category(i); } }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Label { text: item.title; }
+                                Text { text: item.description; color: Theme.text-muted; font-size: Metrics.font-pill; overflow: elide; }
+                            }
+                        }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-category(i); } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Metrics.space-md;
+            Text {
+                horizontal-stretch: 1;
+                text: root.available && source.current-index == dest.current-index && root.instances.length > 0 ? "Choose a different destination." : "Creating a plan leaves your files untouched.";
+                color: Theme.text-muted;
+                vertical-alignment: center;
+                font-size: Metrics.font-body;
+            }
+            AppButton {
+                text: root.busy ? "Creating plan…" : "Create plan";
+                primary: true;
+                enabled: root.available && !root.busy && root.valid && root.category-count > 0;
+                clicked => {
+                    root.create-plan({
+                        source: root.instances[source.current-index].id,
+                        destination: root.creating ? "" : root.instances[dest.current-index].id,
+                        name: root.instance-name, version: root.instance-version, loader: root.loaders[root.loader-index],
+                        target: target.text, policy: policy.current-index,
+                    });
+                }
+            }
         }
     }
 }
