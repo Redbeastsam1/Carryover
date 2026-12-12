@@ -11,7 +11,7 @@
 cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-## Contract v0.3
+## Contract v0.4.0
 
 - Use `cargo run -p carryover-cli -- instances` for the CLI smoke test. The binary is still `carryover`.
 - Preserve the plan fingerprint, request, warnings, action order and IDs through review. Only toggle selection on non-Skip actions. Reject stale plans before backup.
@@ -23,3 +23,7 @@ cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test
 - Keep the installed `ModInfo.file_name` separate from the primary target file in `UpdateStatus::Available`. Identify a selected mod by both local file name and project ID. An omitted selection means all eligible mods, an empty list means none.
 - Keep scanner failures local. Emit `Unreadable { reason }` with the actual filename and no provider IDs. Use synthetic archive fixtures in tests. Never commit real mod files or scan the user's home in automated tests.
 - Keep the download URL, version ID, filename and SHA-512 together from the same target build and primary file. Never substitute a secondary file.
+
+- Run Execute and Undo checks only in temporary fixtures, including a separate temporary snapshot store. Never test writes against a live instance or the user's app data.
+- Keep action paths relative to registered disjoint roots. Skip nested links with SymlinkSkipped and keep session locks local. Preserve reviewed fingerprints and report actual CopyAs paths in resolved_destinations.
+- Treat can_undo as a hint. Recheck hashes before restoration and preserve external edits. Never auto-delete snapshots. Keep the [Stage 1 safety matrix](STAGE-1.md) current.

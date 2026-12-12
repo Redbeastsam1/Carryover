@@ -2,8 +2,9 @@
 
 A Rust 2021 workspace for a Minecraft mod updater and data migration app.
 Use `real-mods` for read-only checks of installed jars against Modrinth.
-The Slint stub and all other CLI commands use mock data. Real downloads,
-migration, backup and recovery are not implemented.
+RealEngine can execute hand-built plans, list snapshots and undo changes.
+Real plan generation, migrators and mod downloads remain out of scope.
+See the [Stage 1 handoff](STAGE-1.md) before using the filesystem API.
 
 ## Run locally
 
@@ -53,7 +54,7 @@ to `carryover run --plan '<json>'`. Warnings go to stderr.
   instances. The scanner reads metadata and hashes in place. The provider
   checks installed and compatible versions in batches. See the
   [backend handoff](CARRYOVER-BACKEND.md) for scan limits and live checks.
-- Resolver, migrators and backup remain stubs.
+- Resolver and migrators remain stubs. The backup crate handles validation, snapshots, execution and undo on blocking workers.
 
 ## Command lifecycle
 
@@ -62,24 +63,26 @@ immediately. Drain it asynchronously until Completed or Error. Independent
 commands can interleave, so keep each receiver with its request.
 
 1. Detect instances and inspect mods. Choose source, destination and categories.
-2. Submit Plan(PlanRequest). The dry run emits warnings and a PlanReady
+2. In MockEngine, submit Plan(PlanRequest). The dry run emits warnings and a PlanReady
    containing those same warnings for review. Display each warning once.
    Downgrades are flagged using known Minecraft data versions.
 3. Keep action order and IDs intact. Toggle only selected on non-Skip actions.
    Submit `Execute { plan, continue_on_error }`. The mock rebuilds the fixture plan
-   and rejects mismatches before backup. Real execution must revalidate
-   filesystem state and fail closed if the backup fails.
+   and rejects mismatches before backup. For RealEngine, use existing registered roots and relative action paths.
+   Set `plan.fingerprint = engine.fingerprint(&plan)?` before review.
+   Execute rechecks filesystem state and aborts if backup fails.
 4. Back up, execute selected copies, then verify. Progress is per action.
    CopyAs means copying under a new destination name. Never move or remove
    the source. Overwrites require a recoverable destination snapshot.
-5. Read Report for completed IDs and the snapshot ID. Undo accepts the
-   fixed mock-backup fixture. There is no persistent history or real recovery.
+5. Read Report for completed IDs and the snapshot ID. RealEngine emits Error after
+   a report with failures. ListSnapshots returns persistent summaries.
+   Undo restores unchanged files and reports conflicts. MockEngine simulates recovery.
 
-## Shared contract v0.3
+## Shared contract v0.4
 
-[carryover-types 0.3.0](crates/types/src/lib.rs) changes the JSON format.
+[carryover-types 0.4.0](crates/types/src/lib.rs) changes the JSON format.
 Regenerate earlier plans. The foundation handoff describes the original v0.1 API.
-The Slint stub still lists instances only. The following capabilities are
+The following capabilities are
 available through the engine API even when there is no CLI or UI control.
 
 - Construct `MockEngine::default()` once per session. Clones share settings.
@@ -110,19 +113,22 @@ available through the engine API even when there is no CLI or UI control.
   KeepBoth emits CopyAs with a distinct destination.
 - `Download` carries a project ID, version ID, SHA and URL. Mock values are
   placeholders. `WriteFile` carries bytes. Delete is destination-only.
-  Delete, WriteFile and the GameRunning warning are contract definitions
-  only. The mock never deletes, writes, downloads or probes running games.
+  Real execution supports both file operations. The mock never deletes, writes, downloads or probes running games.
 - Preserve the opaque `fingerprint` and every immutable field. The engine
   rebuilds the canonical preview, including the request and instance data,
   and validates it before backup. A mismatch returns InvalidPlan. The mock
   fingerprint is local to the build and is unsuitable for authentication.
-- Drop the event receiver to cancel. An action already in progress finishes,
-  then execution stops before the next selected action. The dropped receiver
+- Drop the event receiver to cancel. Real execution rolls back the unfinished action.
+  Mock execution stops at the next action boundary. The dropped receiver
   cannot deliver a report or terminal event.
 - By default execution stops on the first failed action. Use
   `carryover run --continue-on-error` to attempt later actions. Both modes
   verify completed actions and report failures as action ID and reason.
   Check `Report.failed` even when the stream ends in Completed. Tests can
   inject a failure using `MockEngine::failing_action(id)`.
-- `ListSnapshots` returns `Event::Snapshots` with the fixed undo fixture.
-  Settings, downloads, snapshots and recovery remain simulations.
+- `ListSnapshots` returns `Event::Snapshots` with snapshot time, action counts,
+  backup and write sizes, and a current undo availability check. MockEngine
+  supplies a fixed fixture. `Warning::SymlinkSkipped` identifies a skipped link
+  by action ID and source-relative path. `Report.resolved_destinations` maps
+  action IDs to actual destination-relative paths, including CopyAs names.
+  Reports saved before v0.4 deserialize with an empty map.

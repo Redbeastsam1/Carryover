@@ -1,5 +1,7 @@
 # Carryover backend handoff
 
+> Historical v0.3 note. The [Stage 1 handoff](STAGE-1.md) covers the approved v0.4.0 changes and filesystem implementation.
+
 **Branch** `feat/backend` · **Implementation through** `9b249bd` · **Shared contract** `carryover-types 0.3.0`
 
 Carryover can now read installed Minecraft mods from a registered game directory and ask Modrinth which builds match a target Minecraft release and loader. The backend returns update statuses without installing anything. Use **`carryover real-mods`** for a live check of one game directory. The other CLI commands and Slint window still use mock data.
