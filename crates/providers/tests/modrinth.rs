@@ -62,7 +62,12 @@ fn target() -> Instance {
 async fn matches_by_hash_and_version_id() {
     let fake = Fake::default();
     let hashes: Vec<String> = ["a", "b", "c", "d", "a"].map(|v| v.repeat(128)).into();
-    let v = |id: &str| json!({"id":id,"project_id":"p","version_number":"2.0"});
+    let v = |id: &str| {
+        json!({"id":id,"project_id":"p","version_number":"2.0","files":[
+            {"filename":"sources.jar","primary":false,"url":"https://example.invalid/src","hashes":{"sha512":"b".repeat(128)}},
+            {"filename":"primary.jar","primary":true,"url":"https://example.invalid/mod","hashes":{"sha512":"c".repeat(128)}}
+        ]})
+    };
     fake.replies.lock().unwrap().extend([
         response(
             200,
@@ -82,6 +87,9 @@ async fn matches_by_hash_and_version_id() {
     ]);
     let client = ModrinthClient::new(fake.clone()).with_hashes(hashes.clone());
     let item = ModInfo {
+        file_name: "local.jar".into(),
+        project_id: None,
+        installed_version_id: None,
         id: "test".into(),
         name: "Test".into(),
         installed: "local".into(),
@@ -92,9 +100,21 @@ async fn matches_by_hash_and_version_id() {
     assert_eq!(
         rows[0].status,
         UpdateStatus::Available {
-            version: "2.0".into()
+            version: "2.0".into(),
+            version_id: "2".into(),
+            file_name: "primary.jar".into(),
+            url: "https://example.invalid/mod".into(),
+            sha512: "c".repeat(128)
         }
     );
+    assert_eq!(rows[0].file_name, "local.jar");
+    for row in &rows[..3] {
+        assert_eq!(row.project_id.as_deref(), Some("p"));
+    }
+    assert_eq!(rows[0].installed_version_id.as_deref(), Some("1"));
+    assert_eq!(rows[1].installed_version_id.as_deref(), Some("2"));
+    assert_eq!(rows[3].project_id, None);
+    assert_eq!(rows[3].installed_version_id, None);
     assert_eq!(rows[1].status, UpdateStatus::Current);
     assert!(matches!(
         rows[2].status,
