@@ -24,8 +24,7 @@ fn instance(root: &Path, name: String, launcher: Launcher, detected: Detected) -
         root: root.to_owned(),
         name,
         launcher,
-        // No mod loader filter is available for an unknown installation.
-        loader: detected.loader.unwrap_or(Loader::Vanilla),
+        loader: detected.loader.unwrap_or(Loader::Unknown),
         version: McVersion {
             release: detected.version.unwrap_or_else(|| "unknown".into()),
             data_version: None,

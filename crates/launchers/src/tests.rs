@@ -43,6 +43,7 @@ fn platform_roots() {
         assert_eq!(found[0].loader, Loader::Fabric);
         assert_eq!(found[0].version.release, "1.21.1");
         assert_eq!(found[1].root, game);
+        assert_eq!(found[1].loader, Loader::Unknown);
         assert_eq!(found[1].version.release, "unknown");
         assert_eq!(vanilla_metadata(&game), Detected::default());
         assert_eq!(found, discover_at(os, dir.path()));
@@ -125,6 +126,7 @@ fn chosen_folder_requires_a_marker() {
         }
         let original = folder(root);
         assert_eq!(original[0].version.release, "unknown");
+        assert_eq!(original[0].loader, Loader::Unknown);
         let supplied = folder_with(
             root,
             Detected {
