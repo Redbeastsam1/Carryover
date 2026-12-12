@@ -143,8 +143,7 @@ impl Builder<'_> {
             before,
             after,
             backup_file: None,
-            applied: false,
-            undone: false,
+            state: State::Planned,
             input,
         });
         if directory && !matches!(a.kind, ActionKind::Create) {

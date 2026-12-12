@@ -126,6 +126,10 @@ impl Store {
                                 }
                             }
                             check_cancel(events)?;
+                            // Persist intent before either atomic publication or unlink.
+                            m.records[i].state = State::Pending;
+                            m.save(&snap)?;
+                            let r = &m.records[i];
                             if let Some(expected) = &r.after {
                                 let input: Box<dyn Read + '_> = match &r.input {
                                     Input::Bytes(data) => Box::new(data.as_slice()),
@@ -158,7 +162,11 @@ impl Store {
                                 dst.remove_file(&r.destination)?;
                             }
                         }
-                        m.records[i].applied = true;
+                        #[cfg(test)]
+                        if self.crash_after_publish && !m.records[i].directory {
+                            panic!("injected crash after publication");
+                        }
+                        m.records[i].state = State::Applied;
                         m.save(&snap)?;
                         m.records[i].verify(&dst)?;
                         check_cancel(events)?;
@@ -204,7 +212,7 @@ impl Store {
             active = None;
             events.emit(Event::Stage(Stage::Verify));
             for r in &m.records {
-                if r.applied && !r.undone {
+                if r.state == State::Applied {
                     if let Err(e) = r.verify(&dst) {
                         m.completed.retain(|id| id != &r.action_id);
                         if !m.failed.iter().any(|f| f.action_id == r.action_id) {

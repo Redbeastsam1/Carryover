@@ -39,7 +39,7 @@ impl Record {
                 return Err(bad("restoration verification failed"));
             }
         }
-        self.undone = true;
+        self.state = State::Undone;
         Ok(())
     }
 }
@@ -56,7 +56,10 @@ impl Manifest {
         dirs: usize,
     ) -> io::Result<()> {
         for record in self.records[start..end].iter_mut().rev() {
-            if record.applied && !record.undone {
+            // Normal errors before publication leave no file to undo.
+            if record.state == State::Pending {
+                record.state = State::Planned;
+            } else if record.state == State::Applied {
                 record.restore(dst, snapshot)?;
             }
         }
@@ -111,7 +114,7 @@ impl Store {
         let mut active = None;
         for i in (0..manifest.records.len()).rev() {
             let record = &mut manifest.records[i];
-            if !record.applied || record.undone {
+            if !record.state.needs_undo() {
                 continue;
             }
             if active.as_ref() != Some(&record.action_id) && events.cancelled() {

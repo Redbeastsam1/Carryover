@@ -511,3 +511,75 @@ fn undo_rejects_manifest_escape_and_invalid_id() {
     assert_eq!(tree(f.src()), tree(f.dst()));
     assert!(f.src().join("a").exists());
 }
+
+#[test]
+fn crash_between_publish_and_mark_recovers_matching_files_only() {
+    for (kind, existing) in [
+        (ActionKind::Copy, false),
+        (ActionKind::Overwrite, true),
+        (ActionKind::Delete, true),
+    ] {
+        for conflict in [false, true] {
+            let mut f = Fixture::new();
+            write(&f.src().join("a"), b"new");
+            let target = f.dst().join("a");
+            if existing {
+                write(&target, b"old");
+            }
+            let before = tree(f.dst());
+            let p = f.plan(vec![action("a", kind.clone())]);
+            f.store.crash_after_publish = true;
+            let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.execute(&p)));
+            assert!(crash.is_err());
+            // Reopen using only disk state.
+            let store = Store::at(f.store.path.clone());
+            let rows = store.list(&f.roots).unwrap();
+            assert!(rows[0].can_undo);
+            let id = &rows[0].id;
+            let path = store.path.join(id).join("manifest.json");
+            let state = || {
+                serde_json::from_slice::<serde_json::Value>(&fs::read(&path).unwrap()).unwrap()
+                    ["records"][0]["state"]
+                    .clone()
+            };
+            assert_eq!(state(), "pending");
+            if conflict {
+                write(&target, b"user edit");
+            }
+            let report = store.undo(&f.roots, id, &f).unwrap();
+            if conflict {
+                assert_eq!(report.failed[0].action_id, "a");
+                assert_eq!(fs::read(target).unwrap(), b"user edit");
+                assert_eq!(state(), "pending");
+            } else {
+                assert_eq!(report.completed, ["a"]);
+                assert_eq!(tree(f.dst()), before);
+                assert_eq!(state(), "undone");
+                assert!(store.undo(&f.roots, id, &f).unwrap().completed.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn original_boolean_manifest_is_still_undoable() {
+    let f = Fixture::new();
+    write(&f.src().join("a"), b"new");
+    let id = f
+        .execute(&f.plan(vec![copy("a")]))
+        .unwrap()
+        .snapshot_id
+        .unwrap();
+    let path = f.store.path.join(&id).join("manifest.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let r = &mut json["records"][0];
+    assert_eq!(
+        r.as_object_mut().unwrap().remove("state").unwrap(),
+        "applied"
+    );
+    r["applied"] = true.into();
+    r["undone"] = false.into();
+    fs::write(path, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(f.undo(&id).completed, ["a"]);
+    assert!(!f.dst().join("a").exists());
+}

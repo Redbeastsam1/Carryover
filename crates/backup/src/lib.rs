@@ -21,6 +21,21 @@ fn failure(e: impl std::fmt::Display) -> EngineError {
     EngineError::Failed(e.to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Planned,
+    Pending,
+    Applied,
+    Undone,
+}
+
+impl State {
+    fn needs_undo(self) -> bool {
+        matches!(self, Self::Pending | Self::Applied)
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
     action_id: String,
@@ -31,8 +46,7 @@ struct Record {
     before: Option<DigestInfo>,
     after: Option<DigestInfo>,
     backup_file: Option<PathBuf>,
-    applied: bool,
-    undone: bool,
+    state: State,
     #[serde(skip)]
     input: Input,
 }

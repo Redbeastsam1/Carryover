@@ -9,6 +9,8 @@ pub struct Store {
     pub(super) free: fn(&Path) -> io::Result<u64>,
     #[cfg(test)]
     pub(super) corrupt: Option<String>,
+    #[cfg(test)]
+    pub(super) crash_after_publish: bool,
 }
 
 impl Store {
@@ -25,6 +27,8 @@ impl Store {
             free: |path| fs2::available_space(path),
             #[cfg(test)]
             corrupt: None,
+            #[cfg(test)]
+            crash_after_publish: false,
         }
     }
 
@@ -123,7 +127,7 @@ impl Store {
                 manifest
                     .records
                     .iter()
-                    .any(|r| r.applied && !r.undone && r.restorable(&dst, &snap).is_ok())
+                    .any(|r| r.state.needs_undo() && r.restorable(&dst, &snap).is_ok())
             });
             summaries.push(SnapshotInfo {
                 id,
@@ -140,7 +144,7 @@ impl Store {
                 written_bytes: manifest
                     .records
                     .iter()
-                    .filter(|r| r.applied)
+                    .filter(|r| matches!(r.state, State::Applied | State::Undone))
                     .filter_map(|r| r.after.as_ref())
                     .map(|h| h.bytes)
                     .fold(0, u64::saturating_add),
@@ -167,7 +171,23 @@ pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
     inspect(dir, Path::new(id))?;
     let snap = dir.open_dir(id)?;
     inspect(&snap, Path::new("manifest.json"))?;
-    let manifest: Manifest = serde_json::from_reader(snap.open("manifest.json")?)?;
+    let mut json: serde_json::Value = serde_json::from_reader(snap.open("manifest.json")?)?;
+    // Read original Stage 1 manifests without guessing whether an untouched
+    // planned file was published. Only new records can have pending intent.
+    if let Some(records) = json.get_mut("records").and_then(|v| v.as_array_mut()) {
+        for record in records {
+            if record.get("state").is_none() {
+                let state = match (record["applied"].as_bool(), record["undone"].as_bool()) {
+                    (Some(false), Some(false)) => State::Planned,
+                    (Some(true), Some(false)) => State::Applied,
+                    (Some(true), Some(true)) => State::Undone,
+                    _ => return Err(bad("invalid legacy record state")),
+                };
+                record["state"] = serde_json::to_value(state)?;
+            }
+        }
+    }
+    let manifest: Manifest = serde_json::from_value(json)?;
     if manifest.id != id {
         return Err(bad("snapshot ID mismatch"));
     }
