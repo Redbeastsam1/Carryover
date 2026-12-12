@@ -10,3 +10,11 @@
 ```sh
 cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
+
+## Contract v0.2
+
+- Use `cargo run -p carryover-cli -- instances` for the CLI smoke test. The binary is still `carryover`.
+- Preserve the plan fingerprint, request, warnings, action order and IDs through review. Only toggle selection on non-Skip actions. Reject stale plans before backup.
+- Apply mod changes through Plan and Execute. CopyAs preserves the original. Delete can only target a backed-up destination. Never delete source files.
+- Check for receiver closure at action boundaries. Respect continue_on_error and inspect Report.failed even after Completed.
+- Keep settings and API keys out of logs, fixtures with real credentials and version control.
