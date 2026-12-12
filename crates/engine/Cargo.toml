@@ -9,6 +9,7 @@ carryover-types.workspace = true
 tokio.workspace = true
 tracing = "0.1"
 scanner = { path = "../scanner" }
+backup = { path = "../backup" }
 providers = { path = "../providers" }
 
 [dev-dependencies]
