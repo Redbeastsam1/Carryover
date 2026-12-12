@@ -77,3 +77,50 @@ pub fn fingerprint(instances: &[Instance], plan: &Plan) -> Result<String, Engine
         .map(|v| v.fingerprint)
         .map_err(failure)
 }
+
+mod store;
+pub use store::Store;
+mod execute;
+mod undo;
+
+/// Blocking event sink. The engine supplies a Tokio channel on a blocking worker.
+pub trait Events {
+    fn emit(&self, event: Event);
+    fn cancelled(&self) -> bool;
+}
+
+fn check_cancel(events: &dyn Events) -> io::Result<()> {
+    if events.cancelled() {
+        Err(bad("cancelled"))
+    } else {
+        Ok(())
+    }
+}
+
+fn game_locks(dir: &Dir, events: &dyn Events) -> io::Result<Vec<std::fs::File>> {
+    locks(dir).map_err(|e| {
+        events.emit(Event::Warning(Warning::GameRunning));
+        bad(format!("session lock unavailable: {e}"))
+    })
+}
+
+fn progress(events: &dyn Events, id: &str, unit: ProgressUnit, done: u64, total: u64) {
+    events.emit(Event::Progress {
+        action_id: id.to_owned(),
+        unit,
+        done,
+        total,
+    });
+}
+
+fn report(id: &str) -> Report {
+    Report {
+        snapshot_id: Some(id.into()),
+        completed: vec![],
+        failed: vec![],
+        resolved_destinations: BTreeMap::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests;

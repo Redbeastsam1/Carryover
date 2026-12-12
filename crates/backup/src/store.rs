@@ -1,0 +1,211 @@
+use super::*;
+use cap_std::fs::OpenOptions;
+use std::{fs, time::SystemTime};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct Store {
+    pub(super) path: PathBuf,
+    pub(super) free: fn(&Path) -> io::Result<u64>,
+    #[cfg(test)]
+    pub(super) corrupt: Option<String>,
+}
+
+impl Store {
+    pub fn app_data() -> io::Result<Self> {
+        let base =
+            directories::BaseDirs::new().ok_or_else(|| bad("no application data directory"))?;
+        Ok(Self::at(base.data_dir().join("carryover/snapshots")))
+    }
+
+    /// An explicit, trusted store root for isolated installations and tests.
+    pub fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            free: |path| fs2::available_space(path),
+            #[cfg(test)]
+            corrupt: None,
+        }
+    }
+
+    pub fn with_free_space(mut self, free: fn(&Path) -> io::Result<u64>) -> Self {
+        self.free = free;
+        self
+    }
+
+    pub(super) fn location(&self, source: &Path, destination: &Path) -> io::Result<PathBuf> {
+        if !self.path.is_absolute()
+            || self
+                .path
+                .components()
+                .any(|p| p == std::path::Component::ParentDir)
+        {
+            return Err(bad("invalid snapshot root"));
+        }
+        let ancestor = self
+            .path
+            .ancestors()
+            .find(|p| p.exists())
+            .ok_or_else(|| bad("no snapshot volume"))?;
+        let base = root(ancestor)?;
+        let resolved = base.join(self.path.strip_prefix(ancestor).map_err(bad_path)?);
+        separate(&resolved, source)?;
+        separate(&resolved, destination)?;
+        Ok(base)
+    }
+
+    pub(super) fn open(&self) -> io::Result<(Dir, std::fs::File)> {
+        let dir = anchor(&root(&self.path)?)?;
+        inspect(&dir, Path::new("store.lock"))?;
+        let lock = dir
+            .open_with(
+                "store.lock",
+                OpenOptions::new().read(true).write(true).create(true),
+            )?
+            .into_std();
+        lock.try_lock().map_err(io::Error::from)?;
+        Ok((dir, lock))
+    }
+
+    pub(super) fn create(
+        &self,
+        preview: prepare::Preview,
+    ) -> io::Result<(Manifest, Dir, std::fs::File)> {
+        self.location(&preview.source, &preview.destination)?;
+        fs::create_dir_all(&self.path)?;
+        self.location(&preview.source, &preview.destination)?;
+        let (dir, lock) = self.open()?;
+        let id = Uuid::new_v4().to_string();
+        dir.create_dir(&id)?;
+        let snapshot = dir.open_dir(&id)?;
+        let manifest = Manifest {
+            id,
+            created_at_unix_secs: SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_secs(),
+            fingerprint: preview.fingerprint,
+            source_root: preview.source,
+            destination_root: preview.destination,
+            destination_id: preview.destination_id,
+            records: preview.records,
+            completed: vec![],
+            failed: vec![],
+            created_dirs: vec![],
+        };
+        Ok((manifest, snapshot, lock))
+    }
+
+    pub fn list(&self, instances: &[Instance]) -> Result<Vec<SnapshotInfo>, EngineError> {
+        self.list_inner(instances).map_err(failure)
+    }
+
+    fn list_inner(&self, instances: &[Instance]) -> io::Result<Vec<SnapshotInfo>> {
+        if !self.path.try_exists()? {
+            return Ok(vec![]);
+        }
+        // Listing never creates the store or its lock.
+        let dir = anchor(&root(&self.path)?)?;
+        let mut summaries = vec![];
+        for entry in dir.entries()? {
+            let entry = entry?;
+            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !valid_id(&id) {
+                continue;
+            }
+            let (manifest, snap) = match load(&dir, &id) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                other => other?,
+            };
+            let can_undo = manifest.destination(instances).is_ok_and(|dst| {
+                manifest
+                    .records
+                    .iter()
+                    .any(|r| r.applied && !r.undone && r.restorable(&dst, &snap).is_ok())
+            });
+            summaries.push(SnapshotInfo {
+                id,
+                name: manifest.destination_id,
+                created_at_unix_secs: manifest.created_at_unix_secs,
+                completed_count: manifest.completed.len() as u64,
+                failed_count: manifest.failed.len() as u64,
+                backup_bytes: manifest
+                    .records
+                    .iter()
+                    .filter_map(|r| r.before.as_ref())
+                    .map(|h| h.bytes)
+                    .fold(0, u64::saturating_add),
+                written_bytes: manifest
+                    .records
+                    .iter()
+                    .filter(|r| r.applied)
+                    .filter_map(|r| r.after.as_ref())
+                    .map(|h| h.bytes)
+                    .fold(0, u64::saturating_add),
+                can_undo,
+            });
+        }
+        summaries.sort_by_key(|s| std::cmp::Reverse(s.created_at_unix_secs));
+        Ok(summaries)
+    }
+}
+
+fn bad_path(e: std::path::StripPrefixError) -> io::Error {
+    io::Error::other(e)
+}
+
+pub(super) fn valid_id(id: &str) -> bool {
+    Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
+}
+
+pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
+    if !valid_id(id) {
+        return Err(bad("invalid snapshot ID"));
+    }
+    inspect(dir, Path::new(id))?;
+    let snap = dir.open_dir(id)?;
+    inspect(&snap, Path::new("manifest.json"))?;
+    let manifest: Manifest = serde_json::from_reader(snap.open("manifest.json")?)?;
+    if manifest.id != id {
+        return Err(bad("snapshot ID mismatch"));
+    }
+    for (n, r) in manifest.records.iter().enumerate() {
+        relative(&r.destination)?;
+        if r.backup_file != r.before.as_ref().map(|_| PathBuf::from(format!("{n}.bak"))) {
+            return Err(bad("invalid backup reference"));
+        }
+        if !r.directory && r.existed_before != r.before.is_some() {
+            return Err(bad("invalid backup state"));
+        }
+    }
+    for path in &manifest.created_dirs {
+        relative(path)?;
+    }
+    Ok((manifest, snap))
+}
+
+impl Manifest {
+    pub(super) fn destination(&self, instances: &[Instance]) -> io::Result<Dir> {
+        let path = registered(instances, &self.destination_id)?;
+        if path != self.destination_root {
+            return Err(bad("registered root changed"));
+        }
+        separate(&self.source_root, &path)?;
+        anchor(&path)
+    }
+    pub(super) fn save(&self, snap: &Dir) -> io::Result<()> {
+        let path = Path::new("manifest.json");
+        let data = serde_json::to_vec_pretty(self)?;
+        publish(
+            snap,
+            path,
+            &data[..],
+            &hash(&data),
+            digest(snap, path)?.as_ref(),
+            |_| Ok(()),
+            |_, _| Ok(()),
+        )
+    }
+}

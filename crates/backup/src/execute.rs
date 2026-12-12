@@ -1,0 +1,234 @@
+use super::*;
+use std::io::Read;
+
+fn capacity(records: &[Record]) -> io::Result<u64> {
+    let bytes = records
+        .iter()
+        .try_fold(0u64, |total, r| {
+            total
+                .checked_add(r.before.as_ref().map_or(0, |h| h.bytes))?
+                .checked_add(r.after.as_ref().map_or(0, |h| h.bytes))?
+                .checked_add(8192)
+        })
+        .ok_or_else(|| bad("size overflow"))?;
+    bytes
+        .checked_add((bytes / 10).max(1024 * 1024))
+        .ok_or_else(|| bad("margin overflow"))
+}
+
+impl Store {
+    pub fn execute(
+        &self,
+        instances: &[Instance],
+        plan: &Plan,
+        continue_on_error: bool,
+        events: &dyn Events,
+    ) -> Result<Report, EngineError> {
+        let preview = prepare(instances, plan).map_err(|_| EngineError::InvalidPlan)?;
+        if preview.fingerprint != plan.fingerprint {
+            return Err(EngineError::InvalidPlan);
+        }
+        self.run(preview, continue_on_error, events)
+            .map_err(failure)
+    }
+
+    fn run(
+        &self,
+        preview: prepare::Preview,
+        keep_going: bool,
+        events: &dyn Events,
+    ) -> io::Result<Report> {
+        let src = anchor(&preview.source)?;
+        let dst = anchor(&preview.destination)?;
+        let _src_locks = game_locks(&src, events)?;
+        let _dst_locks = game_locks(&dst, events)?;
+        let volume = self.location(&preview.source, &preview.destination)?;
+        let needed = capacity(&preview.records)?;
+        if (self.free)(&preview.destination)? < needed || (self.free)(&volume)? < needed {
+            return Err(bad("insufficient space for writes, backup and margin"));
+        }
+        for warning in &preview.warnings {
+            events.emit(Event::Warning(warning.clone()))
+        }
+        check_cancel(events)?;
+        events.emit(Event::Stage(Stage::Backup));
+        let resolved = preview.resolved.clone();
+        let (mut m, snap, _guard) = self.create(preview)?;
+        for (i, r) in m.records.iter_mut().enumerate() {
+            check_cancel(events)?;
+            if let Some(before) = &r.before {
+                if digest(&dst, &r.destination)?.as_ref() != Some(before) {
+                    return Err(bad("stale destination"));
+                }
+                let name = PathBuf::from(format!("{i}.bak"));
+                publish(
+                    &snap,
+                    &name,
+                    dst.open(&r.destination)?,
+                    before,
+                    None,
+                    |_| check_cancel(events),
+                    |_, _| check_cancel(events),
+                )?;
+                r.backup_file = Some(name);
+            }
+        }
+        m.save(&snap)?;
+        check_cancel(events)?;
+        events.emit(Event::Stage(Stage::Execute));
+        let mut start = 0;
+        while start < m.records.len() && !events.cancelled() {
+            let id = m.records[start].action_id.clone();
+            let end = start
+                + m.records[start..]
+                    .iter()
+                    .take_while(|r| r.action_id == id)
+                    .count();
+            let dirs = m.created_dirs.len();
+            let total = m.records[start..end]
+                .iter()
+                .filter_map(|r| r.after.as_ref())
+                .map(|h| h.bytes)
+                .sum();
+            let mut done = 0;
+            let result = (|| -> io::Result<()> {
+                for i in start..end {
+                    check_cancel(events)?;
+                    let r = &m.records[i];
+                    let parent = if r.directory {
+                        r.destination.as_path()
+                    } else {
+                        r.destination
+                            .parent()
+                            .ok_or_else(|| bad("missing parent"))?
+                    };
+                    let mut path = PathBuf::new();
+                    for part in parent.components() {
+                        path.push(part);
+                        if inspect(&dst, &path)?.is_none() {
+                            dst.create_dir(&path)?;
+                            m.created_dirs.push(path.clone());
+                        }
+                    }
+                    if !r.directory {
+                        if digest(&dst, &r.destination)? != r.before {
+                            return Err(bad("destination changed since backup"));
+                        }
+                        if let Some(backup) = &r.backup_file {
+                            if digest(&snap, backup)? != r.before {
+                                return Err(bad("backup verification failed"));
+                            }
+                        }
+                        check_cancel(events)?;
+                        if let Some(expected) = &r.after {
+                            let input: Box<dyn Read + '_> = match &r.input {
+                                Input::Bytes(data) => Box::new(data.as_slice()),
+                                Input::File(p) => {
+                                    inspect(&src, p)?;
+                                    Box::new(src.open(p)?)
+                                }
+                                Input::None => return Err(bad("missing input")),
+                            };
+                            publish(
+                                &dst,
+                                &r.destination,
+                                input,
+                                expected,
+                                r.before.as_ref(),
+                                |n| {
+                                    progress(events, &id, ProgressUnit::Bytes, done + n, total);
+                                    check_cancel(events)
+                                },
+                                |_parent, _temp| {
+                                    #[cfg(test)]
+                                    if self.corrupt.as_ref() == Some(&id) {
+                                        _parent.write(_temp, b"corrupt")?;
+                                    }
+                                    check_cancel(events)
+                                },
+                            )?;
+                            done += expected.bytes;
+                        } else {
+                            dst.remove_file(&r.destination)?;
+                        }
+                    }
+                    m.records[i].applied = true;
+                    m.save(&snap)?;
+                    m.records[i].verify(&dst)?;
+                    if i + 1 < end {
+                        progress(
+                            events,
+                            &id,
+                            ProgressUnit::Items,
+                            (i + 1 - start) as u64,
+                            (end - start) as u64,
+                        )
+                    }
+                }
+                Ok(())
+            })();
+            match result {
+                Ok(()) => {
+                    m.completed.push(id.clone());
+                    m.save(&snap)?;
+                    progress(events, &id, ProgressUnit::Bytes, total, total);
+                    progress(
+                        events,
+                        &id,
+                        ProgressUnit::Items,
+                        (end - start) as u64,
+                        (end - start) as u64,
+                    );
+                }
+                Err(error) => {
+                    m.failed.push(FailedAction {
+                        action_id: id.clone(),
+                        reason: error.to_string(),
+                    });
+                    m.rollback(&dst, &snap, start, end, dirs)?;
+                    if !keep_going || events.cancelled() {
+                        break;
+                    }
+                }
+            }
+            start = end;
+        }
+        events.emit(Event::Stage(Stage::Verify));
+        for r in &m.records {
+            if r.applied && !r.undone {
+                if let Err(e) = r.verify(&dst) {
+                    m.completed.retain(|id| id != &r.action_id);
+                    if !m.failed.iter().any(|f| f.action_id == r.action_id) {
+                        m.failed.push(FailedAction {
+                            action_id: r.action_id.clone(),
+                            reason: e.to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        m.save(&snap)?;
+        let mut result = report(&m.id);
+        result.resolved_destinations = resolved
+            .into_iter()
+            .filter(|(id, _)| m.completed.contains(id))
+            .collect();
+        result.completed = m.completed;
+        result.failed = m.failed;
+        Ok(result)
+    }
+}
+
+impl Record {
+    fn verify(&self, dst: &Dir) -> io::Result<()> {
+        let valid = if self.directory {
+            inspect(dst, &self.destination)?.is_some_and(|m| m.is_dir())
+        } else {
+            digest(dst, &self.destination)? == self.after
+        };
+        if !valid {
+            return Err(bad("destination failed SHA-256 or size verification"));
+        }
+        Ok(())
+    }
+}

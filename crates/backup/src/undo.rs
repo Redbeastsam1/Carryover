@@ -1,0 +1,147 @@
+use super::*;
+
+impl Record {
+    pub(super) fn restorable(&self, dst: &Dir, snapshot: &Dir) -> io::Result<()> {
+        if self.directory {
+            if !inspect(dst, &self.destination)?.is_some_and(|m| m.is_dir()) {
+                return Err(bad("directory changed"));
+            }
+            return Ok(());
+        }
+        if digest(dst, &self.destination)? != self.after {
+            return Err(bad("conflict: file changed since execution"));
+        }
+        if let Some(path) = &self.backup_file {
+            if digest(snapshot, path)? != self.before {
+                return Err(bad("missing or damaged backup"));
+            }
+        }
+        Ok(())
+    }
+
+    fn restore(&mut self, dst: &Dir, snapshot: &Dir) -> io::Result<()> {
+        self.restorable(dst, snapshot)?;
+        if !self.directory {
+            match (&self.before, &self.backup_file) {
+                (Some(before), Some(path)) => publish(
+                    dst,
+                    &self.destination,
+                    snapshot.open(path)?,
+                    before,
+                    self.after.as_ref(),
+                    |_| Ok(()),
+                    |_, _| Ok(()),
+                )?,
+                (None, None) if self.after.is_some() => dst.remove_file(&self.destination)?,
+                _ => return Err(bad("incomplete undo record")),
+            }
+            if digest(dst, &self.destination)? != self.before {
+                return Err(bad("restoration verification failed"));
+            }
+        }
+        self.undone = true;
+        Ok(())
+    }
+}
+
+impl Manifest {
+    // A failed group rolls back in reverse order. Never remove a nonempty
+    // directory or a pre-existing parent.
+    pub(super) fn rollback(
+        &mut self,
+        dst: &Dir,
+        snapshot: &Dir,
+        start: usize,
+        end: usize,
+        dirs: usize,
+    ) -> io::Result<()> {
+        for record in self.records[start..end].iter_mut().rev() {
+            if record.applied && !record.undone {
+                record.restore(dst, snapshot)?;
+            }
+        }
+        self.clean_dirs(dst, dirs)?;
+        self.save(snapshot)
+    }
+
+    fn clean_dirs(&mut self, dst: &Dir, start: usize) -> io::Result<()> {
+        for i in (start..self.created_dirs.len()).rev() {
+            let path = &self.created_dirs[i];
+            if inspect(dst, path)?.is_some_and(|m| m.is_dir()) {
+                match dst.remove_dir(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            self.created_dirs.remove(i);
+        }
+        Ok(())
+    }
+}
+
+impl Store {
+    pub fn undo(
+        &self,
+        instances: &[Instance],
+        id: &str,
+        events: &dyn Events,
+    ) -> Result<Report, EngineError> {
+        if !store::valid_id(id) || !self.path.is_dir() {
+            return Err(EngineError::UnknownSnapshot(id.into()));
+        }
+        self.undo_inner(instances, id, events).map_err(failure)
+    }
+
+    fn undo_inner(
+        &self,
+        instances: &[Instance],
+        id: &str,
+        events: &dyn Events,
+    ) -> io::Result<Report> {
+        let (dir, _guard) = self.open()?;
+        let (mut manifest, snap) = store::load(&dir, id)?;
+        self.location(&manifest.source_root, &manifest.destination_root)?;
+        let dst = manifest.destination(instances)?;
+        let _locks = game_locks(&dst, events)?;
+        let mut result = report(id);
+        events.emit(Event::Stage(Stage::Undo));
+        let mut restored = BTreeSet::new();
+        let mut failed = BTreeSet::new();
+        for i in (0..manifest.records.len()).rev() {
+            let record = &mut manifest.records[i];
+            if !record.applied || record.undone {
+                continue;
+            }
+            if events.cancelled() {
+                break;
+            }
+            let action = record.action_id.clone();
+            let path = record.destination.clone();
+            let bytes = record.before.as_ref().map_or(0, |h| h.bytes);
+            match record.restore(&dst, &snap) {
+                Ok(()) => {
+                    restored.insert(action.clone());
+                    result.resolved_destinations.insert(action.clone(), path);
+                    manifest.save(&snap)?;
+                    progress(events, &action, ProgressUnit::Bytes, bytes, bytes);
+                    progress(events, &action, ProgressUnit::Items, 1, 1);
+                }
+                Err(e) => {
+                    failed.insert(action.clone());
+                    result.failed.push(FailedAction {
+                        action_id: action,
+                        reason: format!("{path:?}: {e}"),
+                    });
+                }
+            }
+        }
+        if !restored.is_empty() {
+            manifest.clean_dirs(&dst, 0)?;
+            manifest.save(&snap)?;
+        }
+        result.completed = restored.difference(&failed).cloned().collect();
+        events.emit(Event::Stage(Stage::Verify));
+        Ok(result)
+    }
+}
