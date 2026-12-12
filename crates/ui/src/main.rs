@@ -6,7 +6,8 @@ use engine::{Engine, MockEngine};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::controller::{
-    AppController, ControllerCommand, InstancesView, ModsView, UiSink, UiUpdate,
+    AddFolderDialogView, AppController, ControllerCommand, InstancesView, ModsView, UiSink,
+    UiUpdate,
 };
 
 slint::slint! {
@@ -29,8 +30,20 @@ impl UiSink for SlintUiSink {
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
             UiUpdate::Mods(view) => apply_mods_view(&ui, view),
+            UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
         });
     }
+}
+
+fn apply_add_folder_dialog(ui: &MainWindow, view: AddFolderDialogView) {
+    ui.set_add_folder_open(view.open);
+    ui.set_add_folder_label(view.folder_label.into());
+    if view.open && view.error.is_none() {
+        ui.set_add_folder_name(view.default_name.into());
+        ui.set_add_folder_loader("Fabric".into());
+        ui.set_add_folder_version("".into());
+    }
+    ui.set_add_folder_error(view.error.unwrap_or_default().into());
 }
 
 fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
@@ -44,6 +57,7 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
             loader: item.loader.into(),
             launcher: item.launcher.into(),
             selected: item.selected,
+            removable: item.removable,
         })
         .collect();
     ui.set_instances(ModelRc::new(VecModel::from(items)));
@@ -128,6 +142,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_select_instance(move |id| {
             controller.send(ControllerCommand::SelectInstance(id.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_begin_add_folder(move || {
+            controller.send(ControllerCommand::BeginAddFolder);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_confirm_add_folder(move |name, loader, version| {
+            controller.send(ControllerCommand::ConfirmAddFolder {
+                name: name.to_string(),
+                loader: loader.to_string(),
+                version: version.to_string(),
+            });
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_cancel_add_folder(move || {
+            controller.send(ControllerCommand::CancelAddFolder);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_remove_instance(move |id| {
+            controller.send(ControllerCommand::RemoveInstance(id.to_string()));
         });
     }
 

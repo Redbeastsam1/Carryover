@@ -26,6 +26,7 @@ component MetaBadge inherits Rectangle {
 component InstanceCard inherits Rectangle {
     in property <InstanceItem> item;
     callback clicked;
+    callback remove;
 
     height: 76px;
     border-radius: 8px;
@@ -70,22 +71,31 @@ component InstanceCard inherits Rectangle {
         VerticalLayout {
             alignment: center;
 
-            if root.item.selected: Rectangle {
-                height: 24px;
-                border-radius: 12px;
-                background: Theme.accent;
+            HorizontalLayout {
+                spacing: 8px;
 
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
+                if root.item.selected: Rectangle {
+                    height: 24px;
+                    border-radius: 12px;
+                    background: Theme.accent;
 
-                    Text {
-                        text: "Current";
-                        color: Theme.accent-fg;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+
+                        Text {
+                            text: "Current";
+                            color: Theme.accent-fg;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
+                }
+
+                if root.item.removable: Button {
+                    text: "Remove";
+                    clicked => { root.remove(); }
                 }
             }
         }
@@ -102,6 +112,8 @@ export component HomeScreen inherits Rectangle {
     callback refresh-instances();
     callback cancel-instances-load();
     callback select-instance(string);
+    callback add-folder();
+    callback remove-instance(string);
 
     background: transparent;
 
@@ -137,6 +149,12 @@ export component HomeScreen inherits Rectangle {
                 spacing: 8px;
                 alignment: end;
 
+                if root.data-source == DataSource.my-folders: Button {
+                    text: "Add folder";
+                    enabled: !root.loading;
+                    clicked => { root.add-folder(); }
+                }
+
                 if root.loading: Button {
                     text: "Cancel";
                     clicked => { root.cancel-instances-load(); }
@@ -148,6 +166,13 @@ export component HomeScreen inherits Rectangle {
                     clicked => { root.refresh-instances(); }
                 }
             }
+        }
+
+        if root.data-source == DataSource.my-folders: Text {
+            text: "Choose the folder that CONTAINS the mods folder. For a Prism instance this is the instance's .minecraft folder.";
+            color: Theme.text-muted;
+            font-size: 12px;
+            wrap: word-wrap;
         }
 
         // Loading state
@@ -265,6 +290,7 @@ export component HomeScreen inherits Rectangle {
                 for item in root.instances: InstanceCard {
                     item: item;
                     clicked => { root.select-instance(item.id); }
+                    remove => { root.remove-instance(item.id); }
                 }
             }
         }

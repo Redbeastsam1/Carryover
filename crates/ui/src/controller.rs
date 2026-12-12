@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
+use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::task::Poll;
 use std::thread::JoinHandle;
@@ -26,6 +27,15 @@ pub struct InstanceView {
     pub loader: String,
     pub launcher: String,
     pub selected: bool,
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddFolderDialogView {
+    pub open: bool,
+    pub folder_label: String,
+    pub default_name: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +79,7 @@ pub enum UiUpdate {
     Error(Option<String>),
     Instances(InstancesView),
     Mods(ModsView),
+    AddFolderDialog(AddFolderDialogView),
 }
 
 pub trait UiSink: Send + Sync + 'static {
@@ -83,6 +94,16 @@ pub enum ControllerCommand {
     LoadInstances,
     CancelInstancesLoad,
     SelectInstance(InstanceId),
+    BeginAddFolder,
+    #[allow(dead_code)]
+    PickedFolder(Option<PathBuf>),
+    ConfirmAddFolder {
+        name: String,
+        loader: String,
+        version: String,
+    },
+    CancelAddFolder,
+    RemoveInstance(InstanceId),
     SelectTargetVersion(String),
     RefreshMods,
     CancelModsCheck,
@@ -108,6 +129,7 @@ struct WorkerState {
     mock_engine: Arc<dyn Engine>,
     discover_fn: DiscoverFn,
     discovery_tx: mpsc::UnboundedSender<DiscoveryDone>,
+    folder_pick_tx: mpsc::UnboundedSender<Option<PathBuf>>,
     sink: Arc<dyn UiSink>,
     active_receivers: HashMap<OpId, ActiveOperation>,
     next_op_id: OpId,
@@ -117,6 +139,9 @@ struct WorkerState {
 
     discovered_instances: Vec<Instance>,
     manual_instances: Vec<Instance>,
+    removed_instance_ids: HashSet<InstanceId>,
+    pending_add_folder: Option<PathBuf>,
+    folder_picker_open: bool,
     latest_discovery_op: Option<OpId>,
     instances: Vec<Instance>,
     instances_loading: bool,
@@ -140,6 +165,7 @@ impl WorkerState {
         sink: Arc<dyn UiSink>,
         discover_fn: DiscoverFn,
         discovery_tx: mpsc::UnboundedSender<DiscoveryDone>,
+        folder_pick_tx: mpsc::UnboundedSender<Option<PathBuf>>,
     ) -> Self {
         let mock_engine = Arc::clone(&*engine.read().unwrap());
         Self {
@@ -147,6 +173,7 @@ impl WorkerState {
             mock_engine,
             discover_fn,
             discovery_tx,
+            folder_pick_tx,
             sink,
             active_receivers: HashMap::new(),
             next_op_id: 1,
@@ -155,6 +182,9 @@ impl WorkerState {
             data_source: DataSource::Demo,
             discovered_instances: Vec::new(),
             manual_instances: Vec::new(),
+            removed_instance_ids: HashSet::new(),
+            pending_add_folder: None,
+            folder_picker_open: false,
             latest_discovery_op: None,
             instances: Vec::new(),
             instances_loading: false,
@@ -194,6 +224,9 @@ impl WorkerState {
             .iter()
             .chain(self.discovered_instances.iter())
         {
+            if self.removed_instance_ids.contains(&inst.id) {
+                continue;
+            }
             if seen.insert(inst.id.clone()) {
                 merged.push(inst.clone());
             }
@@ -324,6 +357,7 @@ impl WorkerState {
                 loader: format_loader(inst.loader).to_owned(),
                 launcher: format_launcher(inst.launcher).to_owned(),
                 selected: self.current_instance_id.as_deref() == Some(inst.id.as_str()),
+                removable: self.data_source == DataSource::MyFolders,
             })
             .collect();
 
@@ -432,6 +466,142 @@ impl WorkerState {
         self.emit_mods();
     }
 
+    fn emit_add_folder_dialog(
+        &self,
+        open: bool,
+        folder_label: String,
+        default_name: String,
+        error: Option<String>,
+    ) {
+        self.sink
+            .dispatch(UiUpdate::AddFolderDialog(AddFolderDialogView {
+                open,
+                folder_label,
+                default_name,
+                error,
+            }));
+    }
+
+    fn close_add_folder_dialog(&mut self) {
+        self.pending_add_folder = None;
+        self.emit_add_folder_dialog(false, String::new(), String::new(), None);
+    }
+
+    fn handle_picked_folder(&mut self, picked: Option<PathBuf>) {
+        self.folder_picker_open = false;
+        let Some(path) = picked else {
+            return;
+        };
+        if self.data_source != DataSource::MyFolders {
+            return;
+        }
+        if !path.join("mods").is_dir() {
+            self.report_error(EngineError::Failed(
+                "Selected folder has no 'mods' subfolder. Choose the folder that CONTAINS the mods folder (for a Prism instance, its .minecraft folder).".into(),
+            ));
+            return;
+        }
+        let default_name = folder_display_label(&path);
+        self.pending_add_folder = Some(path);
+        self.emit_add_folder_dialog(true, default_name.clone(), default_name, None);
+    }
+
+    fn confirm_add_folder(&mut self, name: String, loader: String, version: String) {
+        let Some(path) = self.pending_add_folder.clone() else {
+            return;
+        };
+        let folder_label = folder_display_label(&path);
+        let trimmed_name = name.trim();
+        let trimmed_version = version.trim();
+        if trimmed_name.is_empty() || trimmed_version.is_empty() {
+            self.emit_add_folder_dialog(
+                true,
+                folder_label,
+                name,
+                Some("Display name and Minecraft version are required.".into()),
+            );
+            return;
+        }
+        if !path.join("mods").is_dir() {
+            let msg = "Selected folder does not contain a 'mods' subfolder.".to_owned();
+            self.report_error(EngineError::Failed(msg.clone()));
+            self.emit_add_folder_dialog(true, folder_label, name, Some(msg));
+            return;
+        }
+        let Some(parsed_loader) = parse_mod_loader(&loader) else {
+            self.emit_add_folder_dialog(
+                true,
+                folder_label,
+                name,
+                Some("Choose Fabric, Quilt, Forge, or NeoForge.".into()),
+            );
+            return;
+        };
+        let Some(mut inst) = launchers::folder_with(
+            &path,
+            launchers::Detected {
+                loader: Some(parsed_loader),
+                version: Some(trimmed_version.to_owned()),
+            },
+        ) else {
+            let msg = "Selected folder does not contain a 'mods' subfolder.".to_owned();
+            self.report_error(EngineError::Failed(msg.clone()));
+            self.emit_add_folder_dialog(true, folder_label, name, Some(msg));
+            return;
+        };
+        inst.name = trimmed_name.to_owned();
+        let inst_id = inst.id.clone();
+        self.removed_instance_ids.remove(&inst_id);
+        self.manual_instances.retain(|i| i.id != inst_id);
+        self.manual_instances.push(inst);
+        self.close_add_folder_dialog();
+
+        if self.data_source == DataSource::MyFolders {
+            match self.rebuild_real_engine() {
+                Ok(()) => {
+                    self.instances_loading = true;
+                    self.instances_error = None;
+                    let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
+                    self.latest_instances_op = Some(op_id);
+                    self.emit_instances();
+                }
+                Err(err) => self.report_error(err),
+            }
+        }
+    }
+
+    fn remove_instance(&mut self, id: &str) {
+        if self.data_source != DataSource::MyFolders {
+            return;
+        }
+        self.manual_instances.retain(|i| i.id != id);
+        self.discovered_instances.retain(|i| i.id != id);
+        self.removed_instance_ids.insert(id.to_owned());
+
+        if self.current_instance_id.as_deref() == Some(id) {
+            self.current_instance_id = None;
+            self.selected_target_version = None;
+            self.mods.clear();
+            self.checked_mods.clear();
+            self.mods_loading = false;
+            self.mods_error = None;
+            self.latest_mods_op = None;
+            self.mods_loaded_for = None;
+            self.emit_mods();
+        }
+
+        match self.rebuild_real_engine() {
+            Ok(()) => {
+                self.instances_loading = true;
+                self.instances_error = None;
+                let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
+                self.latest_instances_op = Some(op_id);
+                self.emit_instances();
+            }
+            Err(err) => self.report_error(err),
+        }
+    }
+
     fn handle_command(&mut self, cmd: ControllerCommand) {
         match cmd {
             ControllerCommand::Navigate(screen) => {
@@ -459,6 +629,7 @@ impl WorkerState {
             }
             ControllerCommand::LoadInstances => {
                 if self.data_source == DataSource::MyFolders {
+                    self.removed_instance_ids.clear();
                     self.start_discovery();
                 } else {
                     self.instances_loading = true;
@@ -495,6 +666,37 @@ impl WorkerState {
                 self.latest_mods_op = None;
                 self.emit_instances();
                 self.start_mod_check();
+            }
+            ControllerCommand::BeginAddFolder => {
+                if self.data_source != DataSource::MyFolders || self.folder_picker_open {
+                    return;
+                }
+                self.folder_picker_open = true;
+                let tx = self.folder_pick_tx.clone();
+                tokio::spawn(async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Choose Minecraft game folder")
+                        .pick_folder()
+                        .await
+                        .map(|handle| handle.path().to_path_buf());
+                    let _ = tx.send(picked);
+                });
+            }
+            ControllerCommand::PickedFolder(picked) => {
+                self.handle_picked_folder(picked);
+            }
+            ControllerCommand::ConfirmAddFolder {
+                name,
+                loader,
+                version,
+            } => {
+                self.confirm_add_folder(name, loader, version);
+            }
+            ControllerCommand::CancelAddFolder => {
+                self.close_add_folder_dialog();
+            }
+            ControllerCommand::RemoveInstance(id) => {
+                self.remove_instance(&id);
             }
             ControllerCommand::SelectTargetVersion(release) => {
                 if self.current_instance_id.is_none() {
@@ -652,6 +854,24 @@ fn default_known_versions(instances: &[Instance]) -> Vec<McVersion> {
     versions
 }
 
+fn folder_display_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "Minecraft folder".to_owned())
+}
+
+fn parse_mod_loader(label: &str) -> Option<Loader> {
+    match label {
+        "Fabric" => Some(Loader::Fabric),
+        "Quilt" => Some(Loader::Quilt),
+        "Forge" => Some(Loader::Forge),
+        "NeoForge" => Some(Loader::NeoForge),
+        _ => None,
+    }
+}
+
 pub fn format_loader(loader: Loader) -> &'static str {
     match loader {
         Loader::Vanilla => "Vanilla",
@@ -800,7 +1020,8 @@ async fn run_worker(
     mut cmd_rx: mpsc::UnboundedReceiver<ControllerCommand>,
 ) {
     let (discovery_tx, mut discovery_rx) = mpsc::unbounded_channel();
-    let mut state = WorkerState::new(engine, sink, discover_fn, discovery_tx);
+    let (folder_pick_tx, mut folder_pick_rx) = mpsc::unbounded_channel();
+    let mut state = WorkerState::new(engine, sink, discover_fn, discovery_tx, folder_pick_tx);
 
     loop {
         if state.active_receivers.is_empty() {
@@ -816,6 +1037,11 @@ async fn run_worker(
                         state.handle_discovery_result(op_id, result);
                     }
                 }
+                picked = folder_pick_rx.recv() => {
+                    if let Some(folder) = picked {
+                        state.handle_picked_folder(folder);
+                    }
+                }
             }
         } else {
             tokio::select! {
@@ -828,6 +1054,11 @@ async fn run_worker(
                 disc = discovery_rx.recv() => {
                     if let Some((op_id, result)) = disc {
                         state.handle_discovery_result(op_id, result);
+                    }
+                }
+                picked = folder_pick_rx.recv() => {
+                    if let Some(folder) = picked {
+                        state.handle_picked_folder(folder);
                     }
                 }
                 ev = poll_next_event(&mut state) => {
@@ -912,7 +1143,14 @@ mod tests {
         discover: DiscoverFn,
     ) -> (WorkerState, mpsc::UnboundedReceiver<DiscoveryDone>) {
         let (discovery_tx, discovery_rx) = mpsc::unbounded_channel();
-        let state = WorkerState::new(Arc::new(RwLock::new(engine)), sink, discover, discovery_tx);
+        let (folder_pick_tx, _folder_pick_rx) = mpsc::unbounded_channel();
+        let state = WorkerState::new(
+            Arc::new(RwLock::new(engine)),
+            sink,
+            discover,
+            discovery_tx,
+            folder_pick_tx,
+        );
         (state, discovery_rx)
     }
 
@@ -1109,6 +1347,87 @@ mod tests {
             })
             .unwrap();
         assert_eq!(demo_instances.items.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn add_folder_validates_mods_subfolder_and_remove_keeps_disk_untouched() {
+        let base =
+            std::env::temp_dir().join(format!("carryover-ui-add-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let invalid_dir = base.join("no-mods");
+        let valid_dir = base.join("CustomPack");
+        std::fs::create_dir_all(&invalid_dir).unwrap();
+        std::fs::create_dir_all(valid_dir.join("mods")).unwrap();
+
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+        sink.take();
+
+        // Missing mods subfolder reports an error without opening the dialog
+        state.handle_command(ControllerCommand::PickedFolder(Some(invalid_dir.clone())));
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::Error(Some(msg)) if msg.contains("no 'mods' subfolder")
+        )));
+        assert!(!updates
+            .iter()
+            .any(|u| matches!(u, UiUpdate::AddFolderDialog(d) if d.open)));
+
+        // Valid folder opens dialog with folder name default, then Confirm adds it
+        state.handle_command(ControllerCommand::PickedFolder(Some(valid_dir.clone())));
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::AddFolderDialog(d) if d.open && d.default_name == "CustomPack"
+        )));
+
+        state.handle_command(ControllerCommand::ConfirmAddFolder {
+            name: "My Custom Pack".into(),
+            loader: "Fabric".into(),
+            version: "1.20.1".into(),
+        });
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let updates = sink.take();
+        let added = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(added.items.len(), 1);
+        assert_eq!(added.items[0].name, "My Custom Pack");
+        assert_eq!(added.items[0].loader, "Fabric");
+        assert_eq!(added.items[0].version, "1.20.1");
+        assert_eq!(added.items[0].launcher, "Folder");
+        assert!(added.items[0].removable);
+        let added_id = added.items[0].id.clone();
+
+        // Remove removes from list only and never touches disk
+        state.handle_command(ControllerCommand::RemoveInstance(added_id));
+        drain_all(&mut state, &mut disc_rx).await;
+        let updates = sink.take();
+        let after_remove = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert!(after_remove.items.is_empty());
+        assert!(valid_dir.join("mods").is_dir());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
