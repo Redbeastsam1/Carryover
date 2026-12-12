@@ -43,6 +43,7 @@ fn platform_roots() {
         assert_eq!(found[0].loader, Loader::Fabric);
         assert_eq!(found[0].version.release, "1.21.1");
         assert_eq!(found[1].root, game);
+        assert_eq!(found[1].loader, Loader::Unknown);
         assert_eq!(found[1].version.release, "unknown");
         assert_eq!(vanilla_metadata(&game), Detected::default());
         assert_eq!(found, discover_at(os, dir.path()));
@@ -125,6 +126,7 @@ fn chosen_folder_requires_a_marker() {
         }
         let original = folder(root);
         assert_eq!(original[0].version.release, "unknown");
+        assert_eq!(original[0].loader, Loader::Unknown);
         let supplied = folder_with(
             root,
             Detected {
@@ -154,4 +156,14 @@ fn vanilla_uses_recent_profile_and_ignores_malformed_metadata() {
     );
     fs::write(profiles, "{").unwrap();
     assert_eq!(vanilla_metadata(root), Detected::default());
+}
+
+#[test]
+fn an_unrecognized_prism_component_does_not_imply_vanilla() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("instances/custom");
+    make_pack(&dir, "minecraft", "example.unknown-loader");
+    let found = prism(tmp.path());
+    assert_eq!(found[0].version.release, "1.21.1");
+    assert_eq!(found[0].loader, Loader::Unknown);
 }

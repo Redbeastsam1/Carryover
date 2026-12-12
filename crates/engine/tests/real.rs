@@ -38,7 +38,9 @@ impl Http for Fake {
             remaining: None,
             reset_seconds: None,
             retry_after: None,
-            body: json!({(self.hash.clone()):{"project_id":"example","id":version,"version_number":version}}),
+            body: json!({(self.hash.clone()):{"project_id":"example","id":version,"version_number":version,"files":[
+                {"primary":true,"filename":"map-next.jar","url":"https://example.invalid/map-next.jar","hashes":{"sha512":"f".repeat(128)}}
+            ]}}),
         })
     }
 }
@@ -113,14 +115,25 @@ async fn real_archive_to_mock_http() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, "map");
     assert_eq!(rows[0].installed, "1");
+    assert_eq!(rows[0].file_name, "地図.jar");
+    assert_eq!(rows[0].project_id.as_deref(), Some("example"));
+    assert_eq!(rows[0].installed_version_id.as_deref(), Some("1"));
     assert_eq!(
         rows[0].status,
         UpdateStatus::Available {
-            version: "2".into()
+            version: "2".into(),
+            version_id: "2".into(),
+            file_name: "map-next.jar".into(),
+            url: "https://example.invalid/map-next.jar".into(),
+            sha512: "f".repeat(128)
         }
     );
     assert_eq!(rows[1].name, "bad.jar");
-    assert_eq!(rows[1].status, UpdateStatus::Unknown);
+    assert_eq!(rows[1].file_name, "bad.jar");
+    assert_eq!(rows[1].id, "bad.jar");
+    assert_eq!(rows[1].project_id, None);
+    assert_eq!(rows[1].installed_version_id, None);
+    assert!(matches!(&rows[1].status,UpdateStatus::Unreadable{reason} if !reason.is_empty()));
     assert_eq!(stream.recv().await, Some(Event::Completed));
     assert!(stream.recv().await.is_none());
     assert_eq!(calls.load(Ordering::SeqCst), 2);

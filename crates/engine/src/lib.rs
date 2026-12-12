@@ -95,17 +95,31 @@ fn lookup(id: &str) -> Result<Instance, EngineError> {
         .find(|i| i.id == id)
         .ok_or_else(|| EngineError::UnknownInstance(id.into()))
 }
+fn alternative(project_id: &str, title: &str) -> Alternative {
+    Alternative {
+        project_id: project_id.into(),
+        title: title.into(),
+        url: None,
+    }
+}
+
 fn sodium_status(target: &McVersion) -> UpdateStatus {
-    match target.release.as_str() {
-        "1.20.1" => UpdateStatus::Available {
-            version: "0.5.11".into(),
-        },
-        "1.21" | "1.21.1" => UpdateStatus::Available {
-            version: "0.6.0".into(),
-        },
-        _ => UpdateStatus::NoBuildForTarget {
-            alternatives: vec!["embeddium".into()],
-        },
+    let version = match target.release.as_str() {
+        "1.20.1" => "0.5.11",
+        "1.21" | "1.21.1" => "0.6.0",
+        _ => {
+            return UpdateStatus::NoBuildForTarget {
+                alternatives: vec![alternative("embeddium", "Embeddium")],
+            }
+        }
+    };
+    let file_name = format!("sodium-{version}.jar");
+    UpdateStatus::Available {
+        version: version.into(),
+        version_id: format!("{}-{version}", target.release),
+        url: format!("https://example.invalid/{file_name}"),
+        file_name,
+        sha512: "a".repeat(128),
     }
 }
 
@@ -124,7 +138,7 @@ fn mods(instance: &Instance, version: Option<&McVersion>) -> Vec<ModInfo> {
             "1.0",
             if checking {
                 UpdateStatus::NoBuildForTarget {
-                    alternatives: vec!["xaero-minimap".into()],
+                    alternatives: vec![alternative("xaero-minimap", "Xaero’s Minimap")],
                 }
             } else {
                 UpdateStatus::Incompatible
@@ -136,8 +150,22 @@ fn mods(instance: &Instance, version: Option<&McVersion>) -> Vec<ModInfo> {
         id: id.into(),
         name: name.into(),
         installed: installed.into(),
+        file_name: format!("{id}.jar"),
+        project_id: Some(id.into()),
+        installed_version_id: Some(format!("{id}-{installed}")),
         status,
     })
+    .chain([ModInfo {
+        id: "broken.jar".into(),
+        name: "broken.jar".into(),
+        file_name: "broken.jar".into(),
+        installed: String::new(),
+        project_id: None,
+        installed_version_id: None,
+        status: UpdateStatus::Unreadable {
+            reason: "Invalid ZIP archive".into(),
+        },
+    }])
     .collect()
 }
 
@@ -218,14 +246,32 @@ fn plan(request: PlanRequest) -> Result<Plan, EngineError> {
                 }
             }
             Category::Mods if from.loader == Loader::Vanilla => continue,
+            Category::Mods
+                if request.mod_selection.as_ref().is_some_and(|items| {
+                    !items
+                        .iter()
+                        .any(|item| item.file_name == "sodium.jar" && item.project_id == "sodium")
+                }) =>
+            {
+                continue
+            }
             Category::Mods if matches!(to.loader, Loader::Fabric | Loader::Quilt) => {
                 match sodium_status(target) {
-                    UpdateStatus::Available { version } => ActionKind::Download {
-                        project_id: "sodium".into(),
-                        version_id: format!("{}-{version}", target.release),
-                        sha: "a".repeat(64),
-                        url: format!("https://example.invalid/sodium-{version}.jar"),
-                    },
+                    UpdateStatus::Available {
+                        version_id,
+                        file_name,
+                        url,
+                        sha512,
+                        ..
+                    } => {
+                        destination = to.root.join("mods").join(file_name);
+                        ActionKind::Download {
+                            project_id: "sodium".into(),
+                            version_id,
+                            sha: sha512,
+                            url,
+                        }
+                    }
                     _ => {
                         warnings.push(Warning::ReviewCompatibility { category });
                         ActionKind::Skip
@@ -252,7 +298,7 @@ fn plan(request: PlanRequest) -> Result<Plan, EngineError> {
     let mut hash = DefaultHasher::new();
     (&from, &to, &request, &actions, &warnings).hash(&mut hash);
     Ok(Plan {
-        fingerprint: format!("mock-v2-{:016x}", hash.finish()),
+        fingerprint: format!("mock-v3-{:016x}", hash.finish()),
         request,
         actions,
         warnings,
@@ -374,6 +420,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_receiver_finishes_only_current_action() {
         let preview = plan(PlanRequest {
+            mod_selection: None,
             from: "prism".into(),
             to: Destination::Existing("folder".into()),
             target_version: None,

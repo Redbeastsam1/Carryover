@@ -91,6 +91,46 @@ pub struct Version {
     pub id: String,
     pub project_id: String,
     pub version_number: String,
+    #[serde(default)]
+    pub files: Vec<VersionFile>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VersionFile {
+    pub primary: bool,
+    pub filename: String,
+    pub url: String,
+    pub hashes: FileHashes,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileHashes {
+    pub sha512: String,
+}
+
+impl Version {
+    fn available(&self) -> UpdateStatus {
+        let Some(primary) = self.files.iter().find(|file| file.primary) else {
+            return UpdateStatus::Unknown;
+        };
+        if primary.filename.is_empty()
+            || primary.url.is_empty()
+            || !valid_hash(&primary.hashes.sha512)
+        {
+            return UpdateStatus::Unknown;
+        }
+        UpdateStatus::Available {
+            version: self.version_number.clone(),
+            version_id: self.id.clone(),
+            file_name: primary.filename.clone(),
+            url: primary.url.clone(),
+            sha512: primary.hashes.sha512.clone(),
+        }
+    }
+}
+
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 128 && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 pub type Versions = HashMap<String, Version>;
 
@@ -161,10 +201,7 @@ impl<H: Http> ModrinthClient<H> {
         let mut hashes: Vec<_> = self.hashes.iter().collect();
         hashes.sort_unstable();
         hashes.dedup();
-        if hashes
-            .iter()
-            .any(|h| h.len() != 128 || !h.bytes().all(|b| b.is_ascii_hexdigit()))
-        {
+        if hashes.iter().any(|h| !valid_hash(h)) {
             return Err(failure("invalid SHA-512"));
         }
         let mut versions = Versions::new();
@@ -176,7 +213,9 @@ impl<H: Http> ModrinthClient<H> {
                     Loader::Quilt => "quilt",
                     Loader::Forge => "forge",
                     Loader::NeoForge => "neoforge",
-                    Loader::Vanilla => return Err(failure("a mod loader is required")),
+                    Loader::Unknown | Loader::Vanilla => {
+                        return Err(failure("a mod loader is required"))
+                    }
                 };
                 body["loaders"] = json!([loader]);
                 body["game_versions"] = json!([instance.version.release]);
@@ -200,22 +239,41 @@ impl<H: Http> Provider for ModrinthClient<H> {
         if installed.len() != self.hashes.len() {
             return Err(failure("expected one hash per installed mod"));
         }
+        if !installed.is_empty() && matches!(target.loader, Loader::Unknown | Loader::Vanilla) {
+            return Err(failure("a mod loader is required"));
+        }
         let current = self.lookup().await?;
         let latest = self.latest(target).await?;
         let mut rows = installed.to_vec();
         for (row, hash) in rows.iter_mut().zip(&self.hashes) {
-            row.status = match (current.get(hash), latest.get(hash)) {
+            let matched = current.get(hash);
+            row.project_id = matched.map(|v| v.project_id.clone());
+            row.installed_version_id = matched.map(|v| v.id.clone());
+            row.status = match (matched, latest.get(hash)) {
                 (None, _) => UpdateStatus::Unknown,
                 (Some(_), None) => UpdateStatus::NoBuildForTarget {
                     alternatives: vec![],
                 },
                 (Some(old), Some(new)) if old.project_id != new.project_id => UpdateStatus::Unknown,
                 (Some(old), Some(new)) if old.id == new.id => UpdateStatus::Current,
-                (_, Some(new)) => UpdateStatus::Available {
-                    version: new.version_number.clone(),
-                },
+                (_, Some(new)) => new.available(),
             };
         }
         Ok(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_secondary_file_is_never_offered_as_an_update() {
+        let mut v:Version=serde_json::from_value(json!({"id":"v","project_id":"p","version_number":"1","files":[
+            {"primary":false,"filename":"sources.jar","url":"https://example.invalid","hashes":{"sha512":"a".repeat(128)}}
+        ]})).unwrap();
+        assert_eq!(v.available(), UpdateStatus::Unknown);
+        v.files[0].primary = true;
+        v.files[0].hashes.sha512.clear();
+        assert_eq!(v.available(), UpdateStatus::Unknown);
     }
 }

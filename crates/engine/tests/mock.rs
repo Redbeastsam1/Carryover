@@ -16,6 +16,7 @@ async fn collect(engine: &MockEngine, cmd: EngineCommand) -> Vec<Event> {
 
 async fn preview() -> Plan {
     let result = events(EngineCommand::Plan(PlanRequest {
+        mod_selection: None,
         from: "vanilla".into(),
         to: Destination::Existing("prism".into()),
         target_version: None,
@@ -229,6 +230,7 @@ async fn updates_require_review() {
     };
     assert!(rows.iter().any(|m|matches!(&m.status,UpdateStatus::NoBuildForTarget{alternatives} if !alternatives.is_empty())));
     let mut request = PlanRequest {
+        mod_selection: None,
         from: "prism".into(),
         to: Destination::NewInstance {
             name: "新".into(),
@@ -257,4 +259,78 @@ async fn updates_require_review() {
         data_version: None,
     });
     assert_eq!(planned(request).await.actions[0].kind, ActionKind::Skip);
+}
+
+#[tokio::test]
+async fn select_mod_by_both_installed_name_and_project() {
+    let stream = events(EngineCommand::CheckModUpdates {
+        instance: "prism".into(),
+        target_version: McVersion {
+            release: "1.21".into(),
+            data_version: None,
+        },
+    })
+    .await;
+    let [Event::Mods(rows), Event::Completed] = stream.as_slice() else {
+        panic!("expected mod results")
+    };
+    let row = rows.iter().find(|row| row.id == "sodium").unwrap();
+    assert!(rows
+        .iter()
+        .any(|m| matches!(&m.status, UpdateStatus::Unreadable { .. }) && m.project_id.is_none()));
+    let selection = ModSelection {
+        file_name: row.file_name.clone(),
+        project_id: row.project_id.clone().unwrap(),
+    };
+    let mut request = PlanRequest {
+        from: "prism".into(),
+        to: Destination::Existing("folder".into()),
+        target_version: None,
+        conflict_policy: ConflictPolicy::Skip,
+        include: vec![Category::Worlds, Category::Mods],
+        mod_selection: None,
+    };
+    let all = planned(request.clone()).await;
+    assert_eq!(all.actions.len(), 2);
+    for subset in [
+        vec![],
+        vec![ModSelection {
+            file_name: "other.jar".into(),
+            ..selection.clone()
+        }],
+        vec![ModSelection {
+            project_id: "other".into(),
+            ..selection.clone()
+        }],
+    ] {
+        request.mod_selection = Some(subset);
+        let preview = planned(request.clone()).await;
+        assert_eq!(preview.actions.len(), 1);
+        assert_eq!(preview.actions[0].category, Category::Worlds);
+    }
+    request.mod_selection = Some(vec![selection]);
+    let selected = planned(request).await;
+    assert_eq!(all.actions, selected.actions);
+    assert_ne!(all.fingerprint, selected.fingerprint);
+    let download = &selected.actions[1];
+    let UpdateStatus::Available {
+        version_id,
+        url,
+        sha512,
+        file_name,
+        ..
+    } = &row.status
+    else {
+        panic!("expected available build")
+    };
+    assert!(download.destination.ends_with(file_name));
+    assert_eq!(
+        download.kind,
+        ActionKind::Download {
+            project_id: "sodium".into(),
+            version_id: version_id.clone(),
+            sha: sha512.clone(),
+            url: url.clone()
+        }
+    );
 }

@@ -8,6 +8,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize, Copy)]
 #[serde(rename_all = "snake_case")]
 pub enum Loader {
+    Unknown,
     Vanilla,
     Fabric,
     Quilt,
@@ -43,14 +44,37 @@ pub struct Instance {
 #[serde(rename_all = "snake_case")]
 pub enum UpdateStatus {
     Current,
-    Available { version: String },
-    NoBuildForTarget { alternatives: Vec<String> },
+    /// Download metadata for the target build's primary file.
+    Available {
+        version: String,
+        version_id: String,
+        file_name: String,
+        url: String,
+        sha512: String,
+    },
+    Unreadable {
+        reason: String,
+    },
+    NoBuildForTarget {
+        alternatives: Vec<Alternative>,
+    },
     Incompatible,
     Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alternative {
+    pub project_id: String,
+    pub title: String,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModInfo {
+    /// Local archive name, distinct from the target build's file name.
+    pub file_name: String,
+    pub project_id: Option<String>,
+    pub installed_version_id: Option<String>,
     pub id: String,
     pub name: String,
     pub installed: String,
@@ -137,7 +161,16 @@ pub enum ConflictPolicy {
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModSelection {
+    pub file_name: String,
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRequest {
+    /// Applies only to Category::Mods. None means all, Some([]) means none.
+    #[serde(default)]
+    pub mod_selection: Option<Vec<ModSelection>>,
     pub from: InstanceId,
     pub to: Destination,
     pub target_version: Option<McVersion>,
@@ -287,6 +320,7 @@ mod tests {
         let plan = Plan {
             fingerprint: "fixture".into(),
             request: PlanRequest {
+                mod_selection: None,
                 from: "a".into(),
                 to: Destination::Existing("b".into()),
                 target_version: None,
@@ -327,6 +361,10 @@ mod tests {
             data_version: Some(3953),
         };
         round_trip(EngineCommand::Plan(PlanRequest {
+            mod_selection: Some(vec![ModSelection {
+                file_name: "地図.jar".into(),
+                project_id: "maps".into(),
+            }]),
             from: "prism".into(),
             to: Destination::NewInstance {
                 name: "建築".into(),
@@ -368,5 +406,42 @@ mod tests {
         });
         assert!(!format!("{cmd:?}").contains("secret"));
         round_trip(cmd);
+    }
+
+    #[test]
+    fn mod_update_wire_format() {
+        round_trip(Loader::Unknown);
+        round_trip(Event::Mods(vec![ModInfo {
+            id: "maps".into(),
+            name: "Maps".into(),
+            installed: "1.0".into(),
+            file_name: "地図.jar".into(),
+            project_id: Some("abc".into()),
+            installed_version_id: Some("old".into()),
+            status: UpdateStatus::Available {
+                version: "2.0".into(),
+                version_id: "new".into(),
+                file_name: "map-2.jar".into(),
+                url: "https://example.invalid/map-2.jar".into(),
+                sha512: "a".repeat(128),
+            },
+        }]));
+        round_trip(UpdateStatus::Unreadable {
+            reason: "invalid archive".into(),
+        });
+        round_trip(UpdateStatus::NoBuildForTarget {
+            alternatives: vec![Alternative {
+                project_id: "other".into(),
+                title: "Other maps".into(),
+                url: Some("https://example.invalid".into()),
+            }],
+        });
+        let mut request: PlanRequest = serde_json::from_str(
+            r#"{"from":"a","to":{"existing":"b"},"conflict_policy":"skip","include":["mods"]}"#,
+        )
+        .unwrap();
+        assert_eq!(request.mod_selection, None);
+        request.mod_selection = Some(vec![]);
+        round_trip(request);
     }
 }

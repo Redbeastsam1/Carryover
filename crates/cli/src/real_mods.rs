@@ -1,5 +1,5 @@
 use carryover_types::{EngineCommand, Event, Loader, McVersion, UpdateStatus};
-use engine::RealEngine;
+use engine::{Engine, RealEngine};
 use launchers::{folder_with, Detected};
 use std::path::PathBuf;
 
@@ -51,28 +51,33 @@ pub async fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     };
     let engine = RealEngine::new(vec![instance])?;
     eprintln!("Modrinth receives file hashes only (plus loader and Minecraft version filters), never jar contents or filenames.");
-    let (Event::Mods(rows), files) = engine.query_with_files(command).await? else {
-        return Err("missing mod results".into());
-    };
-    println!("File\tMod name\tInstalled version\tStatus");
-    for (path, row) in files.iter().zip(rows) {
-        let file = path.file_name().unwrap_or_default();
-        let file = file
-            .to_str()
-            .map(cell)
-            .unwrap_or_else(|| format!("{file:?}"));
-        let status = match row.status {
-            UpdateStatus::Available { version } => format!("Available ({})", cell(&version)),
-            UpdateStatus::Current => "Current".into(),
-            UpdateStatus::NoBuildForTarget { .. } => "No build for target".into(),
-            UpdateStatus::Unknown => "Unknown".into(),
-            UpdateStatus::Incompatible => "Incompatible".into(),
+    let mut events = engine.submit(command);
+    while let Some(event) = events.recv().await {
+        let rows = match event {
+            Event::Mods(rows) => rows,
+            Event::Error(error) => return Err(error.into()),
+            Event::Completed => return Ok(()),
+            _ => continue,
         };
-        println!(
-            "{file}\t{}\t{}\t{status}",
-            cell(&row.name),
-            cell(&row.installed)
-        );
+        println!("File\tMod name\tInstalled version\tStatus");
+        for row in rows {
+            let file = cell(&row.file_name);
+            let status = match row.status {
+                UpdateStatus::Available { version, .. } => {
+                    format!("Available ({})", cell(&version))
+                }
+                UpdateStatus::Current => "Current".into(),
+                UpdateStatus::NoBuildForTarget { .. } => "No build for target".into(),
+                UpdateStatus::Unreadable { reason } => format!("Unreadable ({})", cell(&reason)),
+                UpdateStatus::Unknown => "Unknown".into(),
+                UpdateStatus::Incompatible => "Incompatible".into(),
+            };
+            println!(
+                "{file}\t{}\t{}\t{status}",
+                cell(&row.name),
+                cell(&row.installed)
+            );
+        }
     }
-    Ok(())
+    Err("mod query ended without completion".into())
 }

@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Preserve uncertainty before mapping to the v0.2 Instance contract.
+/// Optional metadata before mapping missing loaders to Loader::Unknown.
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Detected {
     pub loader: Option<Loader>,
@@ -24,8 +24,7 @@ fn instance(root: &Path, name: String, launcher: Launcher, detected: Detected) -
         root: root.to_owned(),
         name,
         launcher,
-        // No mod loader filter is available for an unknown installation.
-        loader: detected.loader.unwrap_or(Loader::Vanilla),
+        loader: detected.loader.unwrap_or(Loader::Unknown),
         version: McVersion {
             release: detected.version.unwrap_or_else(|| "unknown".into()),
             data_version: None,
@@ -97,9 +96,6 @@ pub fn prism_metadata(dir: &Path) -> Detected {
             "net.neoforged" | "net.neoforged.neoforge" => result.loader = Some(Loader::NeoForge),
             _ => {}
         }
-    }
-    if result.version.is_some() {
-        result.loader.get_or_insert(Loader::Vanilla);
     }
     result
 }

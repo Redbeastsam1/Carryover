@@ -1,10 +1,49 @@
 # Carryover backend handoff
 
-**Branch** `feat/backend` · **Implementation through** `3db26ea` · **Shared contract** `carryover-types 0.2.0`
+**Branch** `feat/backend` · **Implementation through** `9b249bd` · **Shared contract** `carryover-types 0.3.0`
 
 Carryover can now read installed Minecraft mods from a registered game directory and ask Modrinth which builds match a target Minecraft release and loader. The backend returns update statuses without installing anything. Use **`carryover real-mods`** for a live check of one game directory. The other CLI commands and Slint window still use mock data.
 
-All 24 workspace tests passed locally on Linux. Automated tests use generated fixtures and fake HTTP. The live checks below ran separately. Windows and macOS layouts were simulated under temporary roots on Linux.
+All 29 workspace tests passed locally on Linux. Automated tests use generated fixtures and fake HTTP. The live checks below ran separately. Windows and macOS layouts were simulated under temporary roots on Linux.
+
+## Prism 26.4 Fabric investigation
+
+Launcher discovery found the Flatpak instance under `instances/26.4 Fabric/minecraft/mods`. Only `entity_texture_features-7.2.9-26.4-fabric.jar` was copied to a private temporary directory for diagnosis. The original instance remained read-only. No mod files are included in Git and no instance hashes were sent to a provider.
+
+The retained error on the copy was:
+
+```text
+fabric.mod.json: control character (\u0000-\u001F) found while parsing a string at line 7 column 0
+```
+
+The quoted description started on line 6 and contained literal newlines. The ZIP and identity fields were readable. The [Fabric parser](crates/scanner/src/metadata.rs) now tries strict JSON first. If parsing fails it escapes raw CR and LF inside quoted strings in memory, respecting escaped quotes and backslashes. If that retry fails it returns the original error. No descriptor is rewritten. The [synthetic fixture](crates/scanner/tests/fixtures.rs) covers LF, CRLF, escapes and an unrelated syntax error.
+
+**Rescan result** — 23 top-level jars, 23 distinct SHA-512 hashes, 23 distinct mod IDs and zero read failures. All jars had a Fabric descriptor. The 25 metadata rows include two additional NeoForge descriptors. No mod ID occurred in separate jars.
+
+| Observation | Interpretation |
+|---|---|
+| Entity Texture Features | Now reads as `entity_texture_features`, version `7.2.9`, with Minecraft range `*`. |
+| LambDynamicLights 4.14.0+26.4 and Zoomify 2.17.2+mc26.4 | Both have Fabric and NeoForge descriptors with matching identities and versions. RealEngine prefers the Fabric entry for this instance. |
+| `Essential_1-5-3_fabric_26-4.jar` | The top-level descriptor reports `essential-container` 1.0.0. The filename suggests 1.5.3. No nested payload version was inferred. |
+| Essential container and Fabric Language Kotlin | Neither top-level descriptor supplied a Minecraft range to the scanner. |
+| InvMove and Fabric API | InvMove’s filename mentions 26.3 and declares `>=26.3`. Fabric API’s build label includes 26.4.1 and declares `~26.4-`. These are metadata observations only. Compatibility was not tested in-game. |
+
+## Exact v0.3 contract changes
+
+[Types commit](crates/types/src/lib.rs) `106f2ad` contains the contract changes, round-trip tests and package version bump. The UI compiled unchanged. No new dependencies were required.
+
+| Type | Change |
+|---|---|
+| `Loader` | Added `Unknown`. |
+| `ModInfo` | Added `file_name: String`, `project_id: Option<String>` and `installed_version_id: Option<String>`. The file name is the local archive. IDs come from the installed hash match and remain absent for offline scans or unmatched files. |
+| `UpdateStatus::Available` | Fields are `version: String`, `version_id: String`, `file_name: String`, `url: String`, `sha512: String`. The last three are from the target version's primary file. Secondary files are never substituted. |
+| `UpdateStatus::Unreadable` | Added `reason: String`. The row uses the actual file name as its fallback ID and name, an empty installed version and no provider IDs. |
+| `UpdateStatus::NoBuildForTarget` | `alternatives: Vec<Alternative>` replaces the string list. Real lookup leaves it empty. |
+| `Alternative` | New struct with `project_id: String`, `title: String` and `url: Option<String>`. |
+| `PlanRequest` | Added `mod_selection: Option<Vec<ModSelection>>`. Missing or null means all eligible updates. An empty list means none. Ignored if Mods is excluded. |
+| `ModSelection` | New struct with `file_name: String` and `project_id: String`. Both must match the installed row. |
+
+Selection is part of the immutable request and affects its fingerprint. Replan when changing the selection. Only action checkboxes can change after review. The mock uses the target primary filename for the destination and its SHA-512 for the Download action. RealEngine remains read-only.
 
 ## Discovery and live CLI
 
@@ -13,7 +52,7 @@ cargo run -p carryover-cli -- real-mods --path "/path/to/game" --loader fabric -
 cargo run -p carryover-cli -- real-mods --path "/path/to/game" --loader fabric --mc 1.20.1 --target 1.21.1
 ```
 
-Pass the game root containing `mods/`. Valid loaders are fabric, quilt, forge and neoforge. The target defaults to the installed Minecraft version. The CLI registers only the chosen root, sends a notice to stderr and prints tab-separated file, mod name, installed version and status columns to stdout. [RealEngine::query_with_files](crates/engine/src/real.rs) runs the same command handler as Engine::submit and pairs each result with its path from that scan. There is no second scan or filename guessing.
+Pass the game root containing `mods/`. Valid loaders are fabric, quilt, forge and neoforge. The target defaults to the installed Minecraft version. The CLI registers only the chosen root, sends a notice to stderr and prints tab-separated file, mod name, installed version and status columns to stdout. The CLI reads each local file name from the ModInfo event produced by Engine::submit. There is no second scan or filename guessing.
 
 For automatic registration use `RealEngine::new(launchers::discover())?`. [Discovery](crates/launchers/src/lib.rs) returns a deduplicated vector of instances. It runs synchronously, so use a worker for UI integration. IDs are SHA-256 digests of native canonical game paths with a game- prefix. Moving a root can change its ID. Changing a display name does not.
 
@@ -26,12 +65,13 @@ For automatic registration use `RealEngine::new(launchers::discover())?`. [Disco
 - Prism reads InstanceDir from prismlauncher.cfg relative to the data directory or as an absolute path. It defaults to instances. The display name comes from instance.cfg and the Minecraft release and loader from mmc-pack.json. The root is .minecraft, falling back to minecraft.
 - [Vanilla detection](crates/launchers/src/vanilla.rs) uses the selected or most recently used profile and installed version metadata. It checks inherited releases, loader libraries and recognizable version IDs. A lone installed version can provide a fallback. Results are best-effort.
 - A chosen folder qualifies with a mods or saves directory or an options.txt file. Use folder_with to supply known metadata.
-- **Locked contract limitation.** Detected uses optional loader and version fields. An unresolved release maps to the string unknown. The shared Loader enum has no Unknown variant, so an unresolved loader maps to Loader::Vanilla in Instance. Do not interpret that fallback as proof of an unmodded installation. Use prism_metadata or vanilla_metadata to inspect uncertainty, and supply an explicit mod loader for real checks.
+- Unresolved loaders use `Loader::Unknown`. An unresolved Minecraft release is reported as `unknown`. Supply a supported loader for update checks.
 
 ### Live comparison with fake HTTP
 
-- Both CLI invocations above were exercised against a generated Fabric fixture and a corrupt jar. Both entries were Unknown. The valid fixture had no Modrinth match and the corrupt jar was excluded from HTTP. Before and after snapshots matched for paths, file digests and modification times.
+- Both CLI invocations above were exercised against a generated Fabric fixture and a corrupt jar. Under v0.3 the valid entry is Unknown and the corrupt entry is Unreadable with the ZIP error. The valid fixture had no Modrinth match and the corrupt jar was excluded from HTTP. Before and after snapshots matched for paths, file digests and modification times.
 - Separate requests to the two live batch endpoints used a published Sodium SHA-512 from the [public project version list](https://api.modrinth.com/v2/project/sodium/version) and an invented digest. Lookup identified mc1.20-0.4.10. The Fabric 1.21.1 update returned mc1.21.1-0.8.15-fabric. The invented hash was omitted and an unsupported target returned an empty map. These results matched the fake status logic.
+- The v0.3 Rust client also checked a published Sodium digest, independently of the Prism scan. It returned installed project `AANobbMI`, installed version ID `vgceLbdH`, target version ID `P6SEPTir`, primary filename `sodium-fabric-0.8.15+mc1.21.1.jar`, a CDN URL and a 128-character SHA-512. The URL encoded the plus sign as `%2B`. No file was downloaded.
 - Live replies contained additional version fields and successful responses reported 300 remaining requests and a zero-second reset. Fakes use minimal version objects and typically omit quota headers unless exercising backoff. No incompatible response shape was observed. No live 429 was triggered. Retry timing remains covered by fake HTTP only.
 - The User-Agent uses the project name, Cargo package version and repository metadata. There was no configured remote or repository URL, so the [provider manifest](crates/providers/Cargo.toml) uses `https://example.invalid/carryover` until a public repository is available.
 
@@ -47,7 +87,7 @@ For automatic registration use `RealEngine::new(launchers::discover())?`. [Disco
 | `bb63432` | Same-scan paths associated with mod results | [Real engine](crates/engine/src/real.rs) |
 | `3db26ea` | Read-only live mod table | [CLI](crates/cli/src/real_mods.rs) |
 
-The affected crate manifests and [Cargo.lock](Cargo.lock) record the dependency changes. The shared types, UI, MockEngine, resolver, migrators and backup crates were left unchanged. The original [foundation handoff](CARRYOVER-FOUNDATION.md) describes the earlier mock-only milestone.
+The affected crate manifests and [Cargo.lock](Cargo.lock) record the dependency changes. The v0.3 follow-up updated types, providers, launchers, engine fixtures and CLI. The UI, resolver, migrators and backup crates were left unchanged. The original [foundation handoff](CARRYOVER-FOUNDATION.md) describes the earlier mock-only milestone.
 
 ## 2. How a check runs
 
@@ -56,7 +96,7 @@ The affected crate manifests and [Cargo.lock](Cargo.lock) record the dependency 
 3. The engine resolves the ID and calls the scanner on a Tokio blocking worker. Archive reads, hashing and parsing stay off the async event loop.
 4. Each valid mod becomes a `ModInfo` row paired with its jar’s SHA-512 hash. If a jar has descriptors for several loaders, the engine prefers entries matching the registered loader when available.
 5. The provider deduplicates hashes for lookup, identifies installed Modrinth versions, and requests compatible builds using the registered loader and requested release.
-6. Results are matched by hash and mapped back to the original rows. Unreadable files are appended as unknown entries.
+6. Results are matched by hash and mapped back to the original rows. Unreadable files are appended with their scanner errors.
 7. The caller receives `Event::Mods` followed by `Event::Completed`. A command-level failure instead ends the stream with `Event::Error`.
 
 ### Supported commands
@@ -134,7 +174,7 @@ For Forge-style version placeholders, the scanner looks for `Implementation-Vers
 - Opens archives for reading and never extracts ZIP members. SHA-1 and SHA-512 are streamed together using a 32 KiB buffer.
 - Rejects a symlink at the supplied mods directory or jar entry and rejects non-regular jar entries. Each metadata member has a 1 MiB decompressed read limit.
 - An inaccessible folder fails the query. An invalid archive, unreadable file, oversized descriptor or unsupported descriptor set produces a per-file error while other jars continue.
-- The scanner retains the underlying error. The locked `ModInfo` contract has no file-error field, so the engine logs a diagnostic and returns the filename, an empty installed version and `Unknown`. The provider receives no hash for that file.
+- The scanner retains the underlying error. The engine exposes the diagnostic through `Unreadable { reason }`. The provider receives no hash for that file.
 - This is metadata inspection, not a full integrity check of every ZIP member. Missing or malformed descriptors can prevent otherwise readable archives from being identified.
 
 ## 4. Modrinth client
@@ -158,7 +198,8 @@ The production host is `https://api.modrinth.com`. The client uses SHA-512, sort
 | Known | No matching build | `NoBuildForTarget` with an empty alternatives list |
 | Known | Different project ID | `Unknown` |
 | Known | Same project and version IDs | `Current` |
-| Known | Same project, different version ID | `Available` with the returned version number |
+| Known | Same project, different version ID and usable primary file | `Available` with target download metadata |
+| Known | Different version but no usable primary file | `Unknown` |
 
 The comparison uses Modrinth version IDs. A compatible build for another Minecraft release can have a lower version number. The client does not rank versions semantically or discover alternative projects.
 
@@ -186,7 +227,7 @@ Run from the backend worktree with the Rust toolchain and native prerequisites d
 cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-All three commands passed. The original 11 tests, eight scanner/provider/engine tests and five launcher tests passed. The launcher tests exercise OS layouts, custom instance directories, profile and version fallback, folder markers and malformed metadata. They never query the real home directory.
+All three commands passed. The previous 24 tests passed alongside five new tests covering multiline descriptors, v0.3 serialization, primary file selection, paired mod selection and unknown Prism loaders. The launcher tests exercise OS layouts, custom instance directories, profile and version fallback, folder markers and malformed metadata. They never query the real home directory.
 
 | New test | What it verifies |
 |---|---|
@@ -212,6 +253,6 @@ cargo test -p engine --test real
 
 1. Validate representative multi-mod installations on native Windows, macOS and Linux. Add regression fixtures for any metadata variations found.
 2. Decide how the UI switches between mock and real queries. Replace the repository placeholder once a public URL is available.
-3. If the UI needs structured per-file diagnostics, propose a separate contract revision under the [agent rules](AGENTS.md). The current scanner already retains those errors.
+3. Adopt the v0.3 filenames, per-file diagnostics and structured update selections in the UI.
 4. Implement dependency resolution, alternative project discovery and other providers separately.
 5. Route installation through the existing review, fingerprint validation, backup, execution and verification workflow. The current real backend cannot download, overwrite, delete or migrate files.

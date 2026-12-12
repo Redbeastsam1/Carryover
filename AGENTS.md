@@ -11,10 +11,15 @@
 cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-## Contract v0.2
+## Contract v0.3
 
 - Use `cargo run -p carryover-cli -- instances` for the CLI smoke test. The binary is still `carryover`.
 - Preserve the plan fingerprint, request, warnings, action order and IDs through review. Only toggle selection on non-Skip actions. Reject stale plans before backup.
 - Apply mod changes through Plan and Execute. CopyAs preserves the original. Delete can only target a backed-up destination. Never delete source files.
 - Check for receiver closure at action boundaries. Respect continue_on_error and inspect Report.failed even after Completed.
 - Keep settings and API keys out of logs, fixtures with real credentials and version control.
+
+- Preserve `Loader::Unknown` when detection is inconclusive. Require a supported loader before sending mod hashes to a provider.
+- Keep the installed `ModInfo.file_name` separate from the primary target file in `UpdateStatus::Available`. Identify a selected mod by both local file name and project ID. An omitted selection means all eligible mods, an empty list means none.
+- Keep scanner failures local. Emit `Unreadable { reason }` with the actual filename and no provider IDs. Use synthetic archive fixtures in tests. Never commit real mod files or scan the user's home in automated tests.
+- Keep the download URL, version ID, filename and SHA-512 together from the same target build and primary file. Never substitute a secondary file.
