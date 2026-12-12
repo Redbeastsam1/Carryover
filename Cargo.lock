@@ -5151,10 +5151,14 @@ name = "ui"
 version = "0.1.0"
 dependencies = [
  "carryover-types",
+ "directories",
  "engine",
  "launchers",
  "rfd",
+ "serde",
+ "serde_json",
  "slint",
+ "tempfile",
  "tokio",
 ]
 
