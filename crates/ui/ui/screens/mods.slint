@@ -42,6 +42,8 @@ component StatusPill inherits Rectangle {
 
 export component ModsScreen inherits Rectangle {
     in property <bool> has-current-instance;
+    in property <bool> current-instance-unresolved;
+    in property <string> current-instance-id;
     in property <string> current-instance-name;
     in property <string> current-instance-meta;
     in property <[string]> target-versions;
@@ -52,6 +54,7 @@ export component ModsScreen inherits Rectangle {
     in property <int> selected-count;
 
     callback go-to-home();
+    callback open-metadata-confirm(string);
     callback select-target-version(string);
     callback refresh-mods();
     callback cancel-mods-check();
@@ -102,7 +105,7 @@ export component ModsScreen inherits Rectangle {
                     width: 130px;
                     model: root.target-versions;
                     current-value <=> root.target-version;
-                    enabled: !root.loading;
+                    enabled: !root.loading && !root.current-instance-unresolved;
                     selected(value) => { root.select-target-version(value); }
                 }
 
@@ -113,7 +116,7 @@ export component ModsScreen inherits Rectangle {
 
                 Button {
                     text: "Check Updates";
-                    enabled: !root.loading;
+                    enabled: !root.loading && !root.current-instance-unresolved;
                     clicked => { root.refresh-mods(); }
                 }
             }
@@ -158,8 +161,48 @@ export component ModsScreen inherits Rectangle {
             }
         }
 
+        // Unresolved loader/version blocker
+        if root.has-current-instance && root.current-instance-unresolved: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.warning;
+            background: Theme.warning-soft;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 24px;
+                spacing: 12px;
+
+                Text {
+                    text: "Loader / version not detected";
+                    color: Theme.warning;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "This folder contains a mods directory, but its mod loader or Minecraft version could not be detected. Confirm them before checking for mod updates.";
+                    color: Theme.text;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Set loader & version";
+                        primary: true;
+                        clicked => { root.open-metadata-confirm(root.current-instance-id); }
+                    }
+                }
+            }
+        }
+
         // Loading state
-        if root.has-current-instance && root.loading: Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && root.loading: Rectangle {
             vertical-stretch: 1;
             border-radius: 8px;
             border-width: 1px;
@@ -189,7 +232,7 @@ export component ModsScreen inherits Rectangle {
         }
 
         // Error state
-        if root.has-current-instance && !root.loading && root.load-error != "": Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && !root.loading && root.load-error != "": Rectangle {
             vertical-stretch: 1;
             border-radius: 8px;
             border-width: 1px;
@@ -229,7 +272,7 @@ export component ModsScreen inherits Rectangle {
         }
 
         // Empty mods list
-        if root.has-current-instance && !root.loading && root.load-error == "" && root.mods.length == 0: Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && !root.loading && root.load-error == "" && root.mods.length == 0: Rectangle {
             vertical-stretch: 1;
             border-radius: 8px;
             border-width: 1px;
@@ -259,7 +302,7 @@ export component ModsScreen inherits Rectangle {
         }
 
         // Mods table
-        if root.has-current-instance && !root.loading && root.load-error == "" && root.mods.length > 0: Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && !root.loading && root.load-error == "" && root.mods.length > 0: Rectangle {
             vertical-stretch: 1;
             border-radius: 8px;
             border-width: 1px;

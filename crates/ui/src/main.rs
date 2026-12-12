@@ -6,8 +6,8 @@ use engine::{Engine, MockEngine};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::controller::{
-    AddFolderDialogView, AppController, ControllerCommand, InstancesView, ModsView, UiSink,
-    UiUpdate,
+    AddFolderDialogView, AppController, ConfirmMetadataDialogView, ControllerCommand,
+    InstancesView, ModsView, UiSink, UiUpdate,
 };
 
 slint::slint! {
@@ -31,8 +31,19 @@ impl UiSink for SlintUiSink {
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
             UiUpdate::Mods(view) => apply_mods_view(&ui, view),
             UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
+            UiUpdate::ConfirmMetadataDialog(view) => apply_confirm_metadata_dialog(&ui, view),
         });
     }
+}
+
+fn apply_confirm_metadata_dialog(ui: &MainWindow, view: ConfirmMetadataDialogView) {
+    ui.set_confirm_meta_open(view.open);
+    ui.set_confirm_meta_instance_name(view.instance_name.into());
+    if view.open && view.error.is_none() {
+        ui.set_confirm_meta_loader(view.default_loader.into());
+        ui.set_confirm_meta_version(view.default_version.into());
+    }
+    ui.set_confirm_meta_error(view.error.unwrap_or_default().into());
 }
 
 fn apply_add_folder_dialog(ui: &MainWindow, view: AddFolderDialogView) {
@@ -58,6 +69,7 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
             launcher: item.launcher.into(),
             selected: item.selected,
             removable: item.removable,
+            unresolved_metadata: item.unresolved_metadata,
         })
         .collect();
     ui.set_instances(ModelRc::new(VecModel::from(items)));
@@ -85,6 +97,8 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
         })
         .collect();
     ui.set_has_current_instance(view.has_current_instance);
+    ui.set_current_instance_unresolved(view.current_instance_unresolved);
+    ui.set_current_instance_id(view.current_instance_id.into());
     ui.set_current_instance_name(view.current_instance_name.into());
     ui.set_current_instance_meta(view.current_instance_meta.into());
     ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
@@ -174,6 +188,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_remove_instance(move |id| {
             controller.send(ControllerCommand::RemoveInstance(id.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_open_metadata_confirm(move |id| {
+            controller.send(ControllerCommand::OpenMetadataConfirm(id.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_confirm_metadata(move |loader, version| {
+            controller.send(ControllerCommand::ConfirmMetadata {
+                loader: loader.to_string(),
+                version: version.to_string(),
+            });
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_cancel_metadata_confirm(move || {
+            controller.send(ControllerCommand::CancelMetadataConfirm);
         });
     }
 

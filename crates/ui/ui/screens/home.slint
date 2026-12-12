@@ -27,8 +27,9 @@ component InstanceCard inherits Rectangle {
     in property <InstanceItem> item;
     callback clicked;
     callback remove;
+    callback confirm-metadata;
 
-    height: 76px;
+    min-height: 76px;
     border-radius: 8px;
     border-width: root.item.selected ? 2px : 1px;
     border-color: root.item.selected ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
@@ -51,11 +52,36 @@ component InstanceCard inherits Rectangle {
             spacing: 6px;
             alignment: center;
 
-            Text {
-                text: root.item.name;
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Text {
+                    text: root.item.name;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                if root.item.unresolved-metadata: Rectangle {
+                    height: 22px;
+                    border-radius: 11px;
+                    background: Theme.warning-soft;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+
+                        Text {
+                            text: "Loader/version not detected";
+                            color: Theme.warning;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
             }
 
             HorizontalLayout {
@@ -93,6 +119,11 @@ component InstanceCard inherits Rectangle {
                     }
                 }
 
+                if root.item.unresolved-metadata: Button {
+                    text: "Set loader & version";
+                    clicked => { root.confirm-metadata(); }
+                }
+
                 if root.item.removable: Button {
                     text: "Remove";
                     clicked => { root.remove(); }
@@ -114,6 +145,7 @@ export component HomeScreen inherits Rectangle {
     callback select-instance(string);
     callback add-folder();
     callback remove-instance(string);
+    callback open-metadata-confirm(string);
 
     background: transparent;
 
@@ -291,6 +323,7 @@ export component HomeScreen inherits Rectangle {
                     item: item;
                     clicked => { root.select-instance(item.id); }
                     remove => { root.remove-instance(item.id); }
+                    confirm-metadata => { root.open-metadata-confirm(item.id); }
                 }
             }
         }

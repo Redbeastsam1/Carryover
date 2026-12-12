@@ -17,7 +17,7 @@ use crate::{DataSource, ModStatusKind, Screen};
 pub type OpId = u64;
 pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
 pub type DiscoverFn = Arc<dyn Fn() -> Vec<Instance> + Send + Sync>;
-type DiscoveryDone = (OpId, Result<Vec<Instance>, String>);
+type DiscoveryDone = (OpId, Result<Vec<(Instance, bool)>, String>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceView {
@@ -28,6 +28,7 @@ pub struct InstanceView {
     pub launcher: String,
     pub selected: bool,
     pub removable: bool,
+    pub unresolved_metadata: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +36,15 @@ pub struct AddFolderDialogView {
     pub open: bool,
     pub folder_label: String,
     pub default_name: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmMetadataDialogView {
+    pub open: bool,
+    pub instance_name: String,
+    pub default_loader: String,
+    pub default_version: String,
     pub error: Option<String>,
 }
 
@@ -62,6 +72,8 @@ pub struct ModRowView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModsView {
     pub has_current_instance: bool,
+    pub current_instance_unresolved: bool,
+    pub current_instance_id: String,
     pub current_instance_name: String,
     pub current_instance_meta: String,
     pub target_versions: Vec<String>,
@@ -80,6 +92,7 @@ pub enum UiUpdate {
     Instances(InstancesView),
     Mods(ModsView),
     AddFolderDialog(AddFolderDialogView),
+    ConfirmMetadataDialog(ConfirmMetadataDialogView),
 }
 
 pub trait UiSink: Send + Sync + 'static {
@@ -104,6 +117,12 @@ pub enum ControllerCommand {
     },
     CancelAddFolder,
     RemoveInstance(InstanceId),
+    OpenMetadataConfirm(InstanceId),
+    ConfirmMetadata {
+        loader: String,
+        version: String,
+    },
+    CancelMetadataConfirm,
     SelectTargetVersion(String),
     RefreshMods,
     CancelModsCheck,
@@ -139,8 +158,11 @@ struct WorkerState {
 
     discovered_instances: Vec<Instance>,
     manual_instances: Vec<Instance>,
+    has_mods_dir_by_id: HashSet<InstanceId>,
+    confirmed_overrides: HashMap<InstanceId, (Loader, McVersion)>,
     removed_instance_ids: HashSet<InstanceId>,
     pending_add_folder: Option<PathBuf>,
+    pending_confirm_instance: Option<InstanceId>,
     folder_picker_open: bool,
     latest_discovery_op: Option<OpId>,
     instances: Vec<Instance>,
@@ -182,8 +204,11 @@ impl WorkerState {
             data_source: DataSource::Demo,
             discovered_instances: Vec::new(),
             manual_instances: Vec::new(),
+            has_mods_dir_by_id: HashSet::new(),
+            confirmed_overrides: HashMap::new(),
             removed_instance_ids: HashSet::new(),
             pending_add_folder: None,
+            pending_confirm_instance: None,
             folder_picker_open: false,
             latest_discovery_op: None,
             instances: Vec::new(),
@@ -228,10 +253,21 @@ impl WorkerState {
                 continue;
             }
             if seen.insert(inst.id.clone()) {
-                merged.push(inst.clone());
+                let mut adjusted = inst.clone();
+                if let Some((loader, version)) = self.confirmed_overrides.get(&adjusted.id) {
+                    adjusted.loader = *loader;
+                    adjusted.version = version.clone();
+                }
+                merged.push(adjusted);
             }
         }
         merged
+    }
+
+    fn is_instance_unresolved(&self, inst: &Instance) -> bool {
+        self.data_source == DataSource::MyFolders
+            && self.has_mods_dir_by_id.contains(&inst.id)
+            && (inst.loader == Loader::Vanilla || inst.version.release == "unknown")
     }
 
     fn rebuild_real_engine(&mut self) -> Result<(), EngineError> {
@@ -253,21 +289,44 @@ impl WorkerState {
         let discover = Arc::clone(&self.discover_fn);
         let tx = self.discovery_tx.clone();
         tokio::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || (discover)())
-                .await
-                .map_err(|e| format!("discovery task failed: {e}"));
+            let result = tokio::task::spawn_blocking(move || {
+                (discover)()
+                    .into_iter()
+                    .map(|inst| {
+                        let has_mods = inst.root.join("mods").is_dir();
+                        (inst, has_mods)
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(|e| format!("discovery task failed: {e}"));
             let _ = tx.send((op_id, result));
         });
     }
 
-    fn handle_discovery_result(&mut self, op_id: OpId, result: Result<Vec<Instance>, String>) {
+    fn handle_discovery_result(
+        &mut self,
+        op_id: OpId,
+        result: Result<Vec<(Instance, bool)>, String>,
+    ) {
         if self.latest_discovery_op != Some(op_id) {
             return;
         }
         self.latest_discovery_op = None;
         match result {
             Ok(discovered) => {
-                self.discovered_instances = discovered;
+                self.has_mods_dir_by_id = self
+                    .manual_instances
+                    .iter()
+                    .map(|i| i.id.clone())
+                    .chain(
+                        discovered
+                            .iter()
+                            .filter(|(_, has_mods)| *has_mods)
+                            .map(|(inst, _)| inst.id.clone()),
+                    )
+                    .collect();
+                self.discovered_instances = discovered.into_iter().map(|(inst, _)| inst).collect();
                 if self.data_source != DataSource::MyFolders {
                     return;
                 }
@@ -358,6 +417,7 @@ impl WorkerState {
                 launcher: format_launcher(inst.launcher).to_owned(),
                 selected: self.current_instance_id.as_deref() == Some(inst.id.as_str()),
                 removable: self.data_source == DataSource::MyFolders,
+                unresolved_metadata: self.is_instance_unresolved(inst),
             })
             .collect();
 
@@ -376,6 +436,10 @@ impl WorkerState {
     fn build_mods_view(&self) -> ModsView {
         let (has_current_instance, current_instance_name, current_instance_meta) =
             self.current_instance_summary();
+        let (current_instance_id, current_instance_unresolved) = match self.current_instance() {
+            Some(inst) => (inst.id.clone(), self.is_instance_unresolved(inst)),
+            None => (String::new(), false),
+        };
 
         let target_versions = self
             .known_versions
@@ -409,6 +473,8 @@ impl WorkerState {
 
         ModsView {
             has_current_instance,
+            current_instance_unresolved,
+            current_instance_id,
             current_instance_name,
             current_instance_meta,
             target_versions,
@@ -444,6 +510,12 @@ impl WorkerState {
         let Some(inst) = self.current_instance().cloned() else {
             return;
         };
+        if self.is_instance_unresolved(&inst) {
+            self.mods_loading = false;
+            self.mods_error = None;
+            self.emit_mods();
+            return;
+        }
         let target = self
             .selected_target_version
             .clone()
@@ -551,6 +623,9 @@ impl WorkerState {
         };
         inst.name = trimmed_name.to_owned();
         let inst_id = inst.id.clone();
+        self.has_mods_dir_by_id.insert(inst_id.clone());
+        self.confirmed_overrides
+            .insert(inst_id.clone(), (parsed_loader, inst.version.clone()));
         self.removed_instance_ids.remove(&inst_id);
         self.manual_instances.retain(|i| i.id != inst_id);
         self.manual_instances.push(inst);
@@ -599,6 +674,121 @@ impl WorkerState {
                 self.emit_instances();
             }
             Err(err) => self.report_error(err),
+        }
+    }
+
+    fn emit_confirm_metadata_dialog(
+        &self,
+        open: bool,
+        instance_name: String,
+        default_loader: String,
+        default_version: String,
+        error: Option<String>,
+    ) {
+        self.sink
+            .dispatch(UiUpdate::ConfirmMetadataDialog(ConfirmMetadataDialogView {
+                open,
+                instance_name,
+                default_loader,
+                default_version,
+                error,
+            }));
+    }
+
+    fn open_metadata_confirm(&mut self, id: &str) {
+        let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+            return;
+        };
+        self.pending_confirm_instance = Some(inst.id);
+        let default_loader = if inst.loader == Loader::Vanilla {
+            "Fabric".to_owned()
+        } else {
+            format_loader(inst.loader).to_owned()
+        };
+        let default_version = if inst.version.release == "unknown" {
+            String::new()
+        } else {
+            inst.version.release
+        };
+        self.emit_confirm_metadata_dialog(true, inst.name, default_loader, default_version, None);
+    }
+
+    fn close_metadata_confirm(&mut self) {
+        self.pending_confirm_instance = None;
+        self.emit_confirm_metadata_dialog(
+            false,
+            String::new(),
+            "Fabric".into(),
+            String::new(),
+            None,
+        );
+    }
+
+    fn confirm_metadata(&mut self, loader: String, version: String) {
+        let Some(id) = self.pending_confirm_instance.clone() else {
+            return;
+        };
+        let instance_name = self
+            .instances
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
+        let trimmed_version = version.trim();
+        if trimmed_version.is_empty() || trimmed_version.eq_ignore_ascii_case("unknown") {
+            self.emit_confirm_metadata_dialog(
+                true,
+                instance_name,
+                loader,
+                version,
+                Some("Enter a valid Minecraft version (e.g. 1.20.1).".into()),
+            );
+            return;
+        }
+        let Some(parsed_loader) = parse_mod_loader(&loader) else {
+            self.emit_confirm_metadata_dialog(
+                true,
+                instance_name,
+                loader,
+                version,
+                Some("Choose Fabric, Quilt, Forge, or NeoForge.".into()),
+            );
+            return;
+        };
+        let confirmed_version = McVersion {
+            release: trimmed_version.to_owned(),
+            data_version: None,
+        };
+        self.confirmed_overrides
+            .insert(id.clone(), (parsed_loader, confirmed_version.clone()));
+        for list in [&mut self.manual_instances, &mut self.discovered_instances] {
+            if let Some(inst) = list.iter_mut().find(|i| i.id == id) {
+                inst.loader = parsed_loader;
+                inst.version = confirmed_version.clone();
+            }
+        }
+        if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
+            inst.loader = parsed_loader;
+            inst.version = confirmed_version.clone();
+        }
+        if self.current_instance_id.as_deref() == Some(id.as_str()) {
+            self.selected_target_version = Some(confirmed_version);
+            self.mods_loaded_for = None;
+        }
+        self.close_metadata_confirm();
+
+        if self.data_source == DataSource::MyFolders {
+            match self.rebuild_real_engine() {
+                Ok(()) => {
+                    self.instances_loading = true;
+                    self.instances_error = None;
+                    let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
+                    self.latest_instances_op = Some(op_id);
+                    self.emit_instances();
+                    self.emit_mods();
+                }
+                Err(err) => self.report_error(err),
+            }
         }
     }
 
@@ -657,15 +847,24 @@ impl WorkerState {
                 let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
                     return;
                 };
-                self.current_instance_id = Some(inst.id);
-                self.selected_target_version = Some(inst.version);
+                self.current_instance_id = Some(inst.id.clone());
+                self.selected_target_version = if inst.version.release == "unknown" {
+                    None
+                } else {
+                    Some(inst.version.clone())
+                };
                 self.mods.clear();
                 self.checked_mods.clear();
                 self.mods_error = None;
                 self.mods_loaded_for = None;
                 self.latest_mods_op = None;
                 self.emit_instances();
-                self.start_mod_check();
+                if self.is_instance_unresolved(&inst) {
+                    self.emit_mods();
+                    self.open_metadata_confirm(&inst.id);
+                } else {
+                    self.start_mod_check();
+                }
             }
             ControllerCommand::BeginAddFolder => {
                 if self.data_source != DataSource::MyFolders || self.folder_picker_open {
@@ -697,6 +896,15 @@ impl WorkerState {
             }
             ControllerCommand::RemoveInstance(id) => {
                 self.remove_instance(&id);
+            }
+            ControllerCommand::OpenMetadataConfirm(id) => {
+                self.open_metadata_confirm(&id);
+            }
+            ControllerCommand::ConfirmMetadata { loader, version } => {
+                self.confirm_metadata(loader, version);
+            }
+            ControllerCommand::CancelMetadataConfirm => {
+                self.close_metadata_confirm();
             }
             ControllerCommand::SelectTargetVersion(release) => {
                 if self.current_instance_id.is_none() {
@@ -1426,6 +1634,76 @@ mod tests {
             .unwrap();
         assert!(after_remove.items.is_empty());
         assert!(valid_dir.join("mods").is_dir());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn unresolved_loader_or_version_blocks_update_check_until_confirmed() {
+        let base =
+            std::env::temp_dir().join(format!("carryover-ui-unresolved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join(".minecraft");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+
+        let unresolved = Instance {
+            id: "game-unresolved".into(),
+            name: "Minecraft".into(),
+            root: root.clone(),
+            launcher: Launcher::Vanilla,
+            loader: Loader::Vanilla,
+            version: McVersion {
+                release: "unknown".into(),
+                data_version: None,
+            },
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || vec![unresolved.clone()]),
+        );
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+        sink.take();
+
+        // Selecting unresolved instance blocks mod checks and opens metadata confirmation dialog
+        state.handle_command(ControllerCommand::SelectInstance("game-unresolved".into()));
+        assert!(state.active_receivers.is_empty());
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::Mods(view) if view.current_instance_unresolved
+        )));
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::ConfirmMetadataDialog(d) if d.open
+        )));
+
+        // RefreshMods remains blocked while unresolved
+        state.handle_command(ControllerCommand::RefreshMods);
+        assert!(state.active_receivers.is_empty());
+
+        // Confirming loader + version rebuilds RealEngine with corrected Instance
+        state.handle_command(ControllerCommand::ConfirmMetadata {
+            loader: "Fabric".into(),
+            version: "1.20.1".into(),
+        });
+        drain_all(&mut state, &mut disc_rx).await;
+        let updates = sink.take();
+        let inst_view = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(inst_view.items[0].loader, "Fabric");
+        assert_eq!(inst_view.items[0].version, "1.20.1");
+        assert!(!inst_view.items[0].unresolved_metadata);
 
         let _ = std::fs::remove_dir_all(&base);
     }
