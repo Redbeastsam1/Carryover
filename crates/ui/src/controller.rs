@@ -13,7 +13,8 @@ use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
 
 use crate::{
-    migration, review, run::Run, DataSource, MigrationDraft, ModStatusKind, RunView, Screen,
+    migration, result, review, run::Run, DataSource, MigrationDraft, ModStatusKind, ReportView,
+    RunView, Screen,
 };
 
 pub type OpId = u64;
@@ -98,6 +99,7 @@ pub enum UiUpdate {
     Review(Option<Box<review::Review>>),
     Executing(bool),
     Progress(RunView),
+    Result(Box<ReportView>),
     ScreenChanged(Screen),
     DataSourceChanged(DataSource),
     Error(Option<String>),
@@ -118,6 +120,7 @@ pub enum ControllerCommand {
     ToggleAction(String),
     Execute(bool),
     CancelRun,
+    Undo(String),
     Navigate(Screen),
     SelectDataSource(DataSource),
     DismissError,
@@ -890,6 +893,8 @@ impl WorkerState {
 
     fn finish_run(&mut self, message: &str) {
         self.executing = None;
+        let view = result::build(&self.run, self.report.as_ref(), message);
+        self.sink.dispatch(UiUpdate::Result(Box::new(view)));
         self.sink.dispatch(UiUpdate::Executing(false));
         self.run.finish(message);
         self.show_progress();
@@ -911,6 +916,26 @@ impl WorkerState {
                     action.selected = !action.selected;
                     self.emit_review();
                 }
+            }
+            ControllerCommand::Undo(id) => {
+                if self.data_source != DataSource::Demo
+                    || self.executing.is_some()
+                    || self.planning.is_some()
+                    || id.is_empty()
+                {
+                    return;
+                }
+                let from_report = !self.run.undo
+                    && self.report.as_ref().and_then(|r| r.snapshot_id.as_ref()) == Some(&id);
+                if !from_report {
+                    return;
+                }
+                self.report = None;
+                self.run = Run::restore(&id);
+                self.executing =
+                    Some(self.submit(OpKind::Execute, EngineCommand::Undo { snapshot_id: id }));
+                self.sink.dispatch(UiUpdate::Executing(true));
+                self.show_progress();
             }
             ControllerCommand::CancelRun => {
                 // Close only on explicit confirmation. Still drain any queued report and terminal.
@@ -1156,7 +1181,16 @@ impl WorkerState {
                 self.sink.dispatch(UiUpdate::Progress(self.run.view()));
             }
             match &event {
-                Event::Completed => self.finish_run("Operation finished"),
+                Event::Completed => {
+                    let message = match &self.report {
+                        Some(r) if !r.failed.is_empty() => {
+                            "Finished with issues. Review the details below."
+                        }
+                        Some(_) => "Operation finished",
+                        None => "The operation ended without a report.",
+                    };
+                    self.finish_run(message);
+                }
                 Event::Error(err) => self.finish_run(&err.to_string()),
                 _ => {}
             }

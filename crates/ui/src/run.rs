@@ -6,6 +6,8 @@ use std::collections::{HashMap, VecDeque};
 pub struct Run {
     pub labels: HashMap<String, String>,
     pub cancelled: bool,
+    pub undo: bool,
+    pub originals: HashMap<String, std::path::PathBuf>,
     fractions: HashMap<String, f64>,
     entries: VecDeque<String>,
     view: RunView,
@@ -20,6 +22,7 @@ impl Run {
             } else {
                 &action.source
             };
+            run.originals.insert(action.id.clone(), p.clone());
             run.labels.insert(action.id.clone(), review::path(p));
             run.fractions.insert(action.id.clone(), 0.);
         }
@@ -29,6 +32,18 @@ impl Run {
             "Migration requested · {} actions",
             run.labels.len()
         ));
+        run
+    }
+
+    pub fn restore(snapshot: &str) -> Self {
+        let mut run = Self {
+            undo: true,
+            ..Default::default()
+        };
+        run.view.stage = "Undo".into();
+        run.view.undo = true;
+        run.view.current = "Checking destination files".into();
+        run.log(format!("Undo requested · {snapshot}"));
         run
     }
 

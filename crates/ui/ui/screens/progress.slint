@@ -26,7 +26,7 @@ export component ProgressScreen inherits Rectangle {
                 spacing: Metrics.space-lg;
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    for stage in ["Backup", "Execute", "Verify"]: Rectangle {
+                    for stage in (root.run.undo ? ["Undo", "Verify"] : ["Backup", "Execute", "Verify"]): Rectangle {
                         height: Metrics.sidebar-item-height;
                         horizontal-stretch: 1;
                         border-radius: Metrics.radius-sm;
@@ -105,9 +105,9 @@ export component ProgressScreen inherits Rectangle {
         }
     }
     if root.confirming && root.active: ConfirmOverlay {
-        title: "Cancel migration?";
-        message: "Stops at the next action boundary. Files already copied stay in place and can be undone.";
-        accept-label: "Stop migration";
+        title: root.run.undo ? "Cancel undo?" : "Cancel migration?";
+        message: root.run.undo ? "Stops at the next action boundary. Files already restored stay in place." : "Stops at the next action boundary. Files already copied stay in place and can be undone.";
+        accept-label: root.run.undo ? "Stop undo" : "Stop migration";
         dismiss-label: "Keep running";
         accepted => { root.confirming = false; root.cancel(); }
         dismissed => { root.confirming = false; }

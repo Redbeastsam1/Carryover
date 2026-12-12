@@ -1,9 +1,10 @@
 import { ComboBox, LineEdit } from "std-widgets.slint";
-import { AppButton, StatusBanner } from "components.slint";
+import { AppButton, StatusBanner, ConfirmOverlay } from "components.slint";
 import { Metrics, Theme } from "theme.slint";
-import { RunView, ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, DataSource, Screen, InstanceItem, ModRow } from "types.slint";
+import { ReportView, RunView, ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, DataSource, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
+import { ReportScreen } from "screens/report.slint";
 import { ProgressScreen } from "screens/progress.slint";
 import { ReviewScreen } from "screens/review.slint";
 import { MigrateScreen } from "screens/migrate.slint";
@@ -59,6 +60,9 @@ export component MainWindow inherits Window {
     in property <int> category-count;
     in property <bool> real-planning-available;
     in property <bool> planning;
+    in property <ReportView> result;
+    private property <string> undo-id;
+    callback undo(string);
     in property <RunView> run-view;
     callback cancel-run();
     in property <bool> executing;
@@ -344,12 +348,21 @@ export component MainWindow inherits Window {
                     execute-plan(keep-going) => { root.execute-plan(keep-going); }
                 }
 
-                if root.current-screen == Screen.progress: ProgressScreen {
+                if root.current-screen == Screen.progress && root.executing: ProgressScreen {
                     width: 100%;
                     height: 100%;
                     run: root.run-view;
                     active: root.executing;
                     cancel => { root.cancel-run(); }
+                }
+
+                if root.current-screen == Screen.progress && !root.executing: ReportScreen {
+                    width: 100%;
+                    height: 100%;
+                    result: root.result;
+                    allow-undo: root.data-source == DataSource.demo && !root.planning;
+                    request-undo(id) => { root.undo-id = id; }
+                    backups => { root.navigate(Screen.backups); }
                 }
 
                 if root.current-screen == Screen.backups: BackupsScreen {
@@ -571,5 +584,13 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.undo-id != "" && root.data-source == DataSource.demo: ConfirmOverlay {
+        title: "Undo migration?";
+        message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched.";
+        accept-label: "Undo";
+        dismissed => { root.undo-id = ""; }
+        accepted => { root.undo(root.undo-id); root.undo-id = ""; }
     }
 }
