@@ -1,4 +1,5 @@
 import { Button, CheckBox, ComboBox, ScrollView, Spinner } from "std-widgets.slint";
+import { StatusBanner } from "../components.slint";
 import { Metrics, ModsColumns, Theme } from "../theme.slint";
 import { ModRow, ModStatusKind } from "../types.slint";
 
@@ -251,6 +252,7 @@ export component ModsScreen inherits Rectangle {
     callback select-target-version(string);
     callback refresh-mods();
     callback cancel-mods-check();
+    callback dismiss-file-errors();
     callback accept-hash-notice();
     callback cancel-hash-notice();
     callback toggle-mod(string);
@@ -305,44 +307,50 @@ export component ModsScreen inherits Rectangle {
 
                 Text {
                     text: root.has-current-instance
-                        ? root.current-instance-name + " (" + root.current-instance-meta + ")"
+                        ? root.current-instance-name + " · " + root.current-instance-meta
                         : "No instance selected.";
                     color: Theme.text-muted;
                     font-size: Metrics.font-body;
+                    overflow: elide;
                 }
             }
 
-            if root.has-current-instance: HorizontalLayout {
-                spacing: Metrics.space-sm;
-                alignment: end;
+            if root.has-current-instance: VerticalLayout {
+                alignment: center;
 
-                Text {
-                    text: "Target MC:";
-                    color: Theme.text-muted;
-                    font-size: Metrics.font-body;
-                    vertical-alignment: center;
-                }
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    alignment: end;
 
-                ComboBox {
-                    width: 130px;
-                    height: Metrics.button-height;
-                    model: root.target-versions;
-                    current-value <=> root.target-version;
-                    enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
-                    selected(value) => { root.select-target-version(value); }
-                }
+                    Text {
+                        height: Metrics.button-height;
+                        text: "Target MC:";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
 
-                if root.loading: Button {
-                    height: Metrics.button-height;
-                    text: "Cancel";
-                    clicked => { root.cancel-mods-check(); }
-                }
+                    ComboBox {
+                        width: 130px;
+                        height: Metrics.button-height;
+                        model: root.target-versions;
+                        current-value <=> root.target-version;
+                        enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
+                        selected(value) => { root.select-target-version(value); }
+                    }
 
-                Button {
-                    height: Metrics.button-height;
-                    text: "Check Updates";
-                    enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
-                    clicked => { root.refresh-mods(); }
+                    if root.loading: Button {
+                        height: Metrics.button-height;
+                        text: "Cancel";
+                        clicked => { root.cancel-mods-check(); }
+                    }
+
+                    Button {
+                        height: Metrics.button-height;
+                        text: "Check Updates";
+                        enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
+                        clicked => { root.refresh-mods(); }
+                    }
                 }
             }
         }
@@ -580,22 +588,11 @@ export component ModsScreen inherits Rectangle {
         }
 
         // Per-file read error summary
-        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.file-errors-summary != "": Rectangle {
-            border-radius: Metrics.radius-sm;
-            border-width: 1px;
-            border-color: Theme.warning;
-            background: Theme.warning-soft;
-
-            HorizontalLayout {
-                padding: Metrics.space-md;
-
-                Text {
-                    text: root.file-errors-summary;
-                    color: Theme.warning;
-                    font-size: Metrics.font-body;
-                    wrap: word-wrap;
-                }
-            }
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.file-errors-summary != "": StatusBanner {
+            message: root.file-errors-summary;
+            is-error: false;
+            dismissible: true;
+            dismissed => { root.dismiss-file-errors(); }
         }
 
         // Mods table

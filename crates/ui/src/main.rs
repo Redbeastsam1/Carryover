@@ -242,6 +242,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let controller = Arc::clone(&controller);
+        window.on_dismiss_file_errors(move || {
+            controller.send(ControllerCommand::DismissFileErrors);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
         window.on_accept_hash_notice(move || {
             controller.send(ControllerCommand::AcceptModrinthHashNotice);
         });

@@ -1,0 +1,34 @@
+import { Button } from "std-widgets.slint";
+import { Metrics, Theme } from "theme.slint";
+
+export component StatusBanner inherits Rectangle {
+    in property <string> message;
+    in property <bool> is-error: true;
+    in property <bool> dismissible: true;
+    callback dismissed;
+
+    border-radius: Metrics.radius-sm;
+    border-width: 1px;
+    border-color: root.is-error ? Theme.danger : Theme.warning;
+    background: root.is-error ? Theme.danger-soft : Theme.warning-soft;
+
+    HorizontalLayout {
+        padding: Metrics.space-md;
+        spacing: Metrics.space-md;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.message;
+            color: root.is-error ? Theme.danger : Theme.warning;
+            font-size: Metrics.font-body;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.dismissible: Button {
+            height: Metrics.button-height;
+            text: "Dismiss";
+            clicked => { root.dismissed(); }
+        }
+    }
+}

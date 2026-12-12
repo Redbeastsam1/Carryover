@@ -130,6 +130,7 @@ pub enum ControllerCommand {
     SelectTargetVersion(String),
     RefreshMods,
     CancelModsCheck,
+    DismissFileErrors,
     AcceptModrinthHashNotice,
     CancelModrinthHashNotice,
     ToggleMod(String),
@@ -183,6 +184,7 @@ struct WorkerState {
     checked_mods: HashSet<String>,
     mods_loading: bool,
     mods_error: Option<String>,
+    file_errors_dismissed: bool,
     latest_mods_op: Option<OpId>,
     mods_loaded_for: Option<(InstanceId, McVersion)>,
     modrinth_hash_notice_accepted: bool,
@@ -230,6 +232,7 @@ impl WorkerState {
             checked_mods: HashSet::new(),
             mods_loading: false,
             mods_error: None,
+            file_errors_dismissed: false,
             latest_mods_op: None,
             mods_loaded_for: None,
             modrinth_hash_notice_accepted: false,
@@ -385,6 +388,7 @@ impl WorkerState {
         self.checked_mods.clear();
         self.mods_loading = false;
         self.mods_error = None;
+        self.file_errors_dismissed = false;
         self.latest_mods_op = None;
         self.mods_loaded_for = None;
         self.hash_notice_open = false;
@@ -406,9 +410,9 @@ impl WorkerState {
                 true,
                 inst.name.clone(),
                 format!(
-                    "{} · {} · {}",
-                    inst.version.release,
+                    "{} {} · {}",
                     format_loader(inst.loader),
+                    inst.version.release,
                     format_launcher(inst.launcher)
                 ),
             ),
@@ -485,25 +489,26 @@ impl WorkerState {
             })
             .collect();
 
-        let file_errors_summary = if self.data_source == DataSource::MyFolders {
-            let bad_files: Vec<&str> = self
-                .mods
-                .iter()
-                .filter(|m| m.id.starts_with("unreadable:"))
-                .map(|m| m.name.as_str())
-                .collect();
-            if bad_files.is_empty() {
-                String::new()
+        let file_errors_summary =
+            if self.data_source == DataSource::MyFolders && !self.file_errors_dismissed {
+                let bad_files: Vec<&str> = self
+                    .mods
+                    .iter()
+                    .filter(|m| m.id.starts_with("unreadable:"))
+                    .map(|m| m.name.as_str())
+                    .collect();
+                if bad_files.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "Could not read {} mod file(s): {}",
+                        bad_files.len(),
+                        bad_files.join(", ")
+                    )
+                }
             } else {
-                format!(
-                    "Could not read {} mod file(s): {}",
-                    bad_files.len(),
-                    bad_files.join(", ")
-                )
-            }
-        } else {
-            String::new()
-        };
+                String::new()
+            };
 
         let selected_count = rows.iter().filter(|r| r.checked).count() as i32;
 
@@ -569,6 +574,7 @@ impl WorkerState {
         self.hash_notice_open = false;
         self.mods_loading = true;
         self.mods_error = None;
+        self.file_errors_dismissed = false;
 
         let op_id = self.submit(
             OpKind::CheckModUpdates {
@@ -982,6 +988,10 @@ impl WorkerState {
                     self.mods_loading = false;
                     self.emit_mods();
                 }
+            }
+            ControllerCommand::DismissFileErrors => {
+                self.file_errors_dismissed = true;
+                self.emit_mods();
             }
             ControllerCommand::AcceptModrinthHashNotice => {
                 self.modrinth_hash_notice_accepted = true;
@@ -1489,7 +1499,7 @@ mod tests {
         assert_eq!(last_inst.error, None);
         assert!(last_inst.has_current);
         assert_eq!(last_inst.current_name, "Survival");
-        assert_eq!(last_inst.current_meta, "1.20.1 · Fabric · Prism");
+        assert_eq!(last_inst.current_meta, "Fabric 1.20.1 · Prism");
         assert_eq!(last_inst.items.len(), 3);
         assert!(
             last_inst
