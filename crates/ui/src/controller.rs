@@ -6,13 +6,13 @@ use std::task::Poll;
 use std::thread::JoinHandle;
 
 use carryover_types::{
-    Category, EngineCommand, EngineError, Event, Instance, InstanceId, Launcher, Loader, McVersion,
-    ModInfo, Plan, UpdateStatus,
+    ActionKind, Category, EngineCommand, EngineError, Event, Instance, InstanceId, Launcher,
+    Loader, McVersion, ModInfo, Plan, UpdateStatus, Warning,
 };
 use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
 
-use crate::{migration, DataSource, MigrationDraft, ModStatusKind, Screen};
+use crate::{migration, review, DataSource, MigrationDraft, ModStatusKind, Screen};
 
 pub type OpId = u64;
 pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
@@ -93,6 +93,8 @@ pub struct ModsView {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiUpdate {
     Planning(bool),
+    Review(Option<Box<review::Review>>),
+    Executing(bool),
     ScreenChanged(Screen),
     DataSourceChanged(DataSource),
     Error(Option<String>),
@@ -109,6 +111,9 @@ pub trait UiSink: Send + Sync + 'static {
 #[derive(Debug)]
 pub enum ControllerCommand {
     Plan(MigrationDraft, Vec<Category>),
+    EditMigration,
+    ToggleAction(String),
+    Execute(bool),
     Navigate(Screen),
     SelectDataSource(DataSource),
     DismissError,
@@ -144,6 +149,7 @@ pub enum ControllerCommand {
 
 #[derive(Debug, Clone)]
 enum OpKind {
+    Execute,
     Plan,
     Instances,
     CheckModUpdates {
@@ -167,6 +173,8 @@ struct WorkerState {
     active_receivers: HashMap<OpId, ActiveOperation>,
     planning: Option<OpId>,
     plan: Option<Plan>,
+    plan_warnings: Vec<Warning>,
+    executing: Option<OpId>,
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
@@ -218,6 +226,8 @@ impl WorkerState {
             active_receivers: HashMap::new(),
             planning: None,
             plan: None,
+            plan_warnings: Vec::new(),
+            executing: None,
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
@@ -361,7 +371,7 @@ impl WorkerState {
             self.report_error(err);
             return;
         }
-        self.plan = None;
+        self.clear_review();
         self.planning = None;
         self.sink.dispatch(UiUpdate::Planning(false));
         self.data_source = source;
@@ -846,10 +856,67 @@ impl WorkerState {
         }
     }
 
+    fn emit_review(&self) {
+        let view = self
+            .plan
+            .as_ref()
+            .map(|p| Box::new(review::build(p, &self.plan_warnings, &self.instances)));
+        self.sink.dispatch(UiUpdate::Review(view));
+    }
+
+    fn clear_review(&mut self) {
+        self.plan = None;
+        self.plan_warnings.clear();
+        self.emit_review();
+    }
+
     fn handle_command(&mut self, cmd: ControllerCommand) {
         match cmd {
+            ControllerCommand::EditMigration => {
+                if self.planning.is_none() {
+                    self.clear_review();
+                }
+            }
+            ControllerCommand::ToggleAction(id) => {
+                if let Some(action) = self.plan.as_mut().and_then(|p| {
+                    p.actions
+                        .iter_mut()
+                        .find(|a| a.id == id && a.kind != ActionKind::Skip)
+                }) {
+                    action.selected = !action.selected;
+                    self.emit_review();
+                }
+            }
+            ControllerCommand::Execute(continue_on_error) => {
+                if self.data_source != DataSource::Demo
+                    || self.planning.is_some()
+                    || self.executing.is_some()
+                {
+                    return;
+                }
+                if !self.plan.as_ref().is_some_and(|p| {
+                    p.actions
+                        .iter()
+                        .any(|a| a.selected && a.kind != ActionKind::Skip)
+                }) {
+                    return;
+                }
+                if let Some(plan) = self.plan.take() {
+                    self.executing = Some(self.submit(
+                        OpKind::Execute,
+                        EngineCommand::Execute {
+                            plan,
+                            continue_on_error,
+                        },
+                    ));
+                    self.sink.dispatch(UiUpdate::Executing(true));
+                    self.clear_review();
+                }
+            }
             ControllerCommand::Plan(draft, include) => {
                 if self.planning.is_some()
+                    || self.executing.is_some()
+                    || self.plan.is_some()
                     || (self.data_source == DataSource::MyFolders
                         && !migration::REAL_PLANNING_AVAILABLE)
                 {
@@ -857,7 +924,7 @@ impl WorkerState {
                 }
                 match migration::request(draft, include, &self.instances, &self.known_versions) {
                     Ok(request) => {
-                        self.plan = None;
+                        self.plan_warnings.clear();
                         self.planning =
                             Some(self.submit(OpKind::Plan, EngineCommand::Plan(request)));
                         self.sink.dispatch(UiUpdate::Planning(true));
@@ -1046,16 +1113,36 @@ impl WorkerState {
             None => return,
         };
 
+        if self.executing == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
+            self.executing = None;
+            self.sink.dispatch(UiUpdate::Executing(false));
+        }
         if self.planning == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
             self.planning = None;
             self.sink.dispatch(UiUpdate::Planning(false));
             if matches!(event, Event::Error(_)) {
-                self.plan = None;
+                self.clear_review();
             }
         }
         match event {
+            Event::Report(report) if self.executing == Some(op_id) && !report.failed.is_empty() => {
+                let failures = report
+                    .failed
+                    .iter()
+                    .map(|f| format!("{}: {}", f.action_id, f.reason))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.report_error(EngineError::Failed(failures));
+            }
+            Event::Warning(w) if self.planning == Some(op_id) => {
+                self.plan_warnings.push(w);
+                if self.plan.is_some() {
+                    self.emit_review();
+                }
+            }
             Event::PlanReady(plan) if self.planning == Some(op_id) => {
                 self.plan = Some(plan);
+                self.emit_review();
             }
             Event::Instances(rows) => {
                 if self.latest_instances_op == Some(op_id) {
@@ -1136,9 +1223,16 @@ impl WorkerState {
     }
 
     fn handle_stream_closed(&mut self, op_id: OpId) {
+        if self.executing == Some(op_id) {
+            self.executing = None;
+            self.sink.dispatch(UiUpdate::Executing(false));
+            self.report_error(EngineError::Failed(
+                "Migration stopped unexpectedly.".into(),
+            ));
+        }
         if self.planning == Some(op_id) {
             self.planning = None;
-            self.plan = None;
+            self.clear_review();
             self.sink.dispatch(UiUpdate::Planning(false));
             self.report_error(EngineError::Failed("Planning stopped unexpectedly.".into()));
         }
@@ -1531,6 +1625,72 @@ async fn run_worker(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn review_preserves_plan_deduplicates_warnings_and_executes_once() {
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut rx).await;
+        state.handle_command(ControllerCommand::Plan(
+            MigrationDraft {
+                source: "vanilla".into(),
+                destination: "prism".into(),
+                policy: 0,
+                ..Default::default()
+            },
+            vec![
+                Category::Worlds,
+                Category::Servers,
+                Category::Options,
+                Category::ModConfigs,
+            ],
+        ));
+        drain_all(&mut state, &mut rx).await;
+        let mut expected = state.plan.clone().unwrap();
+        assert_eq!(expected.warnings.len(), 4);
+        let mut streamed = state.plan_warnings.clone();
+        streamed.extend([Warning::GameRunning, Warning::GameRunning]);
+        let view = review::build(&expected, &streamed, &state.instances);
+        assert_eq!(view.warnings.len(), 5);
+        assert_eq!(view.warnings.iter().filter(|w| w.urgent).count(), 2);
+        assert_eq!((view.count, view.replacements), (3, 2));
+        assert!(view.actions[3].skip);
+        state.handle_command(ControllerCommand::ToggleAction(
+            expected.actions[3].id.clone(),
+        ));
+        state.handle_command(ControllerCommand::ToggleAction(
+            expected.actions[1].id.clone(),
+        ));
+        expected.actions[1].selected = false;
+        assert_eq!(state.plan.as_ref(), Some(&expected));
+        let view = review::build(&expected, &[], &state.instances);
+        assert_eq!((view.count, view.replacements), (2, 1));
+        expected.actions[1].kind = ActionKind::Delete;
+        expected.actions[1].selected = true;
+        assert_eq!(
+            review::build(&expected, &[], &state.instances).replacements,
+            2
+        );
+        state.handle_command(ControllerCommand::Execute(true));
+        state.handle_command(ControllerCommand::Execute(false));
+        state.handle_command(ControllerCommand::Navigate(Screen::Home));
+        assert!(state.plan.is_none());
+        assert_eq!(state.active_receivers.len(), 1);
+        assert!(state
+            .active_receivers
+            .contains_key(&state.executing.unwrap()));
+        drain_all(&mut state, &mut rx).await;
+        assert!(state.executing.is_none());
+        assert!(!sink
+            .take()
+            .iter()
+            .any(|u| matches!(u, UiUpdate::Error(Some(_)))));
+    }
+
     #[tokio::test]
     async fn planning_validates_input_and_survives_navigation() {
         use carryover_types::{ConflictPolicy, Destination};
