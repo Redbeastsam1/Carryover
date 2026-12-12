@@ -103,24 +103,27 @@ struct Installed {
 fn scan(root: &Path, loader: carryover_types::Loader) -> std::io::Result<Installed> {
     let mut installed = Installed::default();
     for entry in scanner::scan_mods(&root.join("mods"))? {
+        let file = entry.path.file_name().unwrap_or_default();
+        let file_name = file
+            .to_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{file:?}"));
         let jar = match entry.result {
             Ok(jar) => jar,
             Err(error) => {
-                // The shared ModInfo has no per-file error field. Keep the file
-                // visible as Unknown and never send a filename to the provider.
-                let file = entry.path.file_name().unwrap_or_default();
                 tracing::warn!(?file, %error, "unable to scan mod");
-                let name = file
-                    .to_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("{file:?}"));
                 installed.unreadable.push((
                     entry.path,
                     ModInfo {
-                        id: format!("unreadable:{name}"),
-                        name,
+                        id: file_name.clone(),
+                        name: file_name.clone(),
+                        file_name,
+                        project_id: None,
+                        installed_version_id: None,
                         installed: String::new(),
-                        status: UpdateStatus::Unknown,
+                        status: UpdateStatus::Unreadable {
+                            reason: error.to_string(),
+                        },
                     },
                 ));
                 continue;
@@ -135,6 +138,9 @@ fn scan(root: &Path, loader: carryover_types::Loader) -> std::io::Result<Install
             installed.hashes.push(jar.sha512.clone());
             installed.rows.push(ModInfo {
                 id: meta.id,
+                file_name: file_name.clone(),
+                project_id: None,
+                installed_version_id: None,
                 name: meta.name,
                 installed: meta.version,
                 status: UpdateStatus::Unknown,
