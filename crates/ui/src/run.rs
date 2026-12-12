@@ -84,6 +84,7 @@ impl Run {
                 done,
                 total,
                 unit,
+                ..
             } => {
                 let label = self.labels.get(action_id).unwrap_or(action_id);
                 let detail = match unit {
@@ -136,6 +137,7 @@ mod tests {
             ("b", 1, ProgressUnit::Items, 75),
         ] {
             run.event(&Event::Progress {
+                bytes_done: 0,
                 action_id: action.into(),
                 done,
                 total: 2,

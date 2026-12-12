@@ -79,10 +79,12 @@ mod tests {
             completed: vec!["a".into()],
             failed: vec![
                 FailedAction {
+                    kind: Default::default(),
                     action_id: "b".into(),
                     reason: "options.txt: conflict: file changed since execution".into(),
                 },
                 FailedAction {
+                    kind: Default::default(),
                     action_id: "c".into(),
                     reason: "missing or damaged backup".into(),
                 },

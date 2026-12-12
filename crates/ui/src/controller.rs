@@ -1780,6 +1780,7 @@ mod tests {
             tx.send(Event::Report(Report {
                 completed: vec!["a".into()],
                 failed: vec![carryover_types::FailedAction {
+                    kind: Default::default(),
                     action_id: "b".into(),
                     reason: "permission denied".into(),
                 }],
