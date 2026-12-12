@@ -1,10 +1,39 @@
 # Carryover backend handoff
 
-**Branch** `feat/backend` · **Implementation through** `5698ab2` · **Shared contract** `carryover-types 0.2.0`
+**Branch** `feat/backend` · **Implementation through** `3db26ea` · **Shared contract** `carryover-types 0.2.0`
 
-Carryover can now read installed Minecraft mods from a registered game directory and ask Modrinth which builds match a target Minecraft release and loader. The backend returns update statuses without installing anything. **The CLI and Slint window still use mock data.** To exercise the real path, construct `RealEngine` or run its offline integration test.
+Carryover can now read installed Minecraft mods from a registered game directory and ask Modrinth which builds match a target Minecraft release and loader. The backend returns update statuses without installing anything. Use **`carryover real-mods`** for a live check of one game directory. The other CLI commands and Slint window still use mock data.
 
-All 19 workspace tests passed locally on Linux. Eight tests were added. The HTTP tests used fake responses, and the scanner tests generated their own jars. Live Modrinth behavior, real mod packs and other operating systems remain unverified.
+All 24 workspace tests passed locally on Linux. Automated tests use generated fixtures and fake HTTP. The live checks below ran separately. Windows and macOS layouts were simulated under temporary roots on Linux.
+
+## Discovery and live CLI
+
+```sh
+cargo run -p carryover-cli -- real-mods --path "/path/to/game" --loader fabric --mc 1.20.1
+cargo run -p carryover-cli -- real-mods --path "/path/to/game" --loader fabric --mc 1.20.1 --target 1.21.1
+```
+
+Pass the game root containing `mods/`. Valid loaders are fabric, quilt, forge and neoforge. The target defaults to the installed Minecraft version. The CLI registers only the chosen root, sends a notice to stderr and prints tab-separated file, mod name, installed version and status columns to stdout. [RealEngine::query_with_files](crates/engine/src/real.rs) runs the same command handler as Engine::submit and pairs each result with its path from that scan. There is no second scan or filename guessing.
+
+For automatic registration use `RealEngine::new(launchers::discover())?`. [Discovery](crates/launchers/src/lib.rs) returns a deduplicated vector of instances. It runs synchronously, so use a worker for UI integration. IDs are SHA-256 digests of native canonical game paths with a game- prefix. Moving a root can change its ID. Changing a display name does not.
+
+| Platform | Prism data directory | Vanilla game root |
+|---|---|---|
+| Linux | `~/.local/share/PrismLauncher` and `~/.var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher` | `~/.minecraft` |
+| Windows | `%APPDATA%\PrismLauncher` | `%APPDATA%\.minecraft` |
+| macOS | `~/Library/Application Support/PrismLauncher` | `~/Library/Application Support/minecraft` |
+
+- Prism reads InstanceDir from prismlauncher.cfg relative to the data directory or as an absolute path. It defaults to instances. The display name comes from instance.cfg and the Minecraft release and loader from mmc-pack.json. The root is .minecraft, falling back to minecraft.
+- [Vanilla detection](crates/launchers/src/vanilla.rs) uses the selected or most recently used profile and installed version metadata. It checks inherited releases, loader libraries and recognizable version IDs. A lone installed version can provide a fallback. Results are best-effort.
+- A chosen folder qualifies with a mods or saves directory or an options.txt file. Use folder_with to supply known metadata.
+- **Locked contract limitation.** Detected uses optional loader and version fields. An unresolved release maps to the string unknown. The shared Loader enum has no Unknown variant, so an unresolved loader maps to Loader::Vanilla in Instance. Do not interpret that fallback as proof of an unmodded installation. Use prism_metadata or vanilla_metadata to inspect uncertainty, and supply an explicit mod loader for real checks.
+
+### Live comparison with fake HTTP
+
+- Both CLI invocations above were exercised against a generated Fabric fixture and a corrupt jar. Both entries were Unknown. The valid fixture had no Modrinth match and the corrupt jar was excluded from HTTP. Before and after snapshots matched for paths, file digests and modification times.
+- Separate requests to the two live batch endpoints used a published Sodium SHA-512 from the [public project version list](https://api.modrinth.com/v2/project/sodium/version) and an invented digest. Lookup identified mc1.20-0.4.10. The Fabric 1.21.1 update returned mc1.21.1-0.8.15-fabric. The invented hash was omitted and an unsupported target returned an empty map. These results matched the fake status logic.
+- Live replies contained additional version fields and successful responses reported 300 remaining requests and a zero-second reset. Fakes use minimal version objects and typically omit quota headers unless exercising backoff. No incompatible response shape was observed. No live 429 was triggered. Retry timing remains covered by fake HTTP only.
+- The User-Agent uses the project name, Cargo package version and repository metadata. There was no configured remote or repository URL, so the [provider manifest](crates/providers/Cargo.toml) uses `https://example.invalid/carryover` until a public repository is available.
 
 ## 1. Changes by commit
 
@@ -13,8 +42,12 @@ All 19 workspace tests passed locally on Linux. Eight tests were added. The HTTP
 | `473ea5f` | Read-only scanner, typed metadata, hashes and per-file errors | [Archive reader](crates/scanner/src/lib.rs), [metadata parsers](crates/scanner/src/metadata.rs), [fixtures](crates/scanner/tests/fixtures.rs) |
 | `3c2ebfb` | Modrinth batch requests, rate handling and injectable HTTP | [Provider interface](crates/providers/src/lib.rs), [client](crates/providers/src/modrinth.rs), [offline tests](crates/providers/tests/modrinth.rs) |
 | `5698ab2` | Real instance registration, asynchronous queries and end-to-end test | [Engine export](crates/engine/src/lib.rs), [real backend](crates/engine/src/real.rs), [integration test](crates/engine/tests/real.rs) |
+| `7ed9009` | Cargo repository placeholder and versioned User-Agent | [Provider](crates/providers/src/modrinth.rs) |
+| `617782a` | Discovery and OS layout fixtures | [Launchers](crates/launchers/src/lib.rs), [tests](crates/launchers/src/tests.rs) |
+| `bb63432` | Same-scan paths associated with mod results | [Real engine](crates/engine/src/real.rs) |
+| `3db26ea` | Read-only live mod table | [CLI](crates/cli/src/real_mods.rs) |
 
-The three crate manifests and [Cargo.lock](Cargo.lock) record the dependency changes. The shared types, UI, CLI, launcher discovery, resolver, migrators and backup crates were left unchanged. The original [foundation handoff](CARRYOVER-FOUNDATION.md) describes the earlier mock-only milestone.
+The affected crate manifests and [Cargo.lock](Cargo.lock) record the dependency changes. The shared types, UI, MockEngine, resolver, migrators and backup crates were left unchanged. The original [foundation handoff](CARRYOVER-FOUNDATION.md) describes the earlier mock-only milestone.
 
 ## 2. How a check runs
 
@@ -153,7 +186,7 @@ Run from the backend worktree with the Rust toolchain and native prerequisites d
 cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 ```
 
-All three commands passed. The workspace had 11 existing tests and eight new tests.
+All three commands passed. The original 11 tests, eight scanner/provider/engine tests and five launcher tests passed. The launcher tests exercise OS layouts, custom instance directories, profile and version fallback, folder markers and malformed metadata. They never query the real home directory.
 
 | New test | What it verifies |
 |---|---|
@@ -166,9 +199,10 @@ All three commands passed. The workspace had 11 existing tests and eight new tes
 | `bounded_retry_and_errors` | Retry ceiling, exponential delays, HTTP failure and malformed version data |
 | `real_archive_to_mock_http` | A valid and corrupt jar together, unregistered ID rejection, offline listing, target forwarding, update result and unchanged files |
 
-To rerun just the new suites without contacting Modrinth, use the following commands. Cargo may still need to fetch build dependencies on a fresh machine.
+To rerun the backend suites without contacting Modrinth, use the following commands. Cargo may still need to fetch build dependencies on a fresh machine.
 
 ```sh
+cargo test -p launchers
 cargo test -p scanner --test fixtures
 cargo test -p providers --test modrinth
 cargo test -p engine --test real
@@ -176,8 +210,8 @@ cargo test -p engine --test real
 
 ## 7. Remaining work
 
-1. Validate the production client against live Modrinth responses and representative mod packs. Add regression fixtures for any metadata variations found.
-2. Connect launcher detection to real instance registration and decide how the UI switches between mock and real queries.
+1. Validate representative multi-mod installations on native Windows, macOS and Linux. Add regression fixtures for any metadata variations found.
+2. Decide how the UI switches between mock and real queries. Replace the repository placeholder once a public URL is available.
 3. If the UI needs structured per-file diagnostics, propose a separate contract revision under the [agent rules](AGENTS.md). The current scanner already retains those errors.
 4. Implement dependency resolution, alternative project discovery and other providers separately.
 5. Route installation through the existing review, fingerprint validation, backup, execution and verification workflow. The current real backend cannot download, overwrite, delete or migrate files.
