@@ -134,6 +134,10 @@ pub struct Action {
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Warning {
+    MissingDependency {
+        mod_name: String,
+        dependency: String,
+    },
     SymlinkSkipped {
         action_id: String,
         relative_path: PathBuf,
@@ -243,6 +247,14 @@ pub enum EngineCommand {
         target_version: McVersion,
     },
     ListSnapshots,
+    Cancel {
+        operation_id: String,
+    },
+    DeleteSnapshot {
+        snapshot_id: String,
+        #[serde(default)]
+        force: bool,
+    },
     GetSettings,
     SetSettings(Settings),
     Plan(PlanRequest),
@@ -272,7 +284,19 @@ pub enum Stage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[derive(Default)]
+pub enum FailureKind {
+    #[default]
+    Failed,
+    VerificationFailed,
+    UndoConflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FailedAction {
+    #[serde(default)]
+    pub kind: FailureKind,
     pub action_id: String,
     pub reason: String,
 }
@@ -291,6 +315,11 @@ pub struct Report {
 #[serde(rename_all = "snake_case")]
 /// One command per stream. Completed and Error are mutually exclusive terminals.
 pub enum Event {
+    Started {
+        operation_id: String,
+        total_actions: u64,
+        total_bytes: u64,
+    },
     Instances(Vec<Instance>),
     Mods(Vec<ModInfo>),
     Snapshots(Vec<SnapshotInfo>),
@@ -299,6 +328,8 @@ pub enum Event {
     Warning(Warning),
     Stage(Stage),
     Progress {
+        #[serde(default)]
+        bytes_done: u64,
         action_id: String,
         done: u64,
         total: u64,
@@ -367,6 +398,7 @@ mod tests {
         });
         round_trip(Event::Error(EngineError::SameInstance));
         round_trip(Event::Progress {
+            bytes_done: 10,
             action_id: "world".into(),
             done: 10,
             total: 100,
@@ -417,6 +449,7 @@ mod tests {
             snapshot_id: None,
             completed: vec![],
             failed: vec![FailedAction {
+                kind: FailureKind::VerificationFailed,
                 action_id: "a".into(),
                 reason: "fixture".into(),
             }],
@@ -487,5 +520,38 @@ mod tests {
         assert_eq!(old.completed, ["a"]);
         assert!(old.resolved_destinations.is_empty());
         round_trip(old);
+    }
+
+    #[test]
+    fn v05_compatibility() {
+        let f: FailedAction = serde_json::from_str(r#"{"action_id":"a","reason":"disk"}"#).unwrap();
+        assert_eq!(f.kind, FailureKind::Failed);
+        round_trip(f);
+        let e: Event = serde_json::from_str(
+            r#"{"progress":{"action_id":"a","unit":"bytes","done":1,"total":2}}"#,
+        )
+        .unwrap();
+        assert!(matches!(e, Event::Progress { bytes_done: 0, .. }));
+        round_trip(e);
+        let d: EngineCommand =
+            serde_json::from_str(r#"{"delete_snapshot":{"snapshot_id":"s"}}"#).unwrap();
+        assert!(matches!(
+            d,
+            EngineCommand::DeleteSnapshot { force: false, .. }
+        ));
+        round_trip(d);
+        round_trip(Event::Started {
+            operation_id: "o".into(),
+            total_bytes: 7,
+            total_actions: 1,
+        });
+        round_trip(EngineCommand::Cancel {
+            operation_id: "o".into(),
+        });
+        round_trip(Warning::MissingDependency {
+            mod_name: "m".into(),
+            dependency: "p".into(),
+        });
+        round_trip(FailureKind::UndoConflict);
     }
 }
