@@ -1,5 +1,5 @@
 import { ComboBox } from "std-widgets.slint";
-import { EmptyStateCard, PageHeader, SurfaceCard } from "../components.slint";
+import { AppButton, PageHeader, SurfaceCard } from "../components.slint";
 import { Metrics, Theme } from "../theme.slint";
 import { DataSource } from "../types.slint";
 
@@ -70,6 +70,8 @@ component DataSourceOption inherits Rectangle {
 export component SettingsScreen inherits Rectangle {
     in property <DataSource> data-source;
     callback select-data-source(DataSource);
+    callback set-theme(int);
+    callback request-reset();
 
     background: transparent;
 
@@ -130,13 +132,28 @@ export component SettingsScreen inherits Rectangle {
                     height: Metrics.button-height;
                     model: ["System", "Light", "Dark"];
                     current-index <=> Theme.choice;
+                    selected(value) => { root.set-theme(self.current-index); }
                 }
             }
         }
 
-        EmptyStateCard {
-            title: "Read-only configuration";
-            message: "Folder lists and source selection stay in memory for this session. API keys and persistent settings will be added later.";
+        SurfaceCard {
+            HorizontalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+                Text {
+                    text: "Preferences and folder links are saved on this device.";
+                    horizontal-stretch: 1;
+                    color: Theme.text-muted;
+                    font-size: Metrics.font-body;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                AppButton {
+                    text: "Reset settings";
+                    clicked => { root.request-reset(); }
+                }
+            }
         }
     }
 }

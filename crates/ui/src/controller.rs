@@ -1,3 +1,5 @@
+mod preferences;
+
 use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
 use std::path::PathBuf;
@@ -95,6 +97,8 @@ pub struct ModsView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiUpdate {
+    Theme(i32),
+    Notice(&'static str),
     Listing(OpId),
     Snapshots(OpId, Vec<crate::SnapshotRow>),
     Planning(bool),
@@ -117,6 +121,8 @@ pub trait UiSink: Send + Sync + 'static {
 
 #[derive(Debug)]
 pub enum ControllerCommand {
+    SetTheme(i32),
+    ResetSettings,
     Plan(MigrationDraft, Vec<Category>),
     EditMigration,
     ToggleAction(String),
@@ -195,6 +201,8 @@ struct WorkerState {
     current_screen: Screen,
     errors: Vec<String>,
     data_source: DataSource,
+    theme: preferences::Choice,
+    store: Option<preferences::Store>,
 
     discovered_instances: Vec<Instance>,
     manual_instances: Vec<Instance>,
@@ -253,6 +261,8 @@ impl WorkerState {
             current_screen: Screen::Home,
             errors: Vec::new(),
             data_source: DataSource::Demo,
+            theme: preferences::Choice::System,
+            store: None,
             discovered_instances: Vec::new(),
             manual_instances: Vec::new(),
             confirmed_overrides: HashMap::new(),
@@ -669,7 +679,10 @@ impl WorkerState {
         let folder_label = folder_display_label(&path);
         let trimmed_name = name.trim();
         let trimmed_version = version.trim();
-        if trimmed_name.is_empty() || trimmed_version.is_empty() {
+        if trimmed_name.is_empty()
+            || trimmed_version.is_empty()
+            || trimmed_version.eq_ignore_ascii_case("unknown")
+        {
             self.emit_add_folder_dialog(
                 true,
                 folder_label,
@@ -712,6 +725,7 @@ impl WorkerState {
         self.removed_instance_ids.remove(&inst_id);
         self.manual_instances.retain(|i| i.id != inst_id);
         self.manual_instances.push(inst);
+        self.save_preferences();
         self.close_add_folder_dialog();
 
         if self.data_source == DataSource::MyFolders {
@@ -735,6 +749,8 @@ impl WorkerState {
         self.manual_instances.retain(|i| i.id != id);
         self.discovered_instances.retain(|i| i.id != id);
         self.removed_instance_ids.insert(id.to_owned());
+        self.confirmed_overrides.remove(id);
+        self.save_preferences();
 
         if self.current_instance_id.as_deref() == Some(id) {
             self.current_instance_id = None;
@@ -858,6 +874,7 @@ impl WorkerState {
             self.selected_target_version = Some(confirmed_version);
             self.mods_loaded_for = None;
         }
+        self.save_preferences();
         self.close_metadata_confirm();
 
         if self.data_source == DataSource::MyFolders {
@@ -1037,8 +1054,19 @@ impl WorkerState {
                     }
                 }
             }
+            ControllerCommand::SetTheme(index) => {
+                self.theme = match index {
+                    0 => preferences::Choice::System,
+                    1 => preferences::Choice::Light,
+                    2 => preferences::Choice::Dark,
+                    _ => return,
+                };
+                self.save_preferences();
+            }
+            ControllerCommand::ResetSettings => self.reset_preferences(),
             ControllerCommand::SelectDataSource(source) => {
                 self.switch_data_source(source);
+                self.save_preferences();
             }
             ControllerCommand::DismissError => {
                 self.errors.pop();
@@ -1165,6 +1193,7 @@ impl WorkerState {
             }
             ControllerCommand::AcceptModrinthHashNotice => {
                 self.modrinth_hash_notice_accepted = true;
+                self.save_preferences();
                 self.hash_notice_open = false;
                 self.start_mod_check();
             }
@@ -1697,6 +1726,7 @@ async fn run_worker(
     let (discovery_tx, mut discovery_rx) = mpsc::unbounded_channel();
     let (folder_pick_tx, mut folder_pick_rx) = mpsc::unbounded_channel();
     let mut state = WorkerState::new(engine, sink, discover_fn, discovery_tx, folder_pick_tx);
+    state.initialize(preferences::config_file());
 
     loop {
         if state.active_receivers.is_empty() {

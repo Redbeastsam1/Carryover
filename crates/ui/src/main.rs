@@ -29,6 +29,8 @@ struct SlintUiSink {
 impl UiSink for SlintUiSink {
     fn dispatch(&self, update: UiUpdate) {
         let _ = self.window.upgrade_in_event_loop(move |ui| match update {
+            UiUpdate::Theme(index) => ui.global::<Theme>().set_choice(index),
+            UiUpdate::Notice(message) => ui.set_settings_notice(message.into()),
             UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
             UiUpdate::DataSourceChanged(source) => ui.set_data_source(source),
             UiUpdate::Error(message) => {
@@ -317,7 +319,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_cancel_run(move || worker.send(ControllerCommand::CancelRun));
     review::connect(&window, Arc::clone(&controller));
     migration::connect(&window, Arc::clone(&controller));
-    controller.send(ControllerCommand::LoadInstances);
+    let worker = Arc::clone(&controller);
+    window.on_set_theme(move |index| worker.send(ControllerCommand::SetTheme(index)));
+    let worker = Arc::clone(&controller);
+    window.on_reset_settings(move || worker.send(ControllerCommand::ResetSettings));
 
     window.run()?;
     drop(controller);

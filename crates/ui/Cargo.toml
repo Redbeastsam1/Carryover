@@ -11,3 +11,9 @@ engine.workspace = true
 launchers = { path = "../launchers" }
 rfd = "0.15"
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+# Use the platform config directory and a private, typed JSON preferences schema.
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+# Secure same-directory temporary files for atomic replacement and isolated tests.
+tempfile = "3"
