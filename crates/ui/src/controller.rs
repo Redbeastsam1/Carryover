@@ -84,8 +84,10 @@ pub struct ModsView {
     pub loading: bool,
     pub error: Option<String>,
     pub file_errors_summary: String,
+    pub summary_line: String,
     pub hash_notice_open: bool,
     pub selected_count: i32,
+    pub updatable_count: i32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -133,6 +135,8 @@ pub enum ControllerCommand {
     DismissFileErrors,
     AcceptModrinthHashNotice,
     CancelModrinthHashNotice,
+    SelectAllUpdatableMods,
+    SelectNoMods,
     ToggleMod(String),
 }
 
@@ -467,6 +471,7 @@ impl WorkerState {
             .map(|v| v.release.clone())
             .unwrap_or_default();
 
+        let instance_loader = self.current_instance().map(|inst| inst.loader);
         let rows: Vec<ModRowView> = self
             .mods
             .iter()
@@ -474,7 +479,7 @@ impl WorkerState {
                 let unreadable =
                     self.data_source == DataSource::MyFolders && m.id.starts_with("unreadable:");
                 let (status_text, status_kind, status_tooltip, alternatives) =
-                    format_mod_status_for_source(m, self.data_source);
+                    format_mod_status_for_source(m, self.data_source, instance_loader);
                 ModRowView {
                     id: m.id.clone(),
                     name: m.name.clone(),
@@ -510,7 +515,13 @@ impl WorkerState {
                 String::new()
             };
 
+        let summary_line = format_mods_summary(&self.mods, self.data_source);
         let selected_count = rows.iter().filter(|r| r.checked).count() as i32;
+        let updatable_count = self
+            .mods
+            .iter()
+            .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
+            .count() as i32;
 
         ModsView {
             has_current_instance,
@@ -524,8 +535,10 @@ impl WorkerState {
             loading: self.mods_loading,
             error: self.mods_error.clone(),
             file_errors_summary,
+            summary_line,
             hash_notice_open: self.hash_notice_open,
             selected_count,
+            updatable_count,
         }
     }
 
@@ -1002,6 +1015,19 @@ impl WorkerState {
                 self.hash_notice_open = false;
                 self.emit_mods();
             }
+            ControllerCommand::SelectAllUpdatableMods => {
+                self.checked_mods = self
+                    .mods
+                    .iter()
+                    .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
+                    .map(|m| m.id.clone())
+                    .collect();
+                self.emit_mods();
+            }
+            ControllerCommand::SelectNoMods => {
+                self.checked_mods.clear();
+                self.emit_mods();
+            }
             ControllerCommand::ToggleMod(id) => {
                 if !self.mods.iter().any(|m| m.id == id) {
                     return;
@@ -1182,9 +1208,82 @@ pub fn format_launcher(launcher: Launcher) -> &'static str {
     }
 }
 
+pub fn strip_loader_prefix(version: &str, loader: Option<Loader>) -> &str {
+    let prefix = match loader {
+        Some(Loader::Fabric) => "fabric-",
+        Some(Loader::Quilt) => "quilt-",
+        Some(Loader::Forge) => "forge-",
+        Some(Loader::NeoForge) => "neoforge-",
+        Some(Loader::Vanilla) | None => return version,
+    };
+    if let Some(head) = version.get(..prefix.len()) {
+        if head.eq_ignore_ascii_case(prefix) && version.len() > prefix.len() {
+            return &version[prefix.len()..];
+        }
+    }
+    version
+}
+
+pub fn format_mods_summary(mods: &[ModInfo], data_source: DataSource) -> String {
+    let mut up_to_date = 0usize;
+    let mut available = 0usize;
+    let mut no_build = 0usize;
+    let mut incompatible = 0usize;
+    let mut not_found = 0usize;
+    let mut unreadable = 0usize;
+
+    for m in mods {
+        if data_source == DataSource::MyFolders && m.id.starts_with("unreadable:") {
+            unreadable += 1;
+            continue;
+        }
+        match &m.status {
+            UpdateStatus::Current => up_to_date += 1,
+            UpdateStatus::Available { .. } => available += 1,
+            UpdateStatus::NoBuildForTarget { .. } => no_build += 1,
+            UpdateStatus::Incompatible => incompatible += 1,
+            UpdateStatus::Unknown => not_found += 1,
+        }
+    }
+
+    let mut parts = Vec::new();
+    if up_to_date > 0 {
+        parts.push(format!("{up_to_date} up to date"));
+    }
+    if available > 0 {
+        let noun = if available == 1 { "update" } else { "updates" };
+        parts.push(format!("{available} {noun} available"));
+    }
+    if no_build > 0 {
+        parts.push(format!("{no_build} no build"));
+    }
+    if incompatible > 0 {
+        parts.push(format!("{incompatible} incompatible"));
+    }
+    if not_found > 0 {
+        let label = if data_source == DataSource::MyFolders {
+            "not found"
+        } else {
+            "unknown"
+        };
+        parts.push(format!("{not_found} {label}"));
+    }
+    if unreadable > 0 {
+        parts.push(format!("{unreadable} could not be read"));
+    }
+
+    let total_noun = if mods.len() == 1 { "mod" } else { "mods" };
+    if parts.is_empty() {
+        format!("{} {total_noun}", mods.len())
+    } else {
+        format!("{} {total_noun}: {}", mods.len(), parts.join(", "))
+    }
+}
+
 pub fn format_mod_status_for_source(
     mod_info: &ModInfo,
     data_source: DataSource,
+    instance_loader: Option<Loader>,
 ) -> (String, ModStatusKind, String, String) {
     if data_source == DataSource::MyFolders && mod_info.id.starts_with("unreadable:") {
         return (
@@ -1199,6 +1298,15 @@ pub fn format_mod_status_for_source(
             "Not found on Modrinth".into(),
             ModStatusKind::Unknown,
             "Some mods are only published on CurseForge, so they can't be checked yet.".into(),
+            String::new(),
+        );
+    }
+    if let UpdateStatus::Available { version } = &mod_info.status {
+        let display_ver = strip_loader_prefix(version, instance_loader);
+        return (
+            format!("Update available: {display_ver}"),
+            ModStatusKind::Available,
+            String::new(),
             String::new(),
         );
     }
@@ -1901,6 +2009,7 @@ mod tests {
                 status: UpdateStatus::Unknown,
             },
             DataSource::MyFolders,
+            Some(Loader::Fabric),
         );
         assert_eq!(text, "Not found on Modrinth");
         assert_eq!(kind, ModStatusKind::Unknown);
@@ -1955,6 +2064,100 @@ mod tests {
         assert_eq!(
             format_mod_status(&UpdateStatus::Unknown),
             ("Unknown".into(), ModStatusKind::Unknown, String::new())
+        );
+
+        assert_eq!(
+            strip_loader_prefix("fabric-0.5.11", Some(Loader::Fabric)),
+            "0.5.11"
+        );
+        assert_eq!(
+            strip_loader_prefix("Fabric-0.5.11", Some(Loader::Fabric)),
+            "0.5.11"
+        );
+        assert_eq!(
+            strip_loader_prefix("quilt-1.2.3", Some(Loader::Fabric)),
+            "quilt-1.2.3"
+        );
+        assert_eq!(
+            strip_loader_prefix("0.5.11", Some(Loader::Fabric)),
+            "0.5.11"
+        );
+
+        let mut summary_mods: Vec<ModInfo> = (0..20)
+            .map(|i| ModInfo {
+                id: format!("ok-{i}"),
+                name: format!("Mod {i}"),
+                installed: "1.0.0".into(),
+                status: UpdateStatus::Current,
+            })
+            .collect();
+        summary_mods.push(ModInfo {
+            id: "up".into(),
+            name: "Updatable".into(),
+            installed: "1.0.0".into(),
+            status: UpdateStatus::Available {
+                version: "fabric-1.1.0".into(),
+            },
+        });
+        summary_mods.push(ModInfo {
+            id: "cf".into(),
+            name: "CF".into(),
+            installed: "1.0.0".into(),
+            status: UpdateStatus::Unknown,
+        });
+        summary_mods.push(ModInfo {
+            id: "unreadable:broken.jar".into(),
+            name: "broken.jar".into(),
+            installed: String::new(),
+            status: UpdateStatus::Unknown,
+        });
+        assert_eq!(
+            format_mods_summary(&summary_mods, DataSource::MyFolders),
+            "23 mods: 20 up to date, 1 update available, 1 not found, 1 could not be read"
+        );
+        let (avail_text, _, _, _) = format_mod_status_for_source(
+            &summary_mods[20],
+            DataSource::MyFolders,
+            Some(Loader::Fabric),
+        );
+        assert_eq!(avail_text, "Update available: 1.1.0");
+    }
+
+    #[tokio::test]
+    async fn select_all_updatable_and_select_none_update_checkboxes() {
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+        state.handle_command(ControllerCommand::SelectInstance("prism".into()));
+        drain_all(&mut state, &mut disc_rx).await;
+        sink.take();
+
+        state.handle_command(ControllerCommand::SelectNoMods);
+        let none_view = match sink.take().pop().unwrap() {
+            UiUpdate::Mods(v) => v,
+            other => panic!("unexpected update: {other:?}"),
+        };
+        assert_eq!(none_view.selected_count, 0);
+        assert_eq!(none_view.updatable_count, 1);
+
+        state.handle_command(ControllerCommand::SelectAllUpdatableMods);
+        let all_view = match sink.take().pop().unwrap() {
+            UiUpdate::Mods(v) => v,
+            other => panic!("unexpected update: {other:?}"),
+        };
+        assert_eq!(all_view.selected_count, 1);
+        assert!(
+            all_view
+                .rows
+                .iter()
+                .find(|r| r.id == "sodium")
+                .unwrap()
+                .checked
         );
     }
 }

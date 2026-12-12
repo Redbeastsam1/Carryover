@@ -254,8 +254,10 @@ export component ModsScreen inherits Rectangle {
     in property <bool> loading;
     in property <string> load-error;
     in property <string> file-errors-summary;
+    in property <string> mods-summary-line;
     in property <bool> hash-notice-open;
     in property <int> selected-count;
+    in property <int> updatable-count;
 
     callback go-to-home();
     callback open-metadata-confirm(string);
@@ -265,6 +267,8 @@ export component ModsScreen inherits Rectangle {
     callback dismiss-file-errors();
     callback accept-hash-notice();
     callback cancel-hash-notice();
+    callback select-all-updatable();
+    callback select-no-mods();
     callback toggle-mod(string);
 
     background: transparent;
@@ -425,6 +429,35 @@ export component ModsScreen inherits Rectangle {
             is-error: false;
             dismissible: true;
             dismissed => { root.dismiss-file-errors(); }
+        }
+
+        // Summary & selection controls above Mods table
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length > 0: HorizontalLayout {
+            spacing: Metrics.space-md;
+
+            Text {
+                horizontal-stretch: 1;
+                height: Metrics.button-height;
+                text: root.mods-summary-line;
+                color: Theme.text-muted;
+                font-size: Metrics.font-body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            AppButton {
+                text: "Select all updatable";
+                primary: false;
+                enabled: root.updatable-count > 0;
+                clicked => { root.select-all-updatable(); }
+            }
+
+            AppButton {
+                text: "Select none";
+                primary: false;
+                enabled: root.selected-count > 0;
+                clicked => { root.select-no-mods(); }
+            }
         }
 
         // Mods table

@@ -109,8 +109,10 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_mods_loading(view.loading);
     ui.set_mods_error(view.error.unwrap_or_default().into());
     ui.set_mods_file_errors_summary(view.file_errors_summary.into());
+    ui.set_mods_summary_line(view.summary_line.into());
     ui.set_mods_hash_notice_open(view.hash_notice_open);
     ui.set_mods_selected_count(view.selected_count);
+    ui.set_mods_updatable_count(view.updatable_count);
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -258,6 +260,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_cancel_hash_notice(move || {
             controller.send(ControllerCommand::CancelModrinthHashNotice);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_all_updatable(move || {
+            controller.send(ControllerCommand::SelectAllUpdatableMods);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_no_mods(move || {
+            controller.send(ControllerCommand::SelectNoMods);
         });
     }
 

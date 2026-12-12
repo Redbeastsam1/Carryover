@@ -68,8 +68,10 @@ export component MainWindow inherits Window {
     in property <bool> mods-loading;
     in property <string> mods-error;
     in property <string> mods-file-errors-summary;
+    in property <string> mods-summary-line;
     in property <bool> mods-hash-notice-open;
     in property <int> mods-selected-count;
+    in property <int> mods-updatable-count;
 
     // Add folder dialog state
     in property <bool> add-folder-open;
@@ -105,6 +107,8 @@ export component MainWindow inherits Window {
     callback dismiss-file-errors();
     callback accept-hash-notice();
     callback cancel-hash-notice();
+    callback select-all-updatable();
+    callback select-no-mods();
     callback toggle-mod(string);
 
     HorizontalLayout {
@@ -260,8 +264,10 @@ export component MainWindow inherits Window {
                     loading: root.mods-loading;
                     load-error: root.mods-error;
                     file-errors-summary: root.mods-file-errors-summary;
+                    mods-summary-line: root.mods-summary-line;
                     hash-notice-open: root.mods-hash-notice-open;
                     selected-count: root.mods-selected-count;
+                    updatable-count: root.mods-updatable-count;
                     go-to-home => { root.navigate(Screen.home); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
                     select-target-version(ver) => { root.select-target-version(ver); }
@@ -270,6 +276,8 @@ export component MainWindow inherits Window {
                     dismiss-file-errors => { root.dismiss-file-errors(); }
                     accept-hash-notice => { root.accept-hash-notice(); }
                     cancel-hash-notice => { root.cancel-hash-notice(); }
+                    select-all-updatable => { root.select-all-updatable(); }
+                    select-no-mods => { root.select-no-mods(); }
                     toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
