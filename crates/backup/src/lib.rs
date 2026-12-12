@@ -1,7 +1,79 @@
-use carryover_types::{EngineError, Plan};
-pub trait Snapshot {
-    fn snapshot(&self, reviewed: &Plan) -> Result<String, EngineError>;
+//! Backup-first filesystem operations. All game paths are relative to
+//! explicitly registered roots. Only the snapshot store uses app data.
+use cap_std::fs::Dir;
+use carryover_types::*;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
+
+mod paths;
+use paths::*;
+mod atomic;
+use atomic::{digest, hash, publish, DigestInfo};
+
+fn bad(reason: impl Into<String>) -> io::Error {
+    io::Error::other(reason.into())
 }
-pub trait Undo {
-    fn undo(&self, snapshot_id: &str) -> Result<(), EngineError>;
+fn failure(e: impl std::fmt::Display) -> EngineError {
+    EngineError::Failed(e.to_string())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Record {
+    action_id: String,
+    kind: String,
+    destination: PathBuf,
+    directory: bool,
+    existed_before: bool,
+    before: Option<DigestInfo>,
+    after: Option<DigestInfo>,
+    backup_file: Option<PathBuf>,
+    applied: bool,
+    undone: bool,
+    #[serde(skip)]
+    input: Input,
+}
+
+#[derive(Debug, Default)]
+enum Input {
+    #[default]
+    None,
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+#[derive(Serialize, Deserialize)]
+struct Manifest {
+    id: String,
+    created_at_unix_secs: u64,
+    fingerprint: String,
+    source_root: PathBuf,
+    destination_root: PathBuf,
+    destination_id: String,
+    records: Vec<Record>,
+    completed: Vec<String>,
+    failed: Vec<FailedAction>,
+    created_dirs: Vec<PathBuf>,
+}
+
+fn registered(instances: &[Instance], id: &str) -> io::Result<PathBuf> {
+    let mut matches = instances.iter().filter(|i| i.id == id);
+    let item = matches.next().ok_or_else(|| bad("unknown instance"))?;
+    if matches.next().is_some() {
+        return Err(bad("ambiguous instance ID"));
+    }
+    root(&item.root)
+}
+
+mod prepare;
+use prepare::prepare;
+
+/// Compute from the immutable plan and observed trees. Never trust the caller's digest.
+pub fn fingerprint(instances: &[Instance], plan: &Plan) -> Result<String, EngineError> {
+    prepare(instances, plan)
+        .map(|v| v.fingerprint)
+        .map_err(failure)
 }
