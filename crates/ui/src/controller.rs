@@ -193,6 +193,7 @@ struct WorkerState {
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
+    errors: Vec<String>,
     data_source: DataSource,
 
     discovered_instances: Vec<Instance>,
@@ -250,6 +251,7 @@ impl WorkerState {
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
+            errors: Vec::new(),
             data_source: DataSource::Demo,
             discovered_instances: Vec::new(),
             manual_instances: Vec::new(),
@@ -1039,7 +1041,9 @@ impl WorkerState {
                 self.switch_data_source(source);
             }
             ControllerCommand::DismissError => {
-                self.sink.dispatch(UiUpdate::Error(None));
+                self.errors.pop();
+                self.sink
+                    .dispatch(UiUpdate::Error(self.errors.last().cloned()));
             }
             ControllerCommand::LoadInstances => {
                 if self.data_source == DataSource::MyFolders {
@@ -1238,15 +1242,7 @@ impl WorkerState {
         match event {
             Event::Snapshots(rows) if self.listing == Some(op_id) => self.snapshots = rows,
             Event::Report(report) if self.executing == Some(op_id) => {
-                if !report.failed.is_empty() {
-                    let failures = report
-                        .failed
-                        .iter()
-                        .map(|f| format!("{}: {}", f.action_id, f.reason))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    self.report_error(EngineError::Failed(failures));
-                }
+                // A report is not terminal. Both Completed and Error may follow it.
                 self.report = Some(report);
             }
             Event::Warning(w) if self.planning == Some(op_id) => {
@@ -1376,8 +1372,11 @@ impl WorkerState {
         }
     }
 
-    fn report_error(&self, err: EngineError) {
-        self.sink.dispatch(UiUpdate::Error(Some(err.to_string())));
+    fn report_error(&mut self, err: EngineError) {
+        // Dismissing a newer error reveals any earlier, still-unacknowledged error.
+        self.errors.push(err.to_string());
+        self.sink
+            .dispatch(UiUpdate::Error(self.errors.last().cloned()));
     }
 }
 
@@ -1752,6 +1751,78 @@ async fn run_worker(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn report_survives_both_terminals_and_confirmed_cancel() {
+        for terminal in [
+            Some(Event::Completed),
+            Some(Event::Error(EngineError::Failed("verify failed".into()))),
+            None,
+        ] {
+            let sink = Arc::new(RecordingSink::new());
+            let (mut state, mut rx) = test_state(
+                Arc::new(MockEngine::default()),
+                sink.clone(),
+                Arc::new(Vec::new),
+            );
+            let (tx, events) = mpsc::channel(4);
+            let id = 77;
+            state.executing = Some(id);
+            state.active_receivers.insert(
+                id,
+                ActiveOperation {
+                    rx: events,
+                    kind: OpKind::Execute,
+                },
+            );
+            state.handle_command(ControllerCommand::Navigate(Screen::Settings));
+            assert!(!tx.is_closed());
+            tx.send(Event::Report(Report {
+                completed: vec!["a".into()],
+                failed: vec![carryover_types::FailedAction {
+                    action_id: "b".into(),
+                    reason: "permission denied".into(),
+                }],
+                snapshot_id: Some("snap".into()),
+                resolved_destinations: Default::default(),
+            }))
+            .await
+            .unwrap();
+            let error = matches!(terminal, Some(Event::Error(_)));
+            if let Some(event) = terminal {
+                tx.send(event).await.unwrap();
+            } else {
+                state.handle_command(ControllerCommand::CancelRun);
+                assert!(tx.is_closed());
+            }
+            drop(tx);
+            drain_all(&mut state, &mut rx).await;
+            assert_eq!(state.current_screen, Screen::Progress);
+            assert!(state.executing.is_none());
+            let updates = sink.take();
+            let view = updates
+                .iter()
+                .find_map(|u| {
+                    if let UiUpdate::Result(v) = u {
+                        Some(v)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            assert_eq!(view.snapshot, "snap");
+            assert_eq!(view.failed, 1);
+            assert!(view.failures.contains("permission denied"));
+            assert_eq!(
+                updates
+                    .iter()
+                    .filter(|u| matches!(u, UiUpdate::Error(Some(_))))
+                    .count(),
+                usize::from(error)
+            );
+            assert_eq!(view.outcome.contains("verify failed"), error);
+        }
+    }
+
     #[tokio::test]
     async fn backups_refresh_preserves_receivers_and_checks_undo_availability() {
         let (mut state, mut rx) = test_state(
