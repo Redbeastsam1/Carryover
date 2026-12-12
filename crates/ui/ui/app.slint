@@ -15,6 +15,8 @@ component SidebarItem inherits Rectangle {
 
     height: Metrics.sidebar-item-height;
     border-radius: Metrics.radius-sm;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : (touch.has-hover ? Theme.border : transparent);
     background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : transparent);
 
     touch := TouchArea {
@@ -39,10 +41,10 @@ component SidebarItem inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "Carryover";
-    min-width: 780px;
-    min-height: 520px;
-    preferred-width: 960px;
-    preferred-height: 640px;
+    min-width: 960px;
+    min-height: 600px;
+    preferred-width: 1160px;
+    preferred-height: 700px;
     background: Theme.bg;
 
     in-out property <Screen> current-screen: Screen.home;
@@ -114,17 +116,17 @@ export component MainWindow inherits Window {
             background: Theme.sidebar-bg;
 
             VerticalLayout {
-                padding: Metrics.space-md;
+                padding: Metrics.space-xl;
                 spacing: Metrics.space-xs;
 
                 Text {
                     text: "Carryover";
                     color: Theme.text;
-                    font-size: Metrics.font-section-title;
+                    font-size: Metrics.font-page-title;
                     font-weight: Metrics.weight-bold;
                 }
 
-                Rectangle { height: Metrics.space-md; }
+                Rectangle { height: Metrics.space-lg; }
 
                 SidebarItem {
                     label: "Home";
