@@ -1,8 +1,9 @@
 # Carryover
 
 A Rust 2021 workspace for a Minecraft mod updater and data migration app.
-This foundation runs entirely on fixtures. It never opens Minecraft folders,
-contacts providers, creates backups or writes a plan to disk.
+Use `real-mods` for read-only checks of installed jars against Modrinth.
+The Slint stub and all other CLI commands use mock data. Real downloads,
+migration, backup and recovery are not implemented.
 
 ## Run locally
 
@@ -20,7 +21,15 @@ cargo run -p carryover-cli -- run
 cargo run -p ui
 ```
 
-The CLI accepts instance IDs prism, vanilla and folder. Categories use snake_case:
+For a live check, supply the game directory containing `mods/`. The client
+sends hashes and loader/version filters to Modrinth. Files stay local.
+Omit `--target` to check against `--mc`.
+
+```sh
+cargo run -p carryover-cli -- real-mods --path "/path/to/game" --loader fabric --mc 1.20.1 --target 1.21.1
+```
+
+The mock CLI accepts instance IDs prism, vanilla and folder. Categories use snake_case:
 worlds, servers, options, mod_configs, resource_packs, shader_packs, xaero,
 litematica, schematics, screenshots and mods. The CLI package is carryover-cli and the
 binary remains carryover. CLI planning selects an existing instance, its
@@ -35,15 +44,16 @@ to `carryover run --plan '<json>'`. Warnings go to stderr.
   thiserror for typed errors. It has no I/O. Paths stay as std PathBuf.
   JSON supports Unicode including Windows paths. Unrepresentable native
   names fail serialization instead of being silently changed.
-- engine exposes Engine and MockEngine. Tokio drives asynchronous commands
+- engine exposes Engine, RealEngine and MockEngine. Tokio drives asynchronous commands
   and bounded event queues. Tracing supplies optional diagnostics.
 - ui uses Slint with winit and software rendering. A worker owns the runtime
   and posts results to Slint through a weak handle. cli uses clap for argument
   parsing and serde_json to exchange plans and display structured results.
-- launchers, scanner, providers and resolver reserve interfaces for instance
-  discovery, jar metadata, mod catalogs and dependency checks. migrators
-  registers ten empty category implementations. backup defines snapshot
-  and undo interfaces. None of these stubs perform real work.
+- `RealEngine::new(launchers::discover())?` registers detected Prism and vanilla
+  instances. The scanner reads metadata and hashes in place. The provider
+  checks installed and compatible versions in batches. See the
+  [backend handoff](CARRYOVER-BACKEND.md) for scan limits and live checks.
+- Resolver, migrators and backup remain stubs.
 
 ## Command lifecycle
 
@@ -65,9 +75,9 @@ commands can interleave, so keep each receiver with its request.
 5. Read Report for completed IDs and the snapshot ID. Undo accepts the
    fixed mock-backup fixture. There is no persistent history or real recovery.
 
-## Shared contract v0.2
+## Shared contract v0.3
 
-[carryover-types 0.2.0](crates/types/src/lib.rs) changes the JSON format.
+[carryover-types 0.3.0](crates/types/src/lib.rs) changes the JSON format.
 Regenerate earlier plans. The foundation handoff describes the original v0.1 API.
 The Slint stub still lists instances only. The following capabilities are
 available through the engine API even when there is no CLI or UI control.
@@ -78,9 +88,20 @@ available through the engine API even when there is no CLI or UI control.
   the Modrinth and CurseForge keys. Use fake keys only. Debug output omits
   keys, but serialized settings contain them. Nothing persists after exit.
 - `CheckModUpdates { instance, target_version }` returns `Event::Mods`.
-  `NoBuildForTarget { alternatives }` lists alternative project IDs.
+  Each row includes its installed `file_name` and optional `project_id` and
+  `installed_version_id`. `Loader::Unknown` means detection was inconclusive.
+  `Unreadable { reason }` explains a local failure. `Unknown` means the
+  archive was readable but the update status could not be determined.
+  `Available` includes the target version, version ID, primary file name,
+  download URL and SHA-512. `NoBuildForTarget` carries structured alternatives
+  with project ID, title and optional URL. Live alternative discovery is out of scope.
   Checking never installs anything. Include `Category::Mods` when planning
   to preview a mock Sodium download for a supported Fabric or Quilt target.
+- With `Category::Mods`, `PlanRequest.mod_selection` is optional. Null or
+  missing means all eligible updates, and an empty array means none.
+  Match both installed filename and project ID, for example
+  `[{"file_name":"sodium.jar","project_id":"sodium"}]` in the mock.
+  Choose before planning. Regenerate the plan when the selection changes.
 - `PlanRequest.to` accepts `Destination::Existing(id)` or
   `Destination::NewInstance { name, version, loader, launcher }`.
   An explicit `target_version` overrides the destination version for mod
