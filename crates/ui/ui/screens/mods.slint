@@ -5,6 +5,7 @@ import { ModRow, ModStatusKind } from "../types.slint";
 component StatusPill inherits Rectangle {
     in property <string> label;
     in property <ModStatusKind> kind;
+    in property <string> tooltip-text;
 
     height: 24px;
     border-radius: 12px;
@@ -38,6 +39,27 @@ component StatusPill inherits Rectangle {
             vertical-alignment: center;
         }
     }
+
+    if root.tooltip-text != "": Tooltip {
+        Rectangle {
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            background: Theme.surface;
+
+            HorizontalLayout {
+                padding: 8px;
+
+                Text {
+                    text: root.tooltip-text;
+                    color: Theme.text;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    max-width: 260px;
+                }
+            }
+        }
+    }
 }
 
 export component ModsScreen inherits Rectangle {
@@ -51,6 +73,8 @@ export component ModsScreen inherits Rectangle {
     in property <[ModRow]> mods;
     in property <bool> loading;
     in property <string> load-error;
+    in property <string> file-errors-summary;
+    in property <bool> hash-notice-open;
     in property <int> selected-count;
 
     callback go-to-home();
@@ -58,6 +82,8 @@ export component ModsScreen inherits Rectangle {
     callback select-target-version(string);
     callback refresh-mods();
     callback cancel-mods-check();
+    callback accept-hash-notice();
+    callback cancel-hash-notice();
     callback toggle-mod(string);
 
     background: transparent;
@@ -74,11 +100,38 @@ export component ModsScreen inherits Rectangle {
                 horizontal-stretch: 1;
                 spacing: 4px;
 
-                Text {
-                    text: "Mods";
-                    color: Theme.text;
-                    font-size: 22px;
-                    font-weight: 600;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: "Mods";
+                        color: Theme.text;
+                        font-size: 22px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        height: 22px;
+                        border-radius: 11px;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.neutral-soft;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+
+                            Text {
+                                text: "Read-only preview";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
                 }
 
                 Text {
@@ -105,7 +158,7 @@ export component ModsScreen inherits Rectangle {
                     width: 130px;
                     model: root.target-versions;
                     current-value <=> root.target-version;
-                    enabled: !root.loading && !root.current-instance-unresolved;
+                    enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
                     selected(value) => { root.select-target-version(value); }
                 }
 
@@ -116,7 +169,7 @@ export component ModsScreen inherits Rectangle {
 
                 Button {
                     text: "Check Updates";
-                    enabled: !root.loading && !root.current-instance-unresolved;
+                    enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
                     clicked => { root.refresh-mods(); }
                 }
             }
@@ -201,8 +254,55 @@ export component ModsScreen inherits Rectangle {
             }
         }
 
+        // First-time Modrinth hash notice in My folders mode
+        if root.has-current-instance && !root.current-instance-unresolved && root.hash-notice-open: Rectangle {
+            vertical-stretch: 1;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            background: Theme.surface;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 28px;
+                spacing: 14px;
+
+                Text {
+                    text: "Before checking Modrinth";
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Carryover will send file hashes (not your files) to Modrinth to look for updates.";
+                    color: Theme.text-muted;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 10px;
+
+                    Button {
+                        text: "Cancel";
+                        clicked => { root.cancel-hash-notice(); }
+                    }
+
+                    Button {
+                        text: "Continue";
+                        primary: true;
+                        clicked => { root.accept-hash-notice(); }
+                    }
+                }
+            }
+        }
+
         // Loading state
-        if root.has-current-instance && !root.current-instance-unresolved && root.loading: Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && root.loading: Rectangle {
             vertical-stretch: 1;
             border-radius: 8px;
             border-width: 1px;
@@ -232,7 +332,7 @@ export component ModsScreen inherits Rectangle {
         }
 
         // Error state
-        if root.has-current-instance && !root.current-instance-unresolved && !root.loading && root.load-error != "": Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error != "": Rectangle {
             vertical-stretch: 1;
             border-radius: 8px;
             border-width: 1px;
@@ -272,7 +372,7 @@ export component ModsScreen inherits Rectangle {
         }
 
         // Empty mods list
-        if root.has-current-instance && !root.current-instance-unresolved && !root.loading && root.load-error == "" && root.mods.length == 0: Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length == 0: Rectangle {
             vertical-stretch: 1;
             border-radius: 8px;
             border-width: 1px;
@@ -285,7 +385,7 @@ export component ModsScreen inherits Rectangle {
                 spacing: 8px;
 
                 Text {
-                    text: "No mods found";
+                    text: "No mods checked yet";
                     color: Theme.text;
                     font-size: 15px;
                     font-weight: 600;
@@ -293,16 +393,39 @@ export component ModsScreen inherits Rectangle {
                 }
 
                 Text {
-                    text: "This instance has no installed mods to check.";
+                    text: "No installed mods were returned, or the update check has not been run yet.";
                     color: Theme.text-muted;
                     font-size: 13px;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Per-file read error summary
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.file-errors-summary != "": Rectangle {
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.warning;
+            background: Theme.warning-soft;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+
+                Text {
+                    text: root.file-errors-summary;
+                    color: Theme.warning;
+                    font-size: 12px;
+                    wrap: word-wrap;
                 }
             }
         }
 
         // Mods table
-        if root.has-current-instance && !root.current-instance-unresolved && !root.loading && root.load-error == "" && root.mods.length > 0: Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length > 0: Rectangle {
             vertical-stretch: 1;
             border-radius: 8px;
             border-width: 1px;
@@ -419,7 +542,7 @@ export component ModsScreen inherits Rectangle {
 
                                     Text {
                                         width: 100px;
-                                        text: row.installed;
+                                        text: row.installed == "" ? "—" : row.installed;
                                         color: Theme.text-muted;
                                         font-size: 12px;
                                         vertical-alignment: center;
@@ -435,6 +558,7 @@ export component ModsScreen inherits Rectangle {
                                             StatusPill {
                                                 label: row.status-text;
                                                 kind: row.status-kind;
+                                                tooltip-text: row.status-tooltip;
                                             }
                                         }
                                     }
@@ -468,7 +592,7 @@ export component ModsScreen inherits Rectangle {
                         padding-right: 14px;
 
                         Text {
-                            text: root.selected-count + " of " + root.mods.length + " selected";
+                            text: root.selected-count + " of " + root.mods.length + " selected · Read-only preview";
                             color: Theme.text-muted;
                             font-size: 12px;
                             vertical-alignment: center;

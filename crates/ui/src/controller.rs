@@ -65,6 +65,7 @@ pub struct ModRowView {
     pub installed: String,
     pub status_text: String,
     pub status_kind: ModStatusKind,
+    pub status_tooltip: String,
     pub alternatives: String,
     pub checked: bool,
 }
@@ -81,6 +82,8 @@ pub struct ModsView {
     pub rows: Vec<ModRowView>,
     pub loading: bool,
     pub error: Option<String>,
+    pub file_errors_summary: String,
+    pub hash_notice_open: bool,
     pub selected_count: i32,
 }
 
@@ -126,6 +129,8 @@ pub enum ControllerCommand {
     SelectTargetVersion(String),
     RefreshMods,
     CancelModsCheck,
+    AcceptModrinthHashNotice,
+    CancelModrinthHashNotice,
     ToggleMod(String),
 }
 
@@ -179,6 +184,8 @@ struct WorkerState {
     mods_error: Option<String>,
     latest_mods_op: Option<OpId>,
     mods_loaded_for: Option<(InstanceId, McVersion)>,
+    modrinth_hash_notice_accepted: bool,
+    hash_notice_open: bool,
 }
 
 impl WorkerState {
@@ -224,6 +231,8 @@ impl WorkerState {
             mods_error: None,
             latest_mods_op: None,
             mods_loaded_for: None,
+            modrinth_hash_notice_accepted: false,
+            hash_notice_open: false,
         }
     }
 
@@ -377,6 +386,7 @@ impl WorkerState {
         self.mods_error = None;
         self.latest_mods_op = None;
         self.mods_loaded_for = None;
+        self.hash_notice_open = false;
 
         self.sink.dispatch(UiUpdate::DataSourceChanged(source));
         self.emit_instances();
@@ -456,18 +466,40 @@ impl WorkerState {
             .mods
             .iter()
             .map(|m| {
-                let (status_text, status_kind, alternatives) = format_mod_status(&m.status);
+                let (status_text, status_kind, status_tooltip, alternatives) =
+                    format_mod_status_for_source(m, self.data_source);
                 ModRowView {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     installed: m.installed.clone(),
                     status_text,
                     status_kind,
+                    status_tooltip,
                     alternatives,
                     checked: self.checked_mods.contains(&m.id),
                 }
             })
             .collect();
+
+        let file_errors_summary = if self.data_source == DataSource::MyFolders {
+            let bad_files: Vec<&str> = self
+                .mods
+                .iter()
+                .filter(|m| m.id.starts_with("unreadable:"))
+                .map(|m| m.name.as_str())
+                .collect();
+            if bad_files.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "Could not read {} mod file(s): {}",
+                    bad_files.len(),
+                    bad_files.join(", ")
+                )
+            }
+        } else {
+            String::new()
+        };
 
         let selected_count = rows.iter().filter(|r| r.checked).count() as i32;
 
@@ -482,6 +514,8 @@ impl WorkerState {
             rows,
             loading: self.mods_loading,
             error: self.mods_error.clone(),
+            file_errors_summary,
+            hash_notice_open: self.hash_notice_open,
             selected_count,
         }
     }
@@ -513,6 +547,13 @@ impl WorkerState {
         if self.is_instance_unresolved(&inst) {
             self.mods_loading = false;
             self.mods_error = None;
+            self.hash_notice_open = false;
+            self.emit_mods();
+            return;
+        }
+        if self.data_source == DataSource::MyFolders && !self.modrinth_hash_notice_accepted {
+            self.hash_notice_open = true;
+            self.mods_loading = false;
             self.emit_mods();
             return;
         }
@@ -521,6 +562,7 @@ impl WorkerState {
             .clone()
             .unwrap_or_else(|| inst.version.clone());
         self.selected_target_version = Some(target.clone());
+        self.hash_notice_open = false;
         self.mods_loading = true;
         self.mods_error = None;
 
@@ -785,7 +827,13 @@ impl WorkerState {
                     let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
                     self.latest_instances_op = Some(op_id);
                     self.emit_instances();
-                    self.emit_mods();
+                    if self.current_screen == Screen::Mods
+                        && self.current_instance_id.as_deref() == Some(id.as_str())
+                    {
+                        self.start_mod_check();
+                    } else {
+                        self.emit_mods();
+                    }
                 }
                 Err(err) => self.report_error(err),
             }
@@ -858,12 +906,18 @@ impl WorkerState {
                 self.mods_error = None;
                 self.mods_loaded_for = None;
                 self.latest_mods_op = None;
+                self.hash_notice_open = false;
                 self.emit_instances();
                 if self.is_instance_unresolved(&inst) {
                     self.emit_mods();
                     self.open_metadata_confirm(&inst.id);
-                } else {
+                } else if self.data_source == DataSource::Demo
+                    || self.modrinth_hash_notice_accepted
+                    || self.current_screen == Screen::Mods
+                {
                     self.start_mod_check();
+                } else {
+                    self.emit_mods();
                 }
             }
             ControllerCommand::BeginAddFolder => {
@@ -924,6 +978,15 @@ impl WorkerState {
                     self.mods_loading = false;
                     self.emit_mods();
                 }
+            }
+            ControllerCommand::AcceptModrinthHashNotice => {
+                self.modrinth_hash_notice_accepted = true;
+                self.hash_notice_open = false;
+                self.start_mod_check();
+            }
+            ControllerCommand::CancelModrinthHashNotice => {
+                self.hash_notice_open = false;
+                self.emit_mods();
             }
             ControllerCommand::ToggleMod(id) => {
                 if !self.mods.iter().any(|m| m.id == id) {
@@ -1096,6 +1159,30 @@ pub fn format_launcher(launcher: Launcher) -> &'static str {
         Launcher::Vanilla => "Vanilla",
         Launcher::Folder => "Folder",
     }
+}
+
+pub fn format_mod_status_for_source(
+    mod_info: &ModInfo,
+    data_source: DataSource,
+) -> (String, ModStatusKind, String, String) {
+    if data_source == DataSource::MyFolders && mod_info.id.starts_with("unreadable:") {
+        return (
+            "Could not read mod file".into(),
+            ModStatusKind::Incompatible,
+            "This .jar file could not be read or parsed as a mod archive.".into(),
+            String::new(),
+        );
+    }
+    if data_source == DataSource::MyFolders && mod_info.status == UpdateStatus::Unknown {
+        return (
+            "Not found on Modrinth".into(),
+            ModStatusKind::Unknown,
+            "Some mods are only published on CurseForge, so they can't be checked yet.".into(),
+            String::new(),
+        );
+    }
+    let (text, kind, alternatives) = format_mod_status(&mod_info.status);
+    (text, kind, String::new(), alternatives)
 }
 
 pub fn format_mod_status(status: &UpdateStatus) -> (String, ModStatusKind, String) {
@@ -1704,6 +1791,100 @@ mod tests {
         assert_eq!(inst_view.items[0].loader, "Fabric");
         assert_eq!(inst_view.items[0].version, "1.20.1");
         assert!(!inst_view.items[0].unresolved_metadata);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn real_mode_gates_first_check_with_hash_notice_and_formats_unknown_and_file_errors() {
+        let base =
+            std::env::temp_dir().join(format!("carryover-ui-real-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("RealPack");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        // Write a corrupt .jar so RealEngine's scanner surfaces an unreadable entry without network calls
+        std::fs::write(root.join("mods").join("broken.jar"), b"not-a-zip").unwrap();
+
+        let inst = Instance {
+            id: "game-realpack".into(),
+            name: "RealPack".into(),
+            root: root.clone(),
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.20.1".into(),
+                data_version: None,
+            },
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || vec![inst.clone()]),
+        );
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+        state.handle_command(ControllerCommand::SelectInstance("game-realpack".into()));
+        // Still on Home: no check sent, no notice opened prematurely
+        assert!(state.active_receivers.is_empty());
+        sink.take();
+
+        // Navigating to Mods opens the first-check Modrinth hash notice without calling engine
+        state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+        assert!(state.active_receivers.is_empty());
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::Mods(view) if view.hash_notice_open
+        )));
+
+        // Cancel dismisses notice without running CheckModUpdates
+        state.handle_command(ControllerCommand::CancelModrinthHashNotice);
+        assert!(state.active_receivers.is_empty());
+
+        // Refresh re-opens notice until accepted; Continue runs CheckModUpdates against RealEngine
+        state.handle_command(ControllerCommand::RefreshMods);
+        assert!(state.active_receivers.is_empty());
+        state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+        assert_eq!(state.active_receivers.len(), 1);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let updates = sink.take();
+        let view = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Mods(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!view.hash_notice_open);
+        assert_eq!(
+            view.file_errors_summary,
+            "Could not read 1 mod file(s): broken.jar"
+        );
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].status_text, "Could not read mod file");
+        assert_eq!(view.rows[0].status_kind, ModStatusKind::Incompatible);
+
+        // Normal Unknown mod (not unreadable) displays "Not found on Modrinth" + CurseForge tooltip
+        let (text, kind, tooltip, _) = format_mod_status_for_source(
+            &ModInfo {
+                id: "some-cf-mod".into(),
+                name: "CF Mod".into(),
+                installed: "1.0.0".into(),
+                status: UpdateStatus::Unknown,
+            },
+            DataSource::MyFolders,
+        );
+        assert_eq!(text, "Not found on Modrinth");
+        assert_eq!(kind, ModStatusKind::Unknown);
+        assert_eq!(
+            tooltip,
+            "Some mods are only published on CurseForge, so they can't be checked yet."
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

@@ -64,6 +64,8 @@ export component MainWindow inherits Window {
     in property <[ModRow]> mods;
     in property <bool> mods-loading;
     in property <string> mods-error;
+    in property <string> mods-file-errors-summary;
+    in property <bool> mods-hash-notice-open;
     in property <int> mods-selected-count;
 
     // Add folder dialog state
@@ -97,6 +99,8 @@ export component MainWindow inherits Window {
     callback select-target-version(string);
     callback refresh-mods();
     callback cancel-mods-check();
+    callback accept-hash-notice();
+    callback cancel-hash-notice();
     callback toggle-mod(string);
 
     HorizontalLayout {
@@ -269,12 +273,16 @@ export component MainWindow inherits Window {
                     mods: root.mods;
                     loading: root.mods-loading;
                     load-error: root.mods-error;
+                    file-errors-summary: root.mods-file-errors-summary;
+                    hash-notice-open: root.mods-hash-notice-open;
                     selected-count: root.mods-selected-count;
                     go-to-home => { root.navigate(Screen.home); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
                     select-target-version(ver) => { root.select-target-version(ver); }
                     refresh-mods => { root.refresh-mods(); }
                     cancel-mods-check => { root.cancel-mods-check(); }
+                    accept-hash-notice => { root.accept-hash-notice(); }
+                    cancel-hash-notice => { root.cancel-hash-notice(); }
                     toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
