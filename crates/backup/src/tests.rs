@@ -611,3 +611,71 @@ fn count_interrupted_snapshots_and_preserve_contents() {
         assert_eq!(after[&path], content);
     }
 }
+
+#[test]
+fn fresh_publication_is_private_and_leaves_one_name() {
+    let f = Fixture::new();
+    write(&f.src().join("a"), b"input");
+    let result = f.execute(&f.plan(vec![copy("a")])).unwrap();
+    assert_eq!(result.completed, ["a"]);
+    assert_eq!(tree(f.dst()).len(), 1);
+    assert_eq!(fs::read(f.dst().join("a")).unwrap(), b"input");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(f.dst().join("a"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_directory_links_and_separator_aliases() {
+    let f = Fixture::new();
+    assert_eq!(
+        key(Path::new("one/two")).unwrap(),
+        key(Path::new(r"one\two")).unwrap()
+    );
+    let link = f.dst().join("junction");
+    match std::os::windows::fs::symlink_dir(f.src(), &link) {
+        Ok(()) => {}
+        Err(e) if e.raw_os_error() == Some(1314) => return, // no symlink privilege
+        Err(e) => panic!("{e}"),
+    }
+    assert!(root(&link).is_err());
+    assert!(inspect(&anchor(f.dst()).unwrap(), Path::new("junction/file")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn java_style_lock_blocks_a_second_process() {
+    const PROBE: &str = "CARRYOVER_TEST_POSIX_LOCK";
+    if let Some(path) = std::env::var_os(PROBE) {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let error =
+            rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)
+                .unwrap_err();
+        assert!(error == rustix::io::Errno::ACCESS || error == rustix::io::Errno::AGAIN);
+        return;
+    }
+    let f = Fixture::new();
+    let path = f.dst().join("session.lock");
+    write(&path, b"lock");
+    let _guard = locks(&anchor(f.dst()).unwrap()).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::java_style_lock_blocks_a_second_process"])
+        .env(PROBE, path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8(output.stdout)
+        .unwrap()
+        .contains("1 passed"));
+}

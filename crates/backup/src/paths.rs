@@ -9,6 +9,8 @@ pub(crate) fn key(path: &Path) -> io::Result<String> {
     let s = path
         .to_str()
         .ok_or_else(|| bad("path cannot be represented in a manifest"))?;
+    #[cfg(windows)]
+    let s = s.replace('/', "\\");
     Ok(s.nfkc().flat_map(char::to_uppercase).collect())
 }
 
@@ -80,6 +82,13 @@ pub(crate) fn anchor(path: &Path) -> io::Result<Dir> {
 pub(crate) fn root(path: &Path) -> io::Result<PathBuf> {
     if !path.is_absolute() || !path.symlink_metadata()?.is_dir() {
         return Err(bad("expected an absolute directory root"));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if path.symlink_metadata()?.file_attributes() & 0x400 != 0 {
+            return Err(bad("reparse point at directory root"));
+        }
     }
     path.canonicalize()
 }
