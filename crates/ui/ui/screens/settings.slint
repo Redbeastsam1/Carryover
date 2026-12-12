@@ -1,3 +1,4 @@
+import { ComboBox } from "std-widgets.slint";
 import { EmptyStateCard, PageHeader, SurfaceCard } from "../components.slint";
 import { Metrics, Theme } from "../theme.slint";
 import { DataSource } from "../types.slint";
@@ -79,7 +80,7 @@ export component SettingsScreen inherits Rectangle {
 
         PageHeader {
             title: "Settings";
-            subtitle: "Choose where Carryover reads instances and mod update data from.";
+            subtitle: "Choose how Carryover looks and where it reads your instances.";
         }
 
         SurfaceCard {
@@ -106,6 +107,29 @@ export component SettingsScreen inherits Rectangle {
                     description: "Read-only scan of your Minecraft folders and Modrinth update lookup. Never writes, downloads, or deletes files.";
                     selected: root.data-source == DataSource.my-folders;
                     clicked => { root.select-data-source(DataSource.my-folders); }
+                }
+            }
+        }
+
+        SurfaceCard {
+            HorizontalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
+
+                Text {
+                    text: "Theme";
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    color: Theme.text;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
+                }
+
+                ComboBox {
+                    width: 160px;
+                    height: Metrics.button-height;
+                    model: ["System", "Light", "Dark"];
+                    current-index <=> Theme.choice;
                 }
             }
         }

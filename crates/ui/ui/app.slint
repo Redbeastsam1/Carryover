@@ -1,9 +1,10 @@
 import { ComboBox, LineEdit } from "std-widgets.slint";
 import { AppButton, StatusBanner } from "components.slint";
 import { Metrics, Theme } from "theme.slint";
-import { DataSource, Screen, InstanceItem, ModRow } from "types.slint";
+import { ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, DataSource, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
+import { ReviewScreen } from "screens/review.slint";
 import { MigrateScreen } from "screens/migrate.slint";
 import { BackupsScreen } from "screens/backups.slint";
 import { SettingsScreen } from "screens/settings.slint";
@@ -51,6 +52,26 @@ export component MainWindow inherits Window {
     in property <DataSource> data-source: DataSource.demo;
     in property <string> error-message;
 
+    in property <[string]> sources;
+    in property <[string]> destinations;
+    in property <[CategoryItem]> categories;
+    in property <int> category-count;
+    in property <bool> real-planning-available;
+    in property <bool> planning;
+    in property <bool> executing;
+    in property <bool> reviewing;
+    in property <[ReviewAction]> review-actions;
+    in property <[ReviewWarning]> review-warnings;
+    in property <int> review-count;
+    in property <int> replacements;
+    in property <string> review-size;
+    in property <string> review-route;
+    callback toggle-action(string);
+    callback edit-migration();
+    callback execute-plan(bool);
+    callback toggle-category(int);
+    callback create-plan(MigrationDraft);
+
     // Home screen state
     in property <[InstanceItem]> instances;
     in property <bool> instances-loading;
@@ -71,6 +92,7 @@ export component MainWindow inherits Window {
     in property <string> mods-summary-line;
     in property <bool> mods-hash-notice-open;
     in property <int> mods-selected-count;
+    in property <bool> mods-have-alternatives;
     in property <int> mods-updatable-count;
 
     // Add folder dialog state
@@ -267,6 +289,7 @@ export component MainWindow inherits Window {
                     mods-summary-line: root.mods-summary-line;
                     hash-notice-open: root.mods-hash-notice-open;
                     selected-count: root.mods-selected-count;
+                    show-alternatives: root.mods-have-alternatives;
                     updatable-count: root.mods-updatable-count;
                     go-to-home => { root.navigate(Screen.home); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
@@ -281,9 +304,35 @@ export component MainWindow inherits Window {
                     toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
-                if root.current-screen == Screen.migrate: MigrateScreen {
+                MigrateScreen {
+                    visible: root.current-screen == Screen.migrate && !root.reviewing;
+                    available: root.data-source == DataSource.demo || root.real-planning-available;
+                    instances: root.instances;
+                    sources: root.sources;
+                    destinations: root.destinations;
+                    categories: root.categories;
+                    category-count: root.category-count;
+                    busy: root.planning;
+                    executing: root.executing;
+                    toggle-category(i) => { root.toggle-category(i); }
+                    create-plan(draft) => { root.create-plan(draft); }
                     width: 100%;
                     height: 100%;
+                }
+
+                if root.current-screen == Screen.migrate && root.reviewing && root.data-source == DataSource.demo: ReviewScreen {
+                    width: 100%;
+                    height: 100%;
+                    actions: root.review-actions;
+                    warnings: root.review-warnings;
+                    count: root.review-count;
+                    size: root.review-size;
+                    route: root.review-route;
+                    replacements: root.replacements;
+                    busy: root.planning || root.executing;
+                    toggle-action(id) => { root.toggle-action(id); }
+                    edit-migration => { root.edit-migration(); }
+                    execute-plan(keep-going) => { root.execute-plan(keep-going); }
                 }
 
                 if root.current-screen == Screen.backups: BackupsScreen {

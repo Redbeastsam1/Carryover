@@ -1,0 +1,192 @@
+import { CheckBox, ScrollView } from "std-widgets.slint";
+import { AppButton, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
+import { Metrics, Theme } from "../theme.slint";
+import { ReviewAction, ReviewWarning } from "../types.slint";
+
+component ActionRow inherits VerticalLayout {
+    in property <ReviewAction> item;
+    callback toggle();
+    if root.item.group != "": Rectangle {
+        height: 30px;
+        background: Theme.surface-alt;
+        Text {
+            x: Metrics.space-lg;
+            height: 100%;
+            text: root.item.group;
+            color: Theme.text;
+            vertical-alignment: center;
+            font-size: Metrics.font-pill;
+            font-weight: Metrics.weight-semibold;
+        }
+    }
+    HorizontalLayout {
+        padding-left: Metrics.space-lg;
+        padding-right: Metrics.space-lg;
+        padding-top: Metrics.space-md;
+        padding-bottom: Metrics.space-md;
+        spacing: Metrics.space-md;
+        CheckBox {
+            checked: root.item.checked;
+            enabled: !root.item.skip;
+            toggled => { root.toggle(); }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 92px;
+                height: Metrics.pill-height;
+                border-radius: Metrics.radius-pill;
+                background: root.item.skip ? Theme.neutral-soft : root.item.replaces ? Theme.warning-soft : Theme.accent-soft;
+                Text {
+                    text: root.item.kind;
+                    color: root.item.skip ? Theme.text-muted : root.item.replaces ? Theme.warning : Theme.accent-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-size: Metrics.font-pill;
+                    font-weight: Metrics.weight-semibold;
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.source + "  →  " + root.item.destination;
+            color: root.item.skip ? Theme.text-muted : Theme.text;
+            vertical-alignment: center;
+            font-size: Metrics.font-body;
+            wrap: char-wrap;
+        }
+        Text {
+            width: 78px;
+            text: root.item.size;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            color: Theme.text-muted;
+            font-size: Metrics.font-pill;
+        }
+    }
+    Rectangle { height: 1px; background: Theme.border; }
+}
+
+export component ReviewScreen inherits Rectangle {
+    in property <[ReviewAction]> actions;
+    in property <[ReviewWarning]> warnings;
+    in property <string> route;
+    in property <int> count;
+    in property <string> size;
+    in property <int> replacements;
+    in property <bool> busy;
+    callback toggle-action(string);
+    callback edit-migration();
+    callback execute-plan(bool);
+    private property <bool> confirming: false;
+
+    VerticalLayout {
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-lg;
+        PageHeader {
+            title: "Plan review";
+            badge-text: "Demo data";
+            subtitle: root.route;
+            AppButton {
+                text: "Edit migration";
+                enabled: !root.busy && !root.confirming;
+                clicked => { root.edit-migration(); }
+            }
+        }
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: Metrics.space-sm;
+                for warning in root.warnings: StatusBanner {
+                    message: warning.text;
+                    is-error: warning.urgent;
+                    dismissible: false;
+                }
+                if root.actions.length == 0: Text {
+                    text: "No actions for these categories. Edit the migration to choose others.";
+                    font-size: Metrics.font-body;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                if root.actions.length > 0: SurfaceCard {
+                    clip: true;
+                    VerticalLayout {
+                        for action in root.actions: ActionRow {
+                            item: action;
+                            toggle => { root.toggle-action(action.id); }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: Metrics.space-sm;
+            if root.replacements > 0: Text {
+                text: root.replacements == 1 ? "1 existing file will be replaced. It is backed up first."
+                    : root.replacements + " existing files will be replaced. They are backed up first.";
+                color: Theme.warning;
+                font-size: Metrics.font-body;
+                font-weight: Metrics.weight-medium;
+            }
+            HorizontalLayout {
+                spacing: Metrics.space-lg;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.count + " of " + root.actions.length + " selected - " + root.size;
+                    color: Theme.text;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
+                    vertical-alignment: center;
+                }
+                keep-going := CheckBox { text: "Continue on error"; }
+                AppButton {
+                    text: "Run migration";
+                    primary: true;
+                    enabled: root.count > 0 && !root.busy;
+                    clicked => { root.confirming = true; }
+                }
+            }
+        }
+    }
+
+    if root.confirming: Rectangle {
+        background: #00000077;
+        TouchArea {}
+        SurfaceCard {
+            width: 440px;
+            height: layout.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            layout := VerticalLayout {
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-lg;
+                Text {
+                    text: "Run migration?";
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
+                    color: Theme.text;
+                }
+                Text {
+                    text: root.count + (root.count == 1 ? " action, " : " actions, ") + root.size + ". A backup is made first. Original files are never deleted.";
+                    font-size: Metrics.font-body;
+                    color: Theme.text;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Metrics.space-sm;
+                    AppButton { text: "Cancel"; clicked => { root.confirming = false; } }
+                    AppButton {
+                        text: "Continue";
+                        primary: true;
+                        clicked => {
+                            root.confirming = false;
+                            root.execute-plan(keep-going.checked);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

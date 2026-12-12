@@ -1,4 +1,6 @@
 mod controller;
+mod migration;
+mod review;
 
 use std::sync::Arc;
 
@@ -13,7 +15,7 @@ use crate::controller::{
 slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
-    export { DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+    export { ReviewAction, ReviewWarning, MigrationDraft, CategoryItem, DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {
@@ -29,6 +31,9 @@ impl UiSink for SlintUiSink {
                 ui.set_error_message(message.unwrap_or_default().into());
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
+            UiUpdate::Review(view) => review::apply(&ui, view),
+            UiUpdate::Executing(busy) => ui.set_executing(busy),
+            UiUpdate::Planning(busy) => ui.set_planning(busy),
             UiUpdate::Mods(view) => apply_mods_view(&ui, view),
             UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
             UiUpdate::ConfirmMetadataDialog(view) => apply_confirm_metadata_dialog(&ui, view),
@@ -72,6 +77,7 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
             unresolved_metadata: item.unresolved_metadata,
         })
         .collect();
+    migration::set_choices(ui, &items);
     ui.set_instances(ModelRc::new(VecModel::from(items)));
     ui.set_instances_loading(view.loading);
     ui.set_instances_error(view.error.unwrap_or_default().into());
@@ -106,6 +112,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_current_instance_meta(view.current_instance_meta.into());
     ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
     ui.set_target_version(view.target_version.into());
+    ui.set_mods_have_alternatives(view.has_alternatives);
     ui.set_mods(ModelRc::new(VecModel::from(rows)));
     ui.set_mods_loading(view.loading);
     ui.set_mods_error(view.error.unwrap_or_default().into());
@@ -285,6 +292,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    review::connect(&window, Arc::clone(&controller));
+    migration::connect(&window, Arc::clone(&controller));
     controller.send(ControllerCommand::LoadInstances);
 
     window.run()?;

@@ -76,6 +76,7 @@ component StatusPill inherits Rectangle {
 }
 
 component ModTableLine inherits Rectangle {
+    in property <bool> show-alternatives;
     in property <bool> is-header;
     in property <bool> checked;
     in property <bool> unreadable;
@@ -198,7 +199,7 @@ component ModTableLine inherits Rectangle {
             }
 
             // Alternatives column
-            Rectangle {
+            if root.show-alternatives: Rectangle {
                 width: ModsColumns.alternatives;
                 clip: true;
 
@@ -238,6 +239,7 @@ export component ModsScreen inherits Rectangle {
     in property <string> mods-summary-line;
     in property <bool> hash-notice-open;
     in property <int> selected-count;
+    in property <bool> show-alternatives;
     in property <int> updatable-count;
 
     callback go-to-home();
@@ -456,6 +458,7 @@ export component ModsScreen inherits Rectangle {
                 // Fixed table header built from shared ModTableLine
                 ModTableLine {
                     is-header: true;
+                    show-alternatives: root.show-alternatives;
                 }
 
                 ScrollView {
@@ -467,6 +470,7 @@ export component ModsScreen inherits Rectangle {
 
                         for row in root.mods: ModTableLine {
                             is-header: false;
+                            show-alternatives: root.show-alternatives;
                             checked: row.checked;
                             unreadable: row.unreadable;
                             name-text: row.name;

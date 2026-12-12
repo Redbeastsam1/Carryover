@@ -1,7 +1,14 @@
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    in-out property <int> choice: 0;
+    changed choice => {
+        Palette.color-scheme = choice == 1 ? ColorScheme.light
+            : choice == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    // In System mode the palette resolves the desktop scheme even after an override.
+    private property <color> window-color: Palette.background;
+    out property <bool> dark: window-color.red < 128;
 
     // Surfaces
     out property <color> bg: dark ? #12151a : #f5f7fa;
