@@ -1,0 +1,16 @@
+[package]
+name = "cli"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+carryover-types.workspace = true
+tokio.workspace = true
+engine.workspace = true
+clap = { version = "4", features = ["derive"] }
+serde_json.workspace = true
+
+[[bin]]
+name = "carryover"
+path = "src/main.rs"

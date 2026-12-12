@@ -1,0 +1,12 @@
+[package]
+name = "carryover-types"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json.workspace = true

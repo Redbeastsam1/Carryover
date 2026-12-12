@@ -1,0 +1,11 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+carryover-types.workspace = true
+tokio.workspace = true
+engine.workspace = true
+slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }

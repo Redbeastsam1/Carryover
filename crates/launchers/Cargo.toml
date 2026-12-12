@@ -1,0 +1,8 @@
+[package]
+name = "launchers"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+carryover-types.workspace = true

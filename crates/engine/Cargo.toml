@@ -1,0 +1,10 @@
+[package]
+name = "engine"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+carryover-types.workspace = true
+tokio.workspace = true
+tracing = "0.1"
