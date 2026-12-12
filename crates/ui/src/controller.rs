@@ -17,7 +17,7 @@ use crate::{DataSource, ModStatusKind, Screen};
 pub type OpId = u64;
 pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
 pub type DiscoverFn = Arc<dyn Fn() -> Vec<Instance> + Send + Sync>;
-type DiscoveryDone = (OpId, Result<Vec<(Instance, bool)>, String>);
+type DiscoveryDone = (OpId, Result<Vec<Instance>, String>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceView {
@@ -61,8 +61,7 @@ pub struct InstancesView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModRowView {
     pub id: String,
-    pub name: String,
-    pub installed: String,
+    pub info: ModInfo,
     pub status_text: String,
     pub status_kind: ModStatusKind,
     pub status_tooltip: String,
@@ -169,7 +168,6 @@ struct WorkerState {
 
     discovered_instances: Vec<Instance>,
     manual_instances: Vec<Instance>,
-    has_mods_dir_by_id: HashSet<InstanceId>,
     confirmed_overrides: HashMap<InstanceId, (Loader, McVersion)>,
     removed_instance_ids: HashSet<InstanceId>,
     pending_add_folder: Option<PathBuf>,
@@ -218,7 +216,6 @@ impl WorkerState {
             data_source: DataSource::Demo,
             discovered_instances: Vec::new(),
             manual_instances: Vec::new(),
-            has_mods_dir_by_id: HashSet::new(),
             confirmed_overrides: HashMap::new(),
             removed_instance_ids: HashSet::new(),
             pending_add_folder: None,
@@ -283,8 +280,8 @@ impl WorkerState {
 
     fn is_instance_unresolved(&self, inst: &Instance) -> bool {
         self.data_source == DataSource::MyFolders
-            && self.has_mods_dir_by_id.contains(&inst.id)
-            && (inst.loader == Loader::Vanilla || inst.version.release == "unknown")
+            && inst.loader != Loader::Vanilla
+            && (inst.loader == Loader::Unknown || inst.version.release == "unknown")
     }
 
     fn rebuild_real_engine(&mut self) -> Result<(), EngineError> {
@@ -306,44 +303,21 @@ impl WorkerState {
         let discover = Arc::clone(&self.discover_fn);
         let tx = self.discovery_tx.clone();
         tokio::spawn(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                (discover)()
-                    .into_iter()
-                    .map(|inst| {
-                        let has_mods = inst.root.join("mods").is_dir();
-                        (inst, has_mods)
-                    })
-                    .collect()
-            })
-            .await
-            .map_err(|e| format!("discovery task failed: {e}"));
+            let result = tokio::task::spawn_blocking(move || (discover)())
+                .await
+                .map_err(|e| format!("discovery task failed: {e}"));
             let _ = tx.send((op_id, result));
         });
     }
 
-    fn handle_discovery_result(
-        &mut self,
-        op_id: OpId,
-        result: Result<Vec<(Instance, bool)>, String>,
-    ) {
+    fn handle_discovery_result(&mut self, op_id: OpId, result: Result<Vec<Instance>, String>) {
         if self.latest_discovery_op != Some(op_id) {
             return;
         }
         self.latest_discovery_op = None;
         match result {
             Ok(discovered) => {
-                self.has_mods_dir_by_id = self
-                    .manual_instances
-                    .iter()
-                    .map(|i| i.id.clone())
-                    .chain(
-                        discovered
-                            .iter()
-                            .filter(|(_, has_mods)| *has_mods)
-                            .map(|(inst, _)| inst.id.clone()),
-                    )
-                    .collect();
-                self.discovered_instances = discovered.into_iter().map(|(inst, _)| inst).collect();
+                self.discovered_instances = discovered;
                 if self.data_source != DataSource::MyFolders {
                     return;
                 }
@@ -476,19 +450,17 @@ impl WorkerState {
             .mods
             .iter()
             .map(|m| {
-                let unreadable =
-                    self.data_source == DataSource::MyFolders && m.id.starts_with("unreadable:");
+                let unreadable = matches!(m.status, UpdateStatus::Unreadable { .. });
                 let (status_text, status_kind, status_tooltip, alternatives) =
                     format_mod_status_for_source(m, self.data_source, instance_loader);
                 ModRowView {
-                    id: m.id.clone(),
-                    name: m.name.clone(),
-                    installed: m.installed.clone(),
+                    id: mod_key(m),
+                    info: m.clone(),
                     status_text,
                     status_kind,
                     status_tooltip,
                     alternatives,
-                    checked: self.checked_mods.contains(&m.id),
+                    checked: self.checked_mods.contains(&mod_key(m)),
                     unreadable,
                 }
             })
@@ -499,8 +471,8 @@ impl WorkerState {
                 let bad_files: Vec<&str> = self
                     .mods
                     .iter()
-                    .filter(|m| m.id.starts_with("unreadable:"))
-                    .map(|m| m.name.as_str())
+                    .filter(|m| matches!(m.status, UpdateStatus::Unreadable { .. }))
+                    .map(|m| m.file_name.as_str())
                     .collect();
                 if bad_files.is_empty() {
                     String::new()
@@ -566,7 +538,7 @@ impl WorkerState {
         let Some(inst) = self.current_instance().cloned() else {
             return;
         };
-        if self.is_instance_unresolved(&inst) {
+        if inst.loader == Loader::Vanilla || self.is_instance_unresolved(&inst) {
             self.mods_loading = false;
             self.mods_error = None;
             self.hash_notice_open = false;
@@ -688,7 +660,6 @@ impl WorkerState {
         };
         inst.name = trimmed_name.to_owned();
         let inst_id = inst.id.clone();
-        self.has_mods_dir_by_id.insert(inst_id.clone());
         self.confirmed_overrides
             .insert(inst_id.clone(), (parsed_loader, inst.version.clone()));
         self.removed_instance_ids.remove(&inst_id);
@@ -765,7 +736,7 @@ impl WorkerState {
             return;
         };
         self.pending_confirm_instance = Some(inst.id);
-        let default_loader = if inst.loader == Loader::Vanilla {
+        let default_loader = if inst.loader == Loader::Unknown {
             "Fabric".to_owned()
         } else {
             format_loader(inst.loader).to_owned()
@@ -1020,7 +991,7 @@ impl WorkerState {
                     .mods
                     .iter()
                     .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
-                    .map(|m| m.id.clone())
+                    .map(mod_key)
                     .collect();
                 self.emit_mods();
             }
@@ -1029,7 +1000,7 @@ impl WorkerState {
                 self.emit_mods();
             }
             ControllerCommand::ToggleMod(id) => {
-                if !self.mods.iter().any(|m| m.id == id) {
+                if !self.mods.iter().any(|m| mod_key(m) == id) {
                     return;
                 }
                 if !self.checked_mods.remove(&id) {
@@ -1081,7 +1052,7 @@ impl WorkerState {
                         self.checked_mods = rows
                             .iter()
                             .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
-                            .map(|m| m.id.clone())
+                            .map(mod_key)
                             .collect();
                         self.mods = rows;
                         self.mods_loaded_for = Some((instance_id, target_version));
@@ -1190,8 +1161,19 @@ fn parse_mod_loader(label: &str) -> Option<Loader> {
     }
 }
 
+// Length-prefix the local filename so separators in either field are unambiguous.
+fn mod_key(m: &ModInfo) -> String {
+    format!(
+        "{}:{}{}",
+        m.file_name.len(),
+        m.file_name,
+        m.project_id.as_deref().unwrap_or_default()
+    )
+}
+
 pub fn format_loader(loader: Loader) -> &'static str {
     match loader {
+        Loader::Unknown => "Unknown",
         Loader::Vanilla => "Vanilla",
         Loader::Fabric => "Fabric",
         Loader::Quilt => "Quilt",
@@ -1214,7 +1196,7 @@ pub fn strip_loader_prefix(version: &str, loader: Option<Loader>) -> &str {
         Some(Loader::Quilt) => "quilt-",
         Some(Loader::Forge) => "forge-",
         Some(Loader::NeoForge) => "neoforge-",
-        Some(Loader::Vanilla) | None => return version,
+        Some(Loader::Vanilla | Loader::Unknown) | None => return version,
     };
     if let Some(head) = version.get(..prefix.len()) {
         if head.eq_ignore_ascii_case(prefix) && version.len() > prefix.len() {
@@ -1233,11 +1215,8 @@ pub fn format_mods_summary(mods: &[ModInfo], data_source: DataSource) -> String 
     let mut unreadable = 0usize;
 
     for m in mods {
-        if data_source == DataSource::MyFolders && m.id.starts_with("unreadable:") {
-            unreadable += 1;
-            continue;
-        }
         match &m.status {
+            UpdateStatus::Unreadable { .. } => unreadable += 1,
             UpdateStatus::Current => up_to_date += 1,
             UpdateStatus::Available { .. } => available += 1,
             UpdateStatus::NoBuildForTarget { .. } => no_build += 1,
@@ -1285,11 +1264,11 @@ pub fn format_mod_status_for_source(
     data_source: DataSource,
     instance_loader: Option<Loader>,
 ) -> (String, ModStatusKind, String, String) {
-    if data_source == DataSource::MyFolders && mod_info.id.starts_with("unreadable:") {
+    if let UpdateStatus::Unreadable { reason } = &mod_info.status {
         return (
             "Could not read mod file".into(),
             ModStatusKind::Incompatible,
-            "This .jar file could not be read or parsed as a mod archive.".into(),
+            reason.clone(),
             String::new(),
         );
     }
@@ -1301,10 +1280,10 @@ pub fn format_mod_status_for_source(
             String::new(),
         );
     }
-    if let UpdateStatus::Available { version } = &mod_info.status {
+    if let UpdateStatus::Available { version, .. } = &mod_info.status {
         let display_ver = strip_loader_prefix(version, instance_loader);
         return (
-            format!("Update available: {display_ver}"),
+            display_ver.into(),
             ModStatusKind::Available,
             String::new(),
             String::new(),
@@ -1316,16 +1295,23 @@ pub fn format_mod_status_for_source(
 
 pub fn format_mod_status(status: &UpdateStatus) -> (String, ModStatusKind, String) {
     match status {
-        UpdateStatus::Current => ("Up to date".into(), ModStatusKind::Current, String::new()),
-        UpdateStatus::Available { version } => (
-            format!("Update available: {version}"),
-            ModStatusKind::Available,
+        UpdateStatus::Unreadable { .. } => (
+            "Could not read mod file".into(),
+            ModStatusKind::Incompatible,
             String::new(),
         ),
+        UpdateStatus::Current => ("Up to date".into(), ModStatusKind::Current, String::new()),
+        UpdateStatus::Available { version, .. } => {
+            (version.clone(), ModStatusKind::Available, String::new())
+        }
         UpdateStatus::NoBuildForTarget { alternatives } => (
             "No build for target version".into(),
             ModStatusKind::NoBuild,
-            alternatives.join(", "),
+            alternatives
+                .iter()
+                .map(|a| a.title.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
         ),
         UpdateStatus::Incompatible => (
             "Incompatible".into(),
@@ -1658,18 +1644,27 @@ mod tests {
 
         assert!(!mods_view.loading);
         assert_eq!(mods_view.target_version, "1.21.4");
-        assert_eq!(mods_view.rows.len(), 3);
-        let names: Vec<&str> = mods_view.rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["Lithium", "Old Map", "Sodium"]);
+        assert_eq!(mods_view.rows.len(), 4);
+        let names: Vec<&str> = mods_view
+            .rows
+            .iter()
+            .map(|r| r.info.name.as_str())
+            .collect();
+        assert_eq!(mods_view.rows[0].status_tooltip, "Invalid ZIP archive");
+        assert_eq!(names, ["broken.jar", "Lithium", "Old Map", "Sodium"]);
         assert_eq!(mods_view.selected_count, 0);
 
-        let sodium = mods_view.rows.iter().find(|r| r.id == "sodium").unwrap();
+        let sodium = mods_view
+            .rows
+            .iter()
+            .find(|r| r.info.id == "sodium")
+            .unwrap();
         assert_eq!(sodium.status_kind, ModStatusKind::NoBuild);
-        assert_eq!(sodium.alternatives, "embeddium");
+        assert_eq!(sodium.alternatives, "Embeddium");
         assert!(!sodium.checked);
 
         // Toggle checkbox on sodium
-        state.handle_command(ControllerCommand::ToggleMod("sodium".into()));
+        state.handle_command(ControllerCommand::ToggleMod(sodium.id.clone()));
         let updates = sink.take();
         let toggled_view = match updates.last().unwrap() {
             UiUpdate::Mods(view) => view,
@@ -1680,7 +1675,7 @@ mod tests {
             toggled_view
                 .rows
                 .iter()
-                .find(|r| r.id == "sodium")
+                .find(|r| r.info.id == "sodium")
                 .unwrap()
                 .checked
         );
@@ -1869,7 +1864,7 @@ mod tests {
             name: "Minecraft".into(),
             root: root.clone(),
             launcher: Launcher::Vanilla,
-            loader: Loader::Vanilla,
+            loader: Loader::Unknown,
             version: McVersion {
                 release: "unknown".into(),
                 data_version: None,
@@ -1997,12 +1992,17 @@ mod tests {
             "Could not read 1 mod file(s): broken.jar"
         );
         assert_eq!(view.rows.len(), 1);
+        assert!(!view.rows[0].status_tooltip.is_empty());
+        assert_eq!(view.rows[0].info.file_name, "broken.jar");
         assert_eq!(view.rows[0].status_text, "Could not read mod file");
         assert_eq!(view.rows[0].status_kind, ModStatusKind::Incompatible);
 
         // Normal Unknown mod (not unreadable) displays "Not found on Modrinth" + CurseForge tooltip
         let (text, kind, tooltip, _) = format_mod_status_for_source(
             &ModInfo {
+                file_name: "some-cf-mod".into(),
+                project_id: None,
+                installed_version_id: None,
                 id: "some-cf-mod".into(),
                 name: "CF Mod".into(),
                 installed: "1.0.0".into(),
@@ -2043,17 +2043,23 @@ mod tests {
         );
         assert_eq!(
             format_mod_status(&UpdateStatus::Available {
+                version_id: "build".into(),
+                file_name: "target.jar".into(),
+                url: "https://example.invalid/target.jar".into(),
+                sha512: "a".repeat(128),
                 version: "0.6.0".into()
             }),
-            (
-                "Update available: 0.6.0".into(),
-                ModStatusKind::Available,
-                String::new()
-            )
+            ("0.6.0".into(), ModStatusKind::Available, String::new())
         );
         assert_eq!(
             format_mod_status(&UpdateStatus::NoBuildForTarget {
-                alternatives: vec!["embeddium".into(), "rubidium".into()]
+                alternatives: ["embeddium", "rubidium"]
+                    .map(|title| carryover_types::Alternative {
+                        title: title.into(),
+                        project_id: format!("id-{title}"),
+                        url: None
+                    })
+                    .to_vec()
             }),
             (
                 "No build for target version".into(),
@@ -2085,6 +2091,9 @@ mod tests {
 
         let mut summary_mods: Vec<ModInfo> = (0..20)
             .map(|i| ModInfo {
+                file_name: format!("ok-{i}"),
+                project_id: None,
+                installed_version_id: None,
                 id: format!("ok-{i}"),
                 name: format!("Mod {i}"),
                 installed: "1.0.0".into(),
@@ -2092,24 +2101,39 @@ mod tests {
             })
             .collect();
         summary_mods.push(ModInfo {
+            file_name: "up".into(),
+            project_id: None,
+            installed_version_id: None,
             id: "up".into(),
             name: "Updatable".into(),
             installed: "1.0.0".into(),
             status: UpdateStatus::Available {
+                version_id: "build".into(),
+                file_name: "target.jar".into(),
+                url: "https://example.invalid/target.jar".into(),
+                sha512: "a".repeat(128),
                 version: "fabric-1.1.0".into(),
             },
         });
         summary_mods.push(ModInfo {
+            file_name: "cf".into(),
+            project_id: None,
+            installed_version_id: None,
             id: "cf".into(),
             name: "CF".into(),
             installed: "1.0.0".into(),
             status: UpdateStatus::Unknown,
         });
         summary_mods.push(ModInfo {
-            id: "unreadable:broken.jar".into(),
+            file_name: "broken.jar".into(),
+            project_id: None,
+            installed_version_id: None,
+            id: "broken.jar".into(),
             name: "broken.jar".into(),
             installed: String::new(),
-            status: UpdateStatus::Unknown,
+            status: UpdateStatus::Unreadable {
+                reason: "Invalid archive".into(),
+            },
         });
         assert_eq!(
             format_mods_summary(&summary_mods, DataSource::MyFolders),
@@ -2120,7 +2144,7 @@ mod tests {
             DataSource::MyFolders,
             Some(Loader::Fabric),
         );
-        assert_eq!(avail_text, "Update available: 1.1.0");
+        assert_eq!(avail_text, "1.1.0");
     }
 
     #[tokio::test]
@@ -2155,7 +2179,7 @@ mod tests {
             all_view
                 .rows
                 .iter()
-                .find(|r| r.id == "sodium")
+                .find(|r| r.info.id == "sodium")
                 .unwrap()
                 .checked
         );

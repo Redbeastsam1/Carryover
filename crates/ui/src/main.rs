@@ -88,8 +88,9 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
         .into_iter()
         .map(|row| ModRow {
             id: row.id.into(),
-            name: row.name.into(),
-            installed: row.installed.into(),
+            name: row.info.name.into(),
+            file_name: row.info.file_name.into(),
+            installed: row.info.installed.into(),
             status_text: row.status_text.into(),
             status_kind: row.status_kind,
             status_tooltip: row.status_tooltip.into(),

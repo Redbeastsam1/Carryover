@@ -79,6 +79,7 @@ component ModTableLine inherits Rectangle {
     in property <bool> is-header;
     in property <bool> checked;
     in property <bool> unreadable;
+    in property <string> file-name;
     in property <string> name-text;
     in property <string> current-text;
     in property <string> status-text;
@@ -114,6 +115,7 @@ component ModTableLine inherits Rectangle {
                 if !root.is-header: CheckBox {
                     x: 0px;
                     y: (parent.height - self.height) / 2;
+                    enabled: !root.unreadable;
                     checked: root.checked;
                     toggled => { root.toggled(); }
                 }
@@ -125,40 +127,19 @@ component ModTableLine inherits Rectangle {
                 min-width: ModsColumns.name-min;
                 clip: true;
 
-                HorizontalLayout {
-                    spacing: Metrics.space-sm;
-                    alignment: start;
-
-                    if !root.is-header && root.unreadable: VerticalLayout {
-                        alignment: center;
-
-                        Rectangle {
-                            width: Metrics.space-lg;
-                            height: Metrics.space-lg;
-                            border-radius: Metrics.radius-pill;
-                            background: Theme.warning-soft;
-
-                            Text {
-                                width: 100%;
-                                height: 100%;
-                                text: "!";
-                                color: Theme.warning;
-                                font-size: Metrics.font-caption;
-                                font-weight: Metrics.weight-bold;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-
+                VerticalLayout {
+                    alignment: center;
                     Text {
-                        horizontal-stretch: 1;
                         text: root.is-header ? "NAME" : root.name-text;
-                        color: root.is-header || root.unreadable ? Theme.text-muted : Theme.text;
+                        color: root.is-header ? Theme.text-muted : Theme.text;
                         font-size: root.is-header ? Metrics.font-table-header : Metrics.font-body;
                         font-weight: root.is-header ? Metrics.weight-semibold : Metrics.weight-medium;
-                        horizontal-alignment: left;
-                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if !root.is-header && root.file-name != root.name-text: Text {
+                        text: root.file-name;
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-caption;
                         overflow: elide;
                     }
                 }
@@ -344,7 +325,7 @@ export component ModsScreen inherits Rectangle {
                 }
 
                 Text {
-                    text: "This folder contains a mods directory, but its mod loader or Minecraft version could not be detected. Confirm them before checking for mod updates.";
+                    text: "Carryover could not detect the mod loader or Minecraft version. Confirm them before checking for mod updates.";
                     color: Theme.text;
                     font-size: Metrics.font-body;
                     horizontal-alignment: center;
@@ -489,6 +470,7 @@ export component ModsScreen inherits Rectangle {
                             checked: row.checked;
                             unreadable: row.unreadable;
                             name-text: row.name;
+                            file-name: row.file-name;
                             current-text: row.installed;
                             status-text: row.status-text;
                             status-kind: row.status-kind;
