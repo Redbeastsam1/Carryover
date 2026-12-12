@@ -157,3 +157,13 @@ fn vanilla_uses_recent_profile_and_ignores_malformed_metadata() {
     fs::write(profiles, "{").unwrap();
     assert_eq!(vanilla_metadata(root), Detected::default());
 }
+
+#[test]
+fn an_unrecognized_prism_component_does_not_imply_vanilla() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("instances/custom");
+    make_pack(&dir, "minecraft", "example.unknown-loader");
+    let found = prism(tmp.path());
+    assert_eq!(found[0].version.release, "1.21.1");
+    assert_eq!(found[0].loader, Loader::Unknown);
+}

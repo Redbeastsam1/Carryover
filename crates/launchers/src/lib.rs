@@ -97,9 +97,6 @@ pub fn prism_metadata(dir: &Path) -> Detected {
             _ => {}
         }
     }
-    if result.version.is_some() {
-        result.loader.get_or_insert(Loader::Vanilla);
-    }
     result
 }
 
