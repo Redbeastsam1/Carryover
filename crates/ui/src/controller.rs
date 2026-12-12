@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 
 use carryover_types::{
     ActionKind, Category, EngineCommand, EngineError, Event, Instance, InstanceId, Launcher,
-    Loader, McVersion, ModInfo, Plan, UpdateStatus, Warning,
+    Loader, McVersion, ModInfo, Plan, Report, SnapshotInfo, UpdateStatus, Warning,
 };
 use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
@@ -175,6 +175,8 @@ struct WorkerState {
     plan: Option<Plan>,
     plan_warnings: Vec<Warning>,
     executing: Option<OpId>,
+    report: Option<Report>,
+    snapshots: Vec<SnapshotInfo>,
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
@@ -228,6 +230,8 @@ impl WorkerState {
             plan: None,
             plan_warnings: Vec::new(),
             executing: None,
+            report: None,
+            snapshots: Vec::new(),
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
@@ -374,6 +378,7 @@ impl WorkerState {
         self.clear_review();
         self.planning = None;
         self.sink.dispatch(UiUpdate::Planning(false));
+        self.snapshots.clear();
         self.data_source = source;
         self.instances.clear();
         self.instances_loading = false;
@@ -902,6 +907,7 @@ impl WorkerState {
                     return;
                 }
                 if let Some(plan) = self.plan.take() {
+                    self.report = None;
                     self.executing = Some(self.submit(
                         OpKind::Execute,
                         EngineCommand::Execute {
@@ -1125,14 +1131,18 @@ impl WorkerState {
             }
         }
         match event {
-            Event::Report(report) if self.executing == Some(op_id) && !report.failed.is_empty() => {
-                let failures = report
-                    .failed
-                    .iter()
-                    .map(|f| format!("{}: {}", f.action_id, f.reason))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                self.report_error(EngineError::Failed(failures));
+            Event::Snapshots(rows) => self.snapshots = rows,
+            Event::Report(report) if self.executing == Some(op_id) => {
+                if !report.failed.is_empty() {
+                    let failures = report
+                        .failed
+                        .iter()
+                        .map(|f| format!("{}: {}", f.action_id, f.reason))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.report_error(EngineError::Failed(failures));
+                }
+                self.report = Some(report);
             }
             Event::Warning(w) if self.planning == Some(op_id) => {
                 self.plan_warnings.push(w);
@@ -1685,6 +1695,20 @@ mod tests {
             .contains_key(&state.executing.unwrap()));
         drain_all(&mut state, &mut rx).await;
         assert!(state.executing.is_none());
+        let report = state.report.as_ref().unwrap();
+        assert!(report.failed.is_empty());
+        assert_eq!(report.resolved_destinations.len(), 2);
+        let link = Warning::SymlinkSkipped {
+            action_id: "world".into(),
+            relative_path: "saves/link".into(),
+        };
+        let view = review::build(&expected, &[link], &state.instances);
+        let warning = view.warnings.last().unwrap();
+        assert!(!warning.urgent);
+        assert_eq!(
+            warning.text,
+            "A shortcut (symbolic link) at saves/link was not copied."
+        );
         assert!(!sink
             .take()
             .iter()

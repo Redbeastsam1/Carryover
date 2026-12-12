@@ -17,7 +17,7 @@ pub struct Review {
     pub replacements: i32,
 }
 
-fn size(bytes: u128) -> String {
+pub fn size(bytes: u128) -> String {
     for (unit, scale) in [
         ("TB", 1_000_000_000_000),
         ("GB", 1_000_000_000),
@@ -31,7 +31,7 @@ fn size(bytes: u128) -> String {
     format!("{bytes} B")
 }
 
-fn path(p: &Path) -> String {
+pub fn path(p: &Path) -> String {
     if p.as_os_str().is_empty() {
         return "—".into();
     }
@@ -50,6 +50,10 @@ fn category(c: Category) -> &'static str {
 fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
     #[allow(unreachable_patterns)] // Keep future contract additions visible until their copy is reviewed.
     let (text, urgent) = match w {
+        Warning::SymlinkSkipped { relative_path, .. } => (
+            format!("A shortcut (symbolic link) at {} was not copied.", path(relative_path)),
+            false,
+        ),
         Warning::GameRunning => (
             "Minecraft is running. Close it before migrating to avoid changing open files.".into(),
             true,
