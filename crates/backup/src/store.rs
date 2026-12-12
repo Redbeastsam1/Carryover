@@ -82,6 +82,7 @@ impl Store {
         let (dir, lock) = self.open(true)?;
         let id = Uuid::new_v4().to_string();
         let manifest = Manifest {
+            new_root: preview.new_root,
             id,
             created_at_unix_secs: SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -234,7 +235,14 @@ impl Manifest {
         if path != self.destination_root {
             return Err(bad("registered root changed"));
         }
-        separate(&self.source_root, &path)?;
+        if self.source_root != path {
+            separate(&self.source_root, &path)?;
+        } else if self.records.iter().any(|r| {
+            !matches!(r.kind.as_str(), "download" | "delete")
+                || r.destination.parent() != Some(Path::new("mods"))
+        }) {
+            return Err(bad("invalid in-place manifest"));
+        }
         anchor(&path)
     }
     pub(super) fn save(&self, snap: &Dir) -> io::Result<()> {

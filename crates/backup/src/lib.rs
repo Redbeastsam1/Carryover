@@ -57,10 +57,18 @@ enum Input {
     None,
     File(PathBuf),
     Bytes(Vec<u8>),
+    Download {
+        url: String,
+        sha: String,
+        size: u64,
+    },
+    Retire(String),
 }
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
+    #[serde(default)]
+    new_root: Option<PathBuf>,
     id: String,
     created_at_unix_secs: u64,
     fingerprint: String,
@@ -83,6 +91,15 @@ fn registered(instances: &[Instance], id: &str) -> io::Result<PathBuf> {
 }
 
 mod prepare;
+pub use prepare::{jar_path, NEW_PARENT};
+impl Record {
+    fn output_bytes(&self) -> u64 {
+        match &self.input {
+            Input::Download { size, .. } => *size,
+            _ => self.after.as_ref().map_or(0, |d| d.bytes),
+        }
+    }
+}
 use prepare::prepare;
 
 /// Compute from the immutable plan and observed trees. Never trust the caller's digest.
@@ -101,6 +118,13 @@ mod undo;
 pub trait Events {
     fn emit(&self, event: Event);
     fn cancelled(&self) -> bool;
+    fn download(
+        &self,
+        _url: &str,
+        _write: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        Err(bad("no download client"))
+    }
     fn boundary(&self) {}
     fn stop_requested(&self) -> bool {
         self.cancelled()
@@ -144,3 +168,9 @@ fn report(id: &str) -> Report {
 
 #[cfg(test)]
 mod tests;
+
+/// Read a prospective mod target without following links.
+pub fn jar_exists(root_path: &Path, path: &Path) -> Result<bool, EngineError> {
+    let dir = anchor(&root(root_path).map_err(failure)?).map_err(failure)?;
+    Ok(inspect(&dir, path).map_err(failure)?.is_some())
+}

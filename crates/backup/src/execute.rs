@@ -7,7 +7,11 @@ fn capacity(records: &[Record]) -> io::Result<u64> {
         .try_fold(0u64, |total, r| {
             total
                 .checked_add(r.before.as_ref().map_or(0, |h| h.bytes))?
-                .checked_add(r.after.as_ref().map_or(0, |h| h.bytes))?
+                .checked_add(if matches!(r.input, Input::Download { size: 0, .. }) {
+                    256 * 1024 * 1024
+                } else {
+                    r.output_bytes()
+                })?
                 .checked_add(8192)
         })
         .ok_or_else(|| bad("size overflow"))?;
@@ -27,11 +31,7 @@ impl Store {
         let preview = prepare(instances, plan).map_err(|_| EngineError::InvalidPlan)?;
         events.start(
             preview.resolved.len() as u64,
-            preview
-                .records
-                .iter()
-                .filter_map(|r| r.after.as_ref())
-                .fold(0u64, |n, d| n.saturating_add(d.bytes)),
+            preview.records.iter().map(Record::output_bytes).sum(),
         );
         if preview.fingerprint != plan.fingerprint {
             return Err(EngineError::InvalidPlan);
@@ -49,7 +49,11 @@ impl Store {
         let src = anchor(&preview.source)?;
         let dst = anchor(&preview.destination)?;
         let _src_locks = game_locks(&src, events)?;
-        let _dst_locks = game_locks(&dst, events)?;
+        let _dst_locks = if preview.source == preview.destination {
+            vec![]
+        } else {
+            game_locks(&dst, events)?
+        };
         let volume = self.location(&preview.source, &preview.destination)?;
         let needed = capacity(&preview.records)?;
         if (self.free)(&preview.destination)? < needed || (self.free)(&volume)? < needed {
@@ -60,6 +64,7 @@ impl Store {
         }
         check_cancel(events)?;
         events.emit(Event::Stage(Stage::Backup));
+        let new_root = preview.new_root.clone();
         let resolved = preview.resolved.clone();
         let (mut m, store, _guard) = self.create(preview)?;
         let mut active = None;
@@ -89,6 +94,18 @@ impl Store {
             m.save(&snap)?;
             check_cancel(events)?;
             events.emit(Event::Stage(Stage::Execute));
+            if let Some(root) =
+                new_root.filter(|_| !m.records.is_empty() && !events.stop_requested())
+            {
+                let name = PathBuf::from(
+                    root.iter()
+                        .next()
+                        .ok_or_else(|| bad("missing instance name"))?,
+                );
+                dst.create_dir(&name)?;
+                m.created_dirs.push(name);
+                m.save(&snap)?;
+            }
             let mut start = 0;
             while start < m.records.len() && !events.stop_requested() {
                 events.boundary();
@@ -100,11 +117,7 @@ impl Store {
                         .take_while(|r| r.action_id == id)
                         .count();
                 let dirs = m.created_dirs.len();
-                let total = m.records[start..end]
-                    .iter()
-                    .filter_map(|r| r.after.as_ref())
-                    .map(|h| h.bytes)
-                    .sum();
+                let mut total = m.records[start..end].iter().map(Record::output_bytes).sum();
                 let mut done = 0;
                 let result = (|| -> io::Result<()> {
                     for i in start..end {
@@ -135,40 +148,62 @@ impl Store {
                                 }
                             }
                             check_cancel(events)?;
-                            // Persist intent before either atomic publication or unlink.
-                            m.records[i].state = State::Pending;
-                            m.save(&snap)?;
-                            let r = &m.records[i];
-                            if let Some(expected) = &r.after {
-                                let input: Box<dyn Read + '_> = match &r.input {
-                                    Input::Bytes(data) => Box::new(data.as_slice()),
-                                    Input::File(p) => {
-                                        inspect(&src, p)?;
-                                        Box::new(src.open(p)?)
-                                    }
-                                    Input::None => return Err(bad("missing input")),
-                                };
-                                publish(
-                                    &dst,
-                                    &r.destination,
-                                    input,
-                                    expected,
-                                    r.before.as_ref(),
-                                    |n| {
-                                        progress(events, &id, ProgressUnit::Bytes, done + n, total);
-                                        check_cancel(events)
-                                    },
-                                    |_parent, _temp| {
-                                        #[cfg(test)]
-                                        if self.corrupt.as_ref() == Some(&id) {
-                                            _parent.write(_temp, b"corrupt")?;
-                                        }
-                                        check_cancel(events)
-                                    },
-                                )?;
-                                done += expected.bytes;
+                            if let Input::Retire(required) = &r.input {
+                                if !m.completed.contains(required) {
+                                    return Err(bad("download did not complete"));
+                                }
+                                let downloaded = m
+                                    .records
+                                    .iter()
+                                    .find(|r| r.action_id == *required)
+                                    .ok_or_else(|| bad("missing download"))?;
+                                downloaded.verify(&dst)?;
+                            }
+                            if matches!(r.input, Input::Download { .. }) {
+                                m.download(i, &dst, &snap, events)?;
+                                total = m.records[i].output_bytes();
                             } else {
-                                dst.remove_file(&r.destination)?;
+                                // Persist intent before either atomic publication or unlink.
+                                m.records[i].state = State::Pending;
+                                m.save(&snap)?;
+                                let r = &m.records[i];
+                                if let Some(expected) = &r.after {
+                                    let input: Box<dyn Read + '_> = match &r.input {
+                                        Input::Bytes(data) => Box::new(data.as_slice()),
+                                        Input::File(p) => {
+                                            inspect(&src, p)?;
+                                            Box::new(src.open(p)?)
+                                        }
+                                        _ => return Err(bad("missing input")),
+                                    };
+                                    publish(
+                                        &dst,
+                                        &r.destination,
+                                        input,
+                                        expected,
+                                        r.before.as_ref(),
+                                        |n| {
+                                            progress(
+                                                events,
+                                                &id,
+                                                ProgressUnit::Bytes,
+                                                done + n,
+                                                total,
+                                            );
+                                            check_cancel(events)
+                                        },
+                                        |_parent, _temp| {
+                                            #[cfg(test)]
+                                            if self.corrupt.as_ref() == Some(&id) {
+                                                _parent.write(_temp, b"corrupt")?;
+                                            }
+                                            check_cancel(events)
+                                        },
+                                    )?;
+                                    done += expected.bytes;
+                                } else {
+                                    dst.remove_file(&r.destination)?;
+                                }
                             }
                         }
                         #[cfg(test)]
@@ -221,9 +256,11 @@ impl Store {
                     }
                 }
                 start = end;
-                active = None;
             }
             active = None;
+            if m.new_root.is_some() && m.completed.is_empty() {
+                m.clean_dirs(&dst, 0)?;
+            }
             events.emit(Event::Stage(Stage::Verify));
             for r in &m.records {
                 if r.state == State::Applied {

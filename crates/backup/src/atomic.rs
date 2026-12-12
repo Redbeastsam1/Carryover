@@ -69,6 +69,28 @@ pub(crate) fn publish(
     progress: impl FnMut(u64) -> io::Result<()>,
     before_commit: impl FnOnce(&Dir, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
+    stage(
+        dir,
+        path,
+        previous,
+        |file| stream(reader, file, progress),
+        |parent, temp, actual| {
+            before_commit(parent, temp)?;
+            if actual != expected {
+                return Err(bad("temporary file failed SHA-256 or size verification"));
+            }
+            Ok(())
+        },
+    )
+}
+
+fn stage(
+    dir: &Dir,
+    path: &Path,
+    previous: Option<&DigestInfo>,
+    write: impl FnOnce(&mut cap_std::fs::File) -> io::Result<DigestInfo>,
+    ready: impl FnOnce(&Dir, &Path, &DigestInfo) -> io::Result<()>,
+) -> io::Result<()> {
     relative(path)?;
     let parent = path
         .parent()
@@ -90,11 +112,11 @@ pub(crate) fn publish(
         name: temp,
     };
     let mut file = handle;
-    let actual = stream(reader, &mut file, progress)?;
+    let actual = write(&mut file)?;
     file.sync_all()?;
     drop(file);
-    before_commit(&parent, &tmp.name)?;
-    if &actual != expected || digest(&parent, &tmp.name)?.as_ref() != Some(expected) {
+    ready(&parent, &tmp.name, &actual)?;
+    if digest(&parent, &tmp.name)?.as_ref() != Some(&actual) {
         return Err(bad("temporary file failed SHA-256 or size verification"));
     }
     if digest(&parent, name)?.as_ref() != previous {
@@ -116,4 +138,60 @@ pub(crate) fn publish(
         parent.hard_link(&tmp.name, &parent, name)?;
     }
     Ok(())
+}
+
+impl Manifest {
+    pub(super) fn download(
+        &mut self,
+        i: usize,
+        dst: &Dir,
+        snap: &Dir,
+        events: &dyn Events,
+    ) -> io::Result<()> {
+        let r = &self.records[i];
+        let Input::Download { url, sha, size } = &r.input else {
+            return Err(bad("not a download"));
+        };
+        let (url, sha, size, id) = (url.clone(), sha.clone(), *size, r.action_id.clone());
+        let path = r.destination.clone();
+        let before = r.before.clone();
+        stage(
+            dst,
+            &path,
+            before.as_ref(),
+            |file| {
+                let mut strong = sha2::Sha512::new();
+                let mut hash = Sha256::new();
+                let mut bytes = 0u64;
+                events.download(&url, &mut |chunk| {
+                    check_cancel(events)?;
+                    bytes = bytes.saturating_add(chunk.len() as u64);
+                    if bytes > 256 * 1024 * 1024 || (size > 0 && bytes > size) {
+                        return Err(bad("download size verification failed"));
+                    }
+                    file.write_all(chunk)?;
+                    strong.update(chunk);
+                    hash.update(chunk);
+                    progress(events, &id, ProgressUnit::Bytes, bytes, size);
+                    Ok(())
+                })?;
+                if bytes == 0
+                    || (size > 0 && bytes != size)
+                    || !format!("{:x}", strong.finalize()).eq_ignore_ascii_case(&sha)
+                {
+                    return Err(bad("download SHA-512 or size verification failed"));
+                }
+                Ok(DigestInfo {
+                    bytes,
+                    sha256: format!("{:x}", hash.finalize()),
+                })
+            },
+            |_, _, after| {
+                check_cancel(events)?;
+                self.records[i].after = Some(after.clone());
+                self.records[i].state = State::Pending;
+                self.save(snap)
+            },
+        )
+    }
 }

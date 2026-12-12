@@ -67,7 +67,7 @@ impl Manifest {
         self.save(snapshot)
     }
 
-    fn clean_dirs(&mut self, dst: &Dir, start: usize) -> io::Result<()> {
+    pub(super) fn clean_dirs(&mut self, dst: &Dir, start: usize) -> io::Result<()> {
         for i in (start..self.created_dirs.len()).rev() {
             let path = &self.created_dirs[i];
             if inspect(dst, path)?.is_some_and(|m| m.is_dir()) {
@@ -117,7 +117,15 @@ impl Store {
         );
         self.location(&manifest.source_root, &manifest.destination_root)?;
         let dst = manifest.destination(instances)?;
-        let _locks = game_locks(&dst, events)?;
+        let _locks = if let Some(root) = &manifest.new_root {
+            if inspect(&dst, root)?.is_some() {
+                game_locks(&dst.open_dir(root)?, events)?
+            } else {
+                vec![]
+            }
+        } else {
+            game_locks(&dst, events)?
+        };
         let mut result = report(id);
         events.emit(Event::Stage(Stage::Undo));
         let mut restored = BTreeSet::new();

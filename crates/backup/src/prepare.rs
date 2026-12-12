@@ -1,6 +1,31 @@
 use super::*;
 
+pub const NEW_PARENT: &str = "carryover:authorized-new-instance-parent";
+pub fn jar_path(name: &str) -> io::Result<PathBuf> {
+    let p = Path::new(name);
+    relative(p)?;
+    if name.len() > 240
+        || name.len() <= 4
+        || name.contains(['/', '\\'])
+        || name.contains("..")
+        || !name.to_ascii_lowercase().ends_with(".jar")
+    {
+        return Err(bad("invalid mod archive name"));
+    }
+    Ok(Path::new("mods").join(name))
+}
+fn check_jar(p: &Path) -> io::Result<()> {
+    let name = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| bad("invalid jar"))?;
+    if p != jar_path(name)? {
+        return Err(bad("jar outside mods directory"));
+    }
+    Ok(())
+}
 pub(crate) struct Preview {
+    pub new_root: Option<PathBuf>,
     pub source: PathBuf,
     pub destination: PathBuf,
     pub destination_id: String,
@@ -100,6 +125,23 @@ impl Builder<'_> {
                 };
                 (kind, Input::File(src.to_owned()), m.is_dir())
             }
+            ActionKind::Download { url, sha, .. } => {
+                if sha.len() != 128
+                    || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+                    || a.size_bytes > 256 * 1024 * 1024
+                {
+                    return Err(bad("invalid download metadata"));
+                }
+                (
+                    "download",
+                    Input::Download {
+                        url: url.clone(),
+                        sha: sha.clone(),
+                        size: a.size_bytes,
+                    },
+                    false,
+                )
+            }
             ActionKind::Delete => ("delete", Input::None, false),
             ActionKind::Create => ("create", Input::None, true),
             ActionKind::WriteFile { content } => {
@@ -174,14 +216,45 @@ impl Builder<'_> {
 }
 
 pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview> {
-    let Destination::Existing(id) = &plan.request.to else {
-        return Err(bad("only existing destinations are supported"));
+    let mods = plan.request.include == [Category::Mods];
+    let (id, new_root) = match &plan.request.to {
+        Destination::Existing(id) if id != NEW_PARENT => (id.as_str(), None),
+        Destination::NewInstance { name, launcher, .. } if mods => {
+            relative(Path::new(name))?;
+            if name.contains(['/', '\\']) || name.len() > 120 {
+                return Err(bad("invalid instance name"));
+            }
+            let mut path = PathBuf::from(name);
+            if *launcher == Launcher::Prism {
+                path.push(".minecraft");
+            }
+            (NEW_PARENT, Some(path))
+        }
+        _ => return Err(bad("unsupported destination")),
     };
+    if plan.request.from == NEW_PARENT {
+        return Err(bad("invalid source"));
+    }
     let source = registered(instances, &plan.request.from)?;
     let destination = registered(instances, id)?;
-    separate(&source, &destination)?;
+    let inplace = id == plan.request.from && mods;
+    if !inplace {
+        separate(&source, &destination)?;
+    }
     let src = anchor(&source)?;
     let dst = anchor(&destination)?;
+    if let Some(path) = &new_root {
+        if occupied(
+            &dst,
+            path.ancestors()
+                .find(|p| p.components().count() == 1)
+                .ok_or_else(|| bad("invalid instance"))?,
+        )? {
+            return Err(bad("instance already exists"));
+        }
+    }
+    let mut sources = vec![];
+    let mut previous = None;
     let mut builder = Builder {
         source: &src,
         destination: &dst,
@@ -196,6 +269,7 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
     let mut normalized = plan.clone();
     normalized.fingerprint.clear();
     for a in &mut normalized.actions {
+        let prior: Option<(String, PathBuf)> = previous.take();
         a.selected = false;
         if a.id.is_empty() || !ids.insert(a.id.clone()) {
             return Err(bad("action IDs must be unique"));
@@ -207,7 +281,40 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
         if !a.source.as_os_str().is_empty() {
             inspect(&src, &a.source)?;
         }
-        let mut target = a.destination.clone();
+        let mut retire = None;
+        if mods || matches!(a.kind, ActionKind::Download { .. }) {
+            if !mods || a.category != Category::Mods {
+                return Err(bad("invalid mods request"));
+            }
+            check_jar(&a.destination)?;
+            match &a.kind {
+                ActionKind::Download { .. } => {
+                    check_jar(&a.source)?;
+                    sources.push(
+                        digest(&src, &a.source)?.ok_or_else(|| bad("missing installed jar"))?,
+                    );
+                }
+                ActionKind::Delete if inplace => {
+                    let Some((required, old)) = prior else {
+                        return Err(bad("unpaired deletion"));
+                    };
+                    if old != a.destination {
+                        return Err(bad("unrelated deletion"));
+                    }
+                    retire = Some(required);
+                }
+                ActionKind::Copy if !inplace => {
+                    check_jar(&a.source)?;
+                    if !inspect(&src, &a.source)?.is_some_and(|m| m.is_file()) {
+                        return Err(bad("expected jar"));
+                    }
+                }
+                _ => return Err(bad("unsupported mod operation")),
+            }
+        }
+        let mut target = new_root
+            .as_ref()
+            .map_or_else(|| a.destination.clone(), |p| p.join(&a.destination));
         if (matches!(a.kind, ActionKind::CopyAs) || builder.policy == ConflictPolicy::KeepBoth)
             && !matches!(a.kind, ActionKind::Delete)
             && occupied(&dst, &target)?
@@ -215,13 +322,31 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
             target = unique(&dst, &target, &builder.reserved)?;
         }
         let start = builder.records.len();
-        builder.expand(a, &a.source, &target)?;
+        if let Some(required) = retire {
+            // Retirement is separately selected and backed up. Its target is the
+            // installed jar, not the conflicting incoming filename.
+            builder.policy = ConflictPolicy::Overwrite;
+            builder.expand(a, &a.source, &target)?;
+            builder.policy = plan.request.conflict_policy;
+            builder.records[start].input = Input::Retire(required);
+        } else {
+            builder.expand(a, &a.source, &target)?;
+            if inplace && matches!(a.kind, ActionKind::Download { .. }) && a.source != target {
+                previous = Some((a.id.clone(), a.source.clone()));
+            }
+        }
         if start != builder.records.len() {
-            resolved.insert(a.id.clone(), target);
+            resolved.insert(
+                a.id.clone(),
+                new_root.as_ref().map_or(target.clone(), |p| {
+                    target.strip_prefix(p).unwrap().to_owned()
+                }),
+            );
         }
     }
     let fingerprint = hash(&serde_json::to_vec(&(
         &normalized,
+        &sources,
         &source,
         &destination,
         &builder.records,
@@ -236,13 +361,14 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
         .collect();
     builder
         .records
-        .retain(|r| active.contains(r.action_id.as_str()));
+        .retain(|r| active.contains(r.action_id.as_str()) && !matches!(&r.input,Input::Retire(id) if !active.contains(id.as_str()) || !resolved.contains_key(id)));
     builder.warnings.retain(|w|matches!(w,Warning::SymlinkSkipped{action_id,..} if active.contains(action_id.as_str())));
-    resolved.retain(|id, _| active.contains(id.as_str()));
+    resolved.retain(|id, _| builder.records.iter().any(|r| r.action_id == *id));
     Ok(Preview {
+        new_root,
         source,
         destination,
-        destination_id: id.clone(),
+        destination_id: id.to_owned(),
         records: builder.records,
         warnings: builder.warnings,
         resolved,
