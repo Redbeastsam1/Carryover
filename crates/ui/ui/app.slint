@@ -1,5 +1,5 @@
-import { Button, ComboBox, LineEdit } from "std-widgets.slint";
-import { StatusBanner } from "components.slint";
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { AppButton, StatusBanner } from "components.slint";
 import { Metrics, Theme } from "theme.slint";
 import { DataSource, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
@@ -381,14 +381,13 @@ export component MainWindow inherits Window {
                     spacing: Metrics.space-sm;
                     alignment: end;
 
-                    Button {
-                        height: Metrics.button-height;
+                    AppButton {
                         text: "Cancel";
+                        primary: false;
                         clicked => { root.cancel-add-folder(); }
                     }
 
-                    Button {
-                        height: Metrics.button-height;
+                    AppButton {
                         text: "Add";
                         primary: true;
                         clicked => {
@@ -479,14 +478,13 @@ export component MainWindow inherits Window {
                     spacing: Metrics.space-sm;
                     alignment: end;
 
-                    Button {
-                        height: Metrics.button-height;
+                    AppButton {
                         text: "Cancel";
+                        primary: false;
                         clicked => { root.cancel-metadata-confirm(); }
                     }
 
-                    Button {
-                        height: Metrics.button-height;
+                    AppButton {
                         text: "Confirm";
                         primary: true;
                         clicked => {

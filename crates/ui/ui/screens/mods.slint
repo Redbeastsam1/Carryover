@@ -1,5 +1,5 @@
-import { Button, CheckBox, ComboBox, ScrollView, Spinner } from "std-widgets.slint";
-import { StatusBanner } from "../components.slint";
+import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { AppButton, EmptyStateCard, ErrorStateCard, LoadingStateCard, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
 import { Metrics, ModsColumns, Theme } from "../theme.slint";
 import { ModRow, ModStatusKind } from "../types.slint";
 
@@ -263,136 +263,49 @@ export component ModsScreen inherits Rectangle {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
 
-        // Header
-        HorizontalLayout {
-            spacing: Metrics.space-md;
+        PageHeader {
+            title: "Mods";
+            badge-text: "Read-only preview";
+            subtitle: root.has-current-instance
+                ? root.current-instance-name + " · " + root.current-instance-meta
+                : "No instance selected.";
 
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: Metrics.space-xs;
-
-                HorizontalLayout {
-                    spacing: Metrics.space-md;
-                    alignment: start;
-
-                    Text {
-                        text: "Mods";
-                        color: Theme.text;
-                        font-size: Metrics.font-page-title;
-                        font-weight: Metrics.weight-bold;
-                        vertical-alignment: center;
-                    }
-
-                    Rectangle {
-                        height: Metrics.pill-height;
-                        border-radius: Metrics.radius-pill;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        background: Theme.neutral-soft;
-
-                        HorizontalLayout {
-                            padding-left: Metrics.pill-padding-x;
-                            padding-right: Metrics.pill-padding-x;
-
-                            Text {
-                                text: "Read-only preview";
-                                color: Theme.text-muted;
-                                font-size: Metrics.font-caption;
-                                font-weight: Metrics.weight-semibold;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-
-                Text {
-                    text: root.has-current-instance
-                        ? root.current-instance-name + " · " + root.current-instance-meta
-                        : "No instance selected.";
-                    color: Theme.text-muted;
-                    font-size: Metrics.font-body;
-                    overflow: elide;
-                }
+            if root.has-current-instance: Text {
+                height: Metrics.button-height;
+                text: "Target MC:";
+                color: Theme.text-muted;
+                font-size: Metrics.font-body;
+                vertical-alignment: center;
             }
 
-            if root.has-current-instance: VerticalLayout {
-                alignment: center;
+            if root.has-current-instance: ComboBox {
+                width: 130px;
+                height: Metrics.button-height;
+                model: root.target-versions;
+                current-value <=> root.target-version;
+                enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
+                selected(value) => { root.select-target-version(value); }
+            }
 
-                HorizontalLayout {
-                    spacing: Metrics.space-sm;
-                    alignment: end;
+            if root.has-current-instance && root.loading: AppButton {
+                text: "Cancel";
+                primary: false;
+                clicked => { root.cancel-mods-check(); }
+            }
 
-                    Text {
-                        height: Metrics.button-height;
-                        text: "Target MC:";
-                        color: Theme.text-muted;
-                        font-size: Metrics.font-body;
-                        vertical-alignment: center;
-                    }
-
-                    ComboBox {
-                        width: 130px;
-                        height: Metrics.button-height;
-                        model: root.target-versions;
-                        current-value <=> root.target-version;
-                        enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
-                        selected(value) => { root.select-target-version(value); }
-                    }
-
-                    if root.loading: Button {
-                        height: Metrics.button-height;
-                        text: "Cancel";
-                        clicked => { root.cancel-mods-check(); }
-                    }
-
-                    Button {
-                        height: Metrics.button-height;
-                        text: "Check Updates";
-                        enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
-                        clicked => { root.refresh-mods(); }
-                    }
-                }
+            if root.has-current-instance: AppButton {
+                text: "Check Updates";
+                primary: true;
+                enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
+                clicked => { root.refresh-mods(); }
             }
         }
 
-        // No current instance state
-        if !root.has-current-instance: Rectangle {
-            vertical-stretch: 1;
-            border-radius: Metrics.radius-md;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
-            VerticalLayout {
-                alignment: center;
-                padding: Metrics.space-xl;
-                spacing: Metrics.space-md;
-
-                Text {
-                    text: "Select an instance first";
-                    color: Theme.text;
-                    font-size: Metrics.font-section-title;
-                    font-weight: Metrics.weight-semibold;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: "Choose a Minecraft instance on the Home screen to check mod updates.";
-                    color: Theme.text-muted;
-                    font-size: Metrics.font-body;
-                    horizontal-alignment: center;
-                }
-
-                HorizontalLayout {
-                    alignment: center;
-                    Button {
-                        height: Metrics.button-height;
-                        text: "Go to Home";
-                        primary: true;
-                        clicked => { root.go-to-home(); }
-                    }
-                }
-            }
+        if !root.has-current-instance: EmptyStateCard {
+            title: "Select an instance first";
+            message: "Choose a Minecraft instance on the Home screen to check mod updates.";
+            action-label: "Go to Home";
+            action-clicked => { root.go-to-home(); }
         }
 
         // Unresolved loader/version blocker
@@ -426,8 +339,7 @@ export component ModsScreen inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: center;
-                    Button {
-                        height: Metrics.button-height;
+                    AppButton {
                         text: "Set loader & version";
                         primary: true;
                         clicked => { root.open-metadata-confirm(root.current-instance-id); }
@@ -437,12 +349,9 @@ export component ModsScreen inherits Rectangle {
         }
 
         // First-time Modrinth hash notice in My folders mode
-        if root.has-current-instance && !root.current-instance-unresolved && root.hash-notice-open: Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && root.hash-notice-open: SurfaceCard {
             vertical-stretch: 1;
-            border-radius: Metrics.radius-md;
-            border-width: 1px;
             border-color: Theme.border-strong;
-            background: Theme.surface;
 
             VerticalLayout {
                 alignment: center;
@@ -469,14 +378,13 @@ export component ModsScreen inherits Rectangle {
                     alignment: center;
                     spacing: Metrics.space-sm;
 
-                    Button {
-                        height: Metrics.button-height;
+                    AppButton {
                         text: "Cancel";
+                        primary: false;
                         clicked => { root.cancel-hash-notice(); }
                     }
 
-                    Button {
-                        height: Metrics.button-height;
+                    AppButton {
                         text: "Continue";
                         primary: true;
                         clicked => { root.accept-hash-notice(); }
@@ -485,106 +393,20 @@ export component ModsScreen inherits Rectangle {
             }
         }
 
-        // Loading state
-        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && root.loading: Rectangle {
-            vertical-stretch: 1;
-            border-radius: Metrics.radius-md;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
-            VerticalLayout {
-                alignment: center;
-                spacing: Metrics.space-md;
-
-                HorizontalLayout {
-                    alignment: center;
-                    Spinner {
-                        indeterminate: true;
-                        width: 28px;
-                        height: 28px;
-                    }
-                }
-
-                Text {
-                    text: "Checking mod updates for " + root.target-version + "...";
-                    color: Theme.text-muted;
-                    font-size: Metrics.font-body;
-                    horizontal-alignment: center;
-                }
-            }
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && root.loading: LoadingStateCard {
+            message: "Checking mod updates for " + root.target-version + "...";
         }
 
-        // Error state
-        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error != "": Rectangle {
-            vertical-stretch: 1;
-            border-radius: Metrics.radius-md;
-            border-width: 1px;
-            border-color: Theme.danger;
-            background: Theme.danger-soft;
-
-            VerticalLayout {
-                alignment: center;
-                padding: Metrics.space-xl;
-                spacing: Metrics.space-md;
-
-                Text {
-                    text: "Mod update check failed";
-                    color: Theme.danger;
-                    font-size: Metrics.font-section-title;
-                    font-weight: Metrics.weight-semibold;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: root.load-error;
-                    color: Theme.text;
-                    font-size: Metrics.font-body;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-
-                HorizontalLayout {
-                    alignment: center;
-                    Button {
-                        height: Metrics.button-height;
-                        text: "Retry";
-                        primary: true;
-                        clicked => { root.refresh-mods(); }
-                    }
-                }
-            }
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error != "": ErrorStateCard {
+            title: "Mod update check failed";
+            message: root.load-error;
+            action-label: "Retry";
+            action-clicked => { root.refresh-mods(); }
         }
 
-        // Empty mods list
-        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length == 0: Rectangle {
-            vertical-stretch: 1;
-            border-radius: Metrics.radius-md;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
-            VerticalLayout {
-                alignment: center;
-                padding: Metrics.space-xl;
-                spacing: Metrics.space-sm;
-
-                Text {
-                    text: "No mods checked yet";
-                    color: Theme.text;
-                    font-size: Metrics.font-section-title;
-                    font-weight: Metrics.weight-semibold;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: "No installed mods were returned, or the update check has not been run yet.";
-                    color: Theme.text-muted;
-                    font-size: Metrics.font-body;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-            }
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length == 0: EmptyStateCard {
+            title: "No mods checked yet";
+            message: "No installed mods were returned, or the update check has not been run yet.";
         }
 
         // Per-file read error summary

@@ -1,3 +1,4 @@
+import { EmptyStateCard, PageHeader, SurfaceCard } from "../components.slint";
 import { Metrics, Theme } from "../theme.slint";
 import { DataSource } from "../types.slint";
 
@@ -21,7 +22,6 @@ component DataSourceOption inherits Rectangle {
         padding: Metrics.space-lg;
         spacing: Metrics.space-md;
 
-        // Radio indicator
         VerticalLayout {
             alignment: center;
 
@@ -77,29 +77,12 @@ export component SettingsScreen inherits Rectangle {
         spacing: Metrics.space-lg;
         alignment: start;
 
-        VerticalLayout {
-            spacing: Metrics.space-xs;
-
-            Text {
-                text: "Settings";
-                color: Theme.text;
-                font-size: Metrics.font-page-title;
-                font-weight: Metrics.weight-bold;
-            }
-
-            Text {
-                text: "Choose where Carryover reads instances and mod update data from.";
-                color: Theme.text-muted;
-                font-size: Metrics.font-body;
-            }
+        PageHeader {
+            title: "Settings";
+            subtitle: "Choose where Carryover reads instances and mod update data from.";
         }
 
-        Rectangle {
-            border-radius: Metrics.radius-md;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
+        SurfaceCard {
             VerticalLayout {
                 padding: Metrics.space-lg;
                 spacing: Metrics.space-md;
@@ -125,6 +108,11 @@ export component SettingsScreen inherits Rectangle {
                     clicked => { root.select-data-source(DataSource.my-folders); }
                 }
             }
+        }
+
+        EmptyStateCard {
+            title: "Read-only configuration";
+            message: "Folder lists and source selection stay in memory for this session. API keys and persistent settings will be added later.";
         }
     }
 }

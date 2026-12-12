@@ -1,5 +1,52 @@
-import { Button } from "std-widgets.slint";
+import { Spinner } from "std-widgets.slint";
 import { Metrics, Theme } from "theme.slint";
+
+export component AppButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: Metrics.button-height;
+    min-width: label.preferred-width + Metrics.space-xl;
+    border-radius: Metrics.radius-sm;
+    border-width: root.primary ? 0px : 1px;
+    border-color: !root.enabled
+        ? Theme.border
+        : (touch.has-hover ? Theme.border-strong : Theme.border);
+    background: !root.enabled
+        ? Theme.neutral-soft
+        : (root.primary
+            ? (touch.pressed ? Theme.accent-pressed : (touch.has-hover ? Theme.accent-hover : Theme.accent))
+            : (touch.pressed ? Theme.surface-alt : (touch.has-hover ? Theme.surface-hover : Theme.surface)));
+
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
+        alignment: center;
+
+        label := Text {
+            text: root.text;
+            color: !root.enabled
+                ? Theme.text-muted
+                : (root.primary ? Theme.accent-fg : Theme.text);
+            font-size: Metrics.font-body;
+            font-weight: Metrics.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
 
 export component StatusBanner inherits Rectangle {
     in property <string> message;
@@ -25,10 +72,201 @@ export component StatusBanner inherits Rectangle {
             wrap: word-wrap;
         }
 
-        if root.dismissible: Button {
-            height: Metrics.button-height;
+        if root.dismissible: AppButton {
             text: "Dismiss";
+            primary: false;
             clicked => { root.dismissed(); }
+        }
+    }
+}
+
+export component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> badge-text;
+
+    spacing: Metrics.space-md;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: Metrics.space-xs;
+        alignment: center;
+
+        HorizontalLayout {
+            spacing: Metrics.space-md;
+            alignment: start;
+
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: Metrics.font-page-title;
+                font-weight: Metrics.weight-bold;
+                vertical-alignment: center;
+            }
+
+            if root.badge-text != "": VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    height: Metrics.pill-height;
+                    border-radius: Metrics.radius-pill;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.neutral-soft;
+
+                    HorizontalLayout {
+                        padding-left: Metrics.pill-padding-x;
+                        padding-right: Metrics.pill-padding-x;
+
+                        Text {
+                            text: root.badge-text;
+                            color: Theme.text-muted;
+                            font-size: Metrics.font-caption;
+                            font-weight: Metrics.weight-semibold;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.text-muted;
+            font-size: Metrics.font-body;
+            overflow: elide;
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+
+        HorizontalLayout {
+            spacing: Metrics.space-sm;
+            alignment: end;
+
+            @children
+        }
+    }
+}
+
+export component SurfaceCard inherits Rectangle {
+    border-radius: Metrics.radius-md;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.surface;
+}
+
+export component LoadingStateCard inherits SurfaceCard {
+    in property <string> message;
+
+    vertical-stretch: 1;
+
+    VerticalLayout {
+        alignment: center;
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-md;
+
+        HorizontalLayout {
+            alignment: center;
+            Spinner {
+                indeterminate: true;
+                width: 28px;
+                height: 28px;
+            }
+        }
+
+        Text {
+            text: root.message;
+            color: Theme.text-muted;
+            font-size: Metrics.font-body;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component ErrorStateCard inherits Rectangle {
+    in property <string> title;
+    in property <string> message;
+    in property <string> action-label: "Retry";
+    callback action-clicked;
+
+    vertical-stretch: 1;
+    border-radius: Metrics.radius-md;
+    border-width: 1px;
+    border-color: Theme.danger;
+    background: Theme.danger-soft;
+
+    VerticalLayout {
+        alignment: center;
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-md;
+
+        Text {
+            text: root.title;
+            color: Theme.danger;
+            font-size: Metrics.font-section-title;
+            font-weight: Metrics.weight-semibold;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: root.message;
+            color: Theme.text;
+            font-size: Metrics.font-body;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.action-label != "": HorizontalLayout {
+            alignment: center;
+
+            AppButton {
+                text: root.action-label;
+                primary: true;
+                clicked => { root.action-clicked(); }
+            }
+        }
+    }
+}
+
+export component EmptyStateCard inherits SurfaceCard {
+    in property <string> title;
+    in property <string> message;
+    in property <string> action-label;
+    callback action-clicked;
+
+    vertical-stretch: 1;
+
+    VerticalLayout {
+        alignment: center;
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-md;
+
+        Text {
+            text: root.title;
+            color: Theme.text;
+            font-size: Metrics.font-section-title;
+            font-weight: Metrics.weight-semibold;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: root.message;
+            color: Theme.text-muted;
+            font-size: Metrics.font-body;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+
+        if root.action-label != "": HorizontalLayout {
+            alignment: center;
+
+            AppButton {
+                text: root.action-label;
+                primary: true;
+                clicked => { root.action-clicked(); }
+            }
         }
     }
 }

@@ -1,24 +1,21 @@
-import { Metrics, Theme } from "../theme.slint";
+import { EmptyStateCard, PageHeader } from "../components.slint";
+import { Metrics } from "../theme.slint";
 
 export component BackupsScreen inherits Rectangle {
     background: transparent;
 
     VerticalLayout {
         padding: Metrics.space-xl;
-        spacing: Metrics.space-sm;
-        alignment: start;
+        spacing: Metrics.space-lg;
 
-        Text {
-            text: "Backups";
-            color: Theme.text;
-            font-size: Metrics.font-page-title;
-            font-weight: Metrics.weight-bold;
+        PageHeader {
+            title: "Backups";
+            subtitle: "View snapshots created before instance changes.";
         }
 
-        Text {
-            text: "Backup snapshots and recovery are not implemented yet.";
-            color: Theme.text-muted;
-            font-size: Metrics.font-body;
+        EmptyStateCard {
+            title: "Backups are not implemented yet";
+            message: "Snapshot listing and recovery will appear here in a later milestone.";
         }
     }
 }

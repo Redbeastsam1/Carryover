@@ -1,24 +1,21 @@
-import { Metrics, Theme } from "../theme.slint";
+import { EmptyStateCard, PageHeader } from "../components.slint";
+import { Metrics } from "../theme.slint";
 
 export component MigrateScreen inherits Rectangle {
     background: transparent;
 
     VerticalLayout {
         padding: Metrics.space-xl;
-        spacing: Metrics.space-sm;
-        alignment: start;
+        spacing: Metrics.space-lg;
 
-        Text {
-            text: "Migrate";
-            color: Theme.text;
-            font-size: Metrics.font-page-title;
-            font-weight: Metrics.weight-bold;
+        PageHeader {
+            title: "Migrate";
+            subtitle: "Copy worlds, settings, and resource packs between Minecraft instances.";
         }
 
-        Text {
-            text: "Instance data migration is not implemented yet.";
-            color: Theme.text-muted;
-            font-size: Metrics.font-body;
+        EmptyStateCard {
+            title: "Migration is not implemented yet";
+            message: "Plan review and safe copy execution will appear here in a later milestone.";
         }
     }
 }
