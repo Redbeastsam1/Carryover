@@ -95,6 +95,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
             status_tooltip: row.status_tooltip.into(),
             alternatives: row.alternatives.into(),
             checked: row.checked,
+            unreadable: row.unreadable,
         })
         .collect();
     ui.set_has_current_instance(view.has_current_instance);

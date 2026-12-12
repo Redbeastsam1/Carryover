@@ -68,6 +68,7 @@ pub struct ModRowView {
     pub status_tooltip: String,
     pub alternatives: String,
     pub checked: bool,
+    pub unreadable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -466,6 +467,8 @@ impl WorkerState {
             .mods
             .iter()
             .map(|m| {
+                let unreadable =
+                    self.data_source == DataSource::MyFolders && m.id.starts_with("unreadable:");
                 let (status_text, status_kind, status_tooltip, alternatives) =
                     format_mod_status_for_source(m, self.data_source);
                 ModRowView {
@@ -477,6 +480,7 @@ impl WorkerState {
                     status_tooltip,
                     alternatives,
                     checked: self.checked_mods.contains(&m.id),
+                    unreadable,
                 }
             })
             .collect();
@@ -1024,13 +1028,20 @@ impl WorkerState {
                     self.emit_instances();
                 }
             }
-            Event::Mods(rows) => {
+            Event::Mods(mut rows) => {
                 if self.latest_mods_op == Some(op_id) {
                     if let OpKind::CheckModUpdates {
                         instance_id,
                         target_version,
                     } = kind
                     {
+                        rows.sort_by(|a, b| {
+                            a.name
+                                .to_lowercase()
+                                .cmp(&b.name.to_lowercase())
+                                .then_with(|| a.name.cmp(&b.name))
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
                         self.checked_mods = rows
                             .iter()
                             .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
@@ -1530,6 +1541,8 @@ mod tests {
         assert!(!mods_view.loading);
         assert_eq!(mods_view.target_version, "1.21.4");
         assert_eq!(mods_view.rows.len(), 3);
+        let names: Vec<&str> = mods_view.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Lithium", "Old Map", "Sodium"]);
         assert_eq!(mods_view.selected_count, 0);
 
         let sodium = mods_view.rows.iter().find(|r| r.id == "sodium").unwrap();
