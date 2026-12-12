@@ -30,6 +30,13 @@ pub struct Response {
 }
 
 pub trait Http: Send + Sync + 'static {
+    fn get(
+        &self,
+        _url: &str,
+        _agent: &str,
+    ) -> impl Future<Output = Result<DownloadResponse, EngineError>> + Send {
+        std::future::ready(Err(failure("downloads unsupported")))
+    }
     fn post(
         &self,
         url: &str,
@@ -57,6 +64,26 @@ impl RustlsHttp {
 }
 
 impl Http for RustlsHttp {
+    async fn get(&self, url: &str, agent: &str) -> Result<DownloadResponse, EngineError> {
+        validate_url(url)?;
+        let r = self
+            .0
+            .get(url)
+            .header(reqwest::header::USER_AGENT, agent)
+            .send()
+            .await
+            .map_err(failure)?;
+        let number = |key: &str| r.headers().get(key)?.to_str().ok()?.parse().ok();
+        Ok(DownloadResponse {
+            status: r.status().as_u16(),
+            length: r.content_length(),
+            remaining: number("x-ratelimit-remaining"),
+            reset_seconds: number("x-ratelimit-reset"),
+            retry_after: number("retry-after"),
+            body: DownloadBody::Network(r),
+        })
+    }
+
     async fn post(
         &self,
         url: &str,
@@ -87,7 +114,16 @@ impl Http for RustlsHttp {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct Dependency {
+    pub dependency_type: String,
+    pub project_id: Option<String>,
+    pub version_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Version {
+    #[serde(default)]
+    pub dependencies: Vec<Dependency>,
     pub id: String,
     pub project_id: String,
     pub version_number: String,
@@ -97,6 +133,8 @@ pub struct Version {
 
 #[derive(Debug, Deserialize)]
 pub struct VersionFile {
+    #[serde(default)]
+    pub size: u64,
     pub primary: bool,
     pub filename: String,
     pub url: String,
@@ -165,19 +203,14 @@ impl<H: Http> ModrinthClient<H> {
         for attempt in 0..=3 {
             sleep_until(*next).await;
             let response = self.http.post(url, AGENT, &body).await?;
-            let limited = response.status == 429;
-            if limited || response.remaining == Some(0) {
-                let wait = response
-                    .retry_after
-                    .into_iter()
-                    .chain(response.reset_seconds)
-                    .max()
-                    .unwrap_or(if limited { 1 << attempt } else { 60 })
-                    .max(1);
-                *next = Instant::now()
-                    .checked_add(Duration::from_secs(wait))
-                    .ok_or_else(|| failure("invalid rate limit"))?;
-            }
+            let limited = rate(
+                &mut next,
+                response.status,
+                response.remaining,
+                response.reset_seconds,
+                response.retry_after,
+                attempt,
+            )?;
             if limited {
                 continue;
             }
@@ -236,6 +269,16 @@ impl<H: Http> Provider for ModrinthClient<H> {
         target: &Instance,
         installed: &[ModInfo],
     ) -> Result<Vec<ModInfo>, EngineError> {
+        Ok(self.updates_with_versions(target, installed).await?.0)
+    }
+}
+
+impl<H: Http> ModrinthClient<H> {
+    pub async fn updates_with_versions(
+        &self,
+        target: &Instance,
+        installed: &[ModInfo],
+    ) -> Result<(Vec<ModInfo>, Versions), EngineError> {
         if installed.len() != self.hashes.len() {
             return Err(failure("expected one hash per installed mod"));
         }
@@ -259,7 +302,7 @@ impl<H: Http> Provider for ModrinthClient<H> {
                 (_, Some(new)) => new.available(),
             };
         }
-        Ok(rows)
+        Ok((rows, latest))
     }
 }
 
@@ -275,5 +318,118 @@ mod tests {
         v.files[0].primary = true;
         v.files[0].hashes.sha512.clear();
         assert_eq!(v.available(), UpdateStatus::Unknown);
+    }
+}
+
+pub const MAX_JAR_BYTES: u64 = 256 * 1024 * 1024;
+pub enum DownloadBody {
+    Network(reqwest::Response),
+    Chunks(Vec<Result<Vec<u8>, EngineError>>),
+}
+pub struct DownloadResponse {
+    pub status: u16,
+    pub length: Option<u64>,
+    pub remaining: Option<u64>,
+    pub reset_seconds: Option<u64>,
+    pub retry_after: Option<u64>,
+    pub body: DownloadBody,
+}
+
+pub fn validate_url(url: &str) -> Result<(), EngineError> {
+    let u = reqwest::Url::parse(url).map_err(failure)?;
+    if u.scheme() != "https"
+        || u.host_str() != Some("cdn.modrinth.com")
+        || u.port().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.fragment().is_some()
+    {
+        return Err(failure("untrusted download URL"));
+    }
+    Ok(())
+}
+
+fn rate(
+    next: &mut Instant,
+    status: u16,
+    remaining: Option<u64>,
+    reset: Option<u64>,
+    retry: Option<u64>,
+    attempt: u32,
+) -> Result<bool, EngineError> {
+    let limited = status == 429;
+    if limited || remaining == Some(0) {
+        let wait = retry
+            .into_iter()
+            .chain(reset)
+            .max()
+            .unwrap_or(if limited { 1 << attempt } else { 60 })
+            .max(1);
+        *next = Instant::now()
+            .checked_add(Duration::from_secs(wait))
+            .ok_or_else(|| failure("invalid rate limit"))?;
+    }
+    Ok(limited)
+}
+
+impl<H: Http> ModrinthClient<H> {
+    /// Production HTTP disables redirects. Never feed a redirect body to the writer.
+    pub async fn download(
+        &self,
+        url: &str,
+        mut write: impl FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> Result<(), EngineError> {
+        validate_url(url)?;
+        let mut next = self.next.lock().await;
+        for attempt in 0..=3 {
+            sleep_until(*next).await;
+            let response = tokio::time::timeout(Duration::from_secs(30), self.http.get(url, AGENT))
+                .await
+                .map_err(failure)??;
+            if rate(
+                &mut next,
+                response.status,
+                response.remaining,
+                response.reset_seconds,
+                response.retry_after,
+                attempt,
+            )? {
+                continue;
+            }
+            if response.status != 200 || response.length.is_some_and(|n| n > MAX_JAR_BYTES) {
+                return Err(failure("invalid download status or size"));
+            }
+            drop(next);
+            let mut received = 0u64;
+            let mut accept = |bytes: &[u8]| {
+                received = received.saturating_add(bytes.len() as u64);
+                if received > MAX_JAR_BYTES {
+                    return Err(failure("download too large"));
+                }
+                write(bytes).map_err(failure)
+            };
+            tokio::time::timeout(Duration::from_secs(30), async {
+                match response.body {
+                    DownloadBody::Network(mut r) => {
+                        while let Some(bytes) = r.chunk().await.map_err(failure)? {
+                            accept(&bytes)?;
+                        }
+                    }
+                    DownloadBody::Chunks(chunks) => {
+                        for chunk in chunks {
+                            accept(&chunk?)?;
+                        }
+                    }
+                }
+                Ok::<_, EngineError>(())
+            })
+            .await
+            .map_err(failure)??;
+            if received == 0 || response.length.is_some_and(|n| n != received) {
+                return Err(failure("truncated download"));
+            }
+            return Ok(());
+        }
+        Err(failure("rate limited after four attempts"))
     }
 }
