@@ -48,6 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Instances => EngineCommand::Instances,
         Command::Mods { instance } => EngineCommand::Mods { instance },
         Command::Plan { from, to, include } => EngineCommand::Plan(PlanRequest {
+            mod_selection: None,
             from,
             to: Destination::Existing(to),
             include,
@@ -67,6 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             demo = Some(continue_on_error);
             EngineCommand::Plan(PlanRequest {
+                mod_selection: None,
                 from: "prism".into(),
                 to: Destination::Existing("vanilla".into()),
                 target_version: None,
