@@ -1,13 +1,25 @@
-import { Button, CheckBox, ComboBox, ScrollView, Spinner } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
+import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { AppButton, EmptyStateCard, ErrorStateCard, LoadingStateCard, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
+import { Metrics, ModsColumns, Theme } from "../theme.slint";
 import { ModRow, ModStatusKind } from "../types.slint";
 
 component StatusPill inherits Rectangle {
     in property <string> label;
     in property <ModStatusKind> kind;
+    in property <string> tooltip-text;
 
-    height: 24px;
-    border-radius: 12px;
+    height: Metrics.pill-height;
+    border-radius: Metrics.radius-pill;
+    border-width: 1px;
+    border-color: root.kind == ModStatusKind.current
+        ? Theme.success
+        : (root.kind == ModStatusKind.available
+            ? Theme.accent-text
+            : (root.kind == ModStatusKind.no-build
+                ? Theme.warning
+                : (root.kind == ModStatusKind.incompatible
+                    ? Theme.danger
+                    : Theme.border-strong)));
     background: root.kind == ModStatusKind.current
         ? Theme.success-soft
         : (root.kind == ModStatusKind.available
@@ -19,29 +31,221 @@ component StatusPill inherits Rectangle {
                     : Theme.neutral-soft)));
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: Metrics.pill-padding-x;
+        padding-right: Metrics.pill-padding-x;
 
         Text {
             text: root.label;
             color: root.kind == ModStatusKind.current
                 ? Theme.success
                 : (root.kind == ModStatusKind.available
-                    ? Theme.accent
+                    ? Theme.accent-text
                     : (root.kind == ModStatusKind.no-build
                         ? Theme.warning
                         : (root.kind == ModStatusKind.incompatible
                             ? Theme.danger
                             : Theme.text-muted)));
-            font-size: 11px;
-            font-weight: 600;
+            font-size: Metrics.font-pill;
+            font-weight: Metrics.weight-semibold;
+            horizontal-alignment: left;
             vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if root.tooltip-text != "": Tooltip {
+        Rectangle {
+            border-radius: Metrics.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            background: Theme.surface;
+
+            HorizontalLayout {
+                padding: Metrics.space-sm;
+
+                Text {
+                    text: root.tooltip-text;
+                    color: Theme.text;
+                    font-size: Metrics.font-caption;
+                    wrap: word-wrap;
+                    max-width: 260px;
+                }
+            }
+        }
+    }
+}
+
+component ModTableLine inherits Rectangle {
+    in property <bool> is-header;
+    in property <bool> checked;
+    in property <bool> unreadable;
+    in property <string> name-text;
+    in property <string> current-text;
+    in property <string> status-text;
+    in property <ModStatusKind> status-kind;
+    in property <string> status-tooltip;
+    in property <string> alternatives-text;
+    callback toggled;
+
+    height: root.is-header ? Metrics.table-header-height : Metrics.row-height;
+    background: root.is-header
+        ? Theme.surface-alt
+        : (root.checked
+            ? Theme.accent-soft
+            : (row-touch.has-hover ? Theme.surface-hover : Theme.surface));
+
+    row-touch := TouchArea {
+        enabled: !root.is-header;
+    }
+
+    VerticalLayout {
+        spacing: 0px;
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding-left: ModsColumns.cell-padding-x;
+            padding-right: ModsColumns.cell-padding-x;
+            spacing: ModsColumns.cell-gap;
+
+            // Check column
+            Rectangle {
+                width: ModsColumns.check;
+
+                if !root.is-header: CheckBox {
+                    x: 0px;
+                    y: (parent.height - self.height) / 2;
+                    checked: root.checked;
+                    toggled => { root.toggled(); }
+                }
+            }
+
+            // Name column (takes remaining space, min-width 200)
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: ModsColumns.name-min;
+                clip: true;
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    alignment: start;
+
+                    if !root.is-header && root.unreadable: VerticalLayout {
+                        alignment: center;
+
+                        Rectangle {
+                            width: Metrics.space-lg;
+                            height: Metrics.space-lg;
+                            border-radius: Metrics.radius-pill;
+                            background: Theme.warning-soft;
+
+                            Text {
+                                width: 100%;
+                                height: 100%;
+                                text: "!";
+                                color: Theme.warning;
+                                font-size: Metrics.font-caption;
+                                font-weight: Metrics.weight-bold;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.is-header ? "NAME" : root.name-text;
+                        color: root.is-header || root.unreadable ? Theme.text-muted : Theme.text;
+                        font-size: root.is-header ? Metrics.font-table-header : Metrics.font-body;
+                        font-weight: root.is-header ? Metrics.weight-semibold : Metrics.weight-medium;
+                        horizontal-alignment: left;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Current version column
+            Rectangle {
+                width: ModsColumns.current;
+                clip: true;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.is-header ? "CURRENT" : (root.current-text == "" ? "—" : root.current-text);
+                    color: Theme.text-muted;
+                    font-size: root.is-header ? Metrics.font-table-header : Metrics.font-body;
+                    font-weight: root.is-header ? Metrics.weight-semibold : Metrics.weight-regular;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            // Status column
+            Rectangle {
+                width: ModsColumns.status;
+                clip: true;
+
+                if root.is-header: Text {
+                    width: 100%;
+                    height: 100%;
+                    text: "STATUS";
+                    color: Theme.text-muted;
+                    font-size: Metrics.font-table-header;
+                    font-weight: Metrics.weight-semibold;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if !root.is-header: HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        StatusPill {
+                            max-width: ModsColumns.status;
+                            label: root.status-text;
+                            kind: root.status-kind;
+                            tooltip-text: root.status-tooltip;
+                        }
+                    }
+                }
+            }
+
+            // Alternatives column
+            Rectangle {
+                width: ModsColumns.alternatives;
+                clip: true;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.is-header ? "ALTERNATIVES" : (root.alternatives-text == "" ? "—" : root.alternatives-text);
+                    color: (root.is-header || root.alternatives-text == "") ? Theme.text-muted : Theme.text;
+                    font-size: root.is-header ? Metrics.font-table-header : Metrics.font-body;
+                    font-weight: root.is-header ? Metrics.weight-semibold : Metrics.weight-regular;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
         }
     }
 }
 
 export component ModsScreen inherits Rectangle {
     in property <bool> has-current-instance;
+    in property <bool> current-instance-unresolved;
+    in property <string> current-instance-id;
     in property <string> current-instance-name;
     in property <string> current-instance-meta;
     in property <[string]> target-versions;
@@ -49,219 +253,217 @@ export component ModsScreen inherits Rectangle {
     in property <[ModRow]> mods;
     in property <bool> loading;
     in property <string> load-error;
+    in property <string> file-errors-summary;
+    in property <string> mods-summary-line;
+    in property <bool> hash-notice-open;
     in property <int> selected-count;
+    in property <int> updatable-count;
 
     callback go-to-home();
+    callback open-metadata-confirm(string);
     callback select-target-version(string);
     callback refresh-mods();
     callback cancel-mods-check();
+    callback dismiss-file-errors();
+    callback accept-hash-notice();
+    callback cancel-hash-notice();
+    callback select-all-updatable();
+    callback select-no-mods();
     callback toggle-mod(string);
 
     background: transparent;
 
     VerticalLayout {
-        padding: 24px;
-        spacing: 16px;
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-lg;
 
-        // Header
-        HorizontalLayout {
-            spacing: 12px;
+        PageHeader {
+            title: "Mods";
+            badge-text: "Read-only preview";
+            subtitle: root.has-current-instance
+                ? root.current-instance-name + " · " + root.current-instance-meta
+                : "No instance selected.";
 
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 4px;
-
-                Text {
-                    text: "Mods";
-                    color: Theme.text;
-                    font-size: 22px;
-                    font-weight: 600;
-                }
-
-                Text {
-                    text: root.has-current-instance
-                        ? root.current-instance-name + " (" + root.current-instance-meta + ")"
-                        : "No instance selected.";
-                    color: Theme.text-muted;
-                    font-size: 13px;
-                }
+            if root.has-current-instance: Text {
+                height: Metrics.button-height;
+                text: "Target MC:";
+                color: Theme.text-muted;
+                font-size: Metrics.font-body;
+                vertical-alignment: center;
             }
 
-            if root.has-current-instance: HorizontalLayout {
-                spacing: 8px;
-                alignment: end;
+            if root.has-current-instance: ComboBox {
+                width: 130px;
+                height: Metrics.button-height;
+                model: root.target-versions;
+                current-value <=> root.target-version;
+                enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
+                selected(value) => { root.select-target-version(value); }
+            }
 
-                Text {
-                    text: "Target MC:";
-                    color: Theme.text-muted;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                }
+            if root.has-current-instance && root.loading: AppButton {
+                text: "Cancel";
+                primary: false;
+                clicked => { root.cancel-mods-check(); }
+            }
 
-                ComboBox {
-                    width: 130px;
-                    model: root.target-versions;
-                    current-value <=> root.target-version;
-                    enabled: !root.loading;
-                    selected(value) => { root.select-target-version(value); }
-                }
-
-                if root.loading: Button {
-                    text: "Cancel";
-                    clicked => { root.cancel-mods-check(); }
-                }
-
-                Button {
-                    text: "Check Updates";
-                    enabled: !root.loading;
-                    clicked => { root.refresh-mods(); }
-                }
+            if root.has-current-instance: AppButton {
+                text: "Check Updates";
+                primary: true;
+                enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
+                clicked => { root.refresh-mods(); }
             }
         }
 
-        // No current instance state
-        if !root.has-current-instance: Rectangle {
-            vertical-stretch: 1;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
-            VerticalLayout {
-                alignment: center;
-                padding: 24px;
-                spacing: 12px;
-
-                Text {
-                    text: "Select an instance first";
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: "Choose a Minecraft instance on the Home screen to check mod updates.";
-                    color: Theme.text-muted;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                }
-
-                HorizontalLayout {
-                    alignment: center;
-                    Button {
-                        text: "Go to Home";
-                        primary: true;
-                        clicked => { root.go-to-home(); }
-                    }
-                }
-            }
+        if !root.has-current-instance: EmptyStateCard {
+            title: "Select an instance first";
+            message: "Choose a Minecraft instance on the Home screen to check mod updates.";
+            action-label: "Go to Home";
+            action-clicked => { root.go-to-home(); }
         }
 
-        // Loading state
-        if root.has-current-instance && root.loading: Rectangle {
+        // Unresolved loader/version blocker
+        if root.has-current-instance && root.current-instance-unresolved: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
+            border-color: Theme.warning;
+            background: Theme.warning-soft;
 
             VerticalLayout {
                 alignment: center;
-                spacing: 12px;
-
-                HorizontalLayout {
-                    alignment: center;
-                    Spinner {
-                        indeterminate: true;
-                        width: 28px;
-                        height: 28px;
-                    }
-                }
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
-                    text: "Checking mod updates for " + root.target-version + "...";
-                    color: Theme.text-muted;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                }
-            }
-        }
-
-        // Error state
-        if root.has-current-instance && !root.loading && root.load-error != "": Rectangle {
-            vertical-stretch: 1;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.danger;
-            background: Theme.danger-soft;
-
-            VerticalLayout {
-                alignment: center;
-                padding: 24px;
-                spacing: 12px;
-
-                Text {
-                    text: "Mod update check failed";
-                    color: Theme.danger;
-                    font-size: 15px;
-                    font-weight: 600;
+                    text: "Loader / version not detected";
+                    color: Theme.warning;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
                 Text {
-                    text: root.load-error;
+                    text: "This folder contains a mods directory, but its mod loader or Minecraft version could not be detected. Confirm them before checking for mod updates.";
                     color: Theme.text;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
                     wrap: word-wrap;
                 }
 
                 HorizontalLayout {
                     alignment: center;
-                    Button {
-                        text: "Retry";
+                    AppButton {
+                        text: "Set loader & version";
                         primary: true;
-                        clicked => { root.refresh-mods(); }
+                        clicked => { root.open-metadata-confirm(root.current-instance-id); }
                     }
                 }
             }
         }
 
-        // Empty mods list
-        if root.has-current-instance && !root.loading && root.load-error == "" && root.mods.length == 0: Rectangle {
+        // First-time Modrinth hash notice in My folders mode
+        if root.has-current-instance && !root.current-instance-unresolved && root.hash-notice-open: SurfaceCard {
             vertical-stretch: 1;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
+            border-color: Theme.border-strong;
 
             VerticalLayout {
                 alignment: center;
-                padding: 24px;
-                spacing: 8px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
 
                 Text {
-                    text: "No mods found";
+                    text: "Before checking Modrinth";
                     color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
                     horizontal-alignment: center;
                 }
 
                 Text {
-                    text: "This instance has no installed mods to check.";
+                    text: "Carryover will send file hashes (not your files) to Modrinth to look for updates.";
                     color: Theme.text-muted;
-                    font-size: 13px;
+                    font-size: Metrics.font-body;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: Metrics.space-sm;
+
+                    AppButton {
+                        text: "Cancel";
+                        primary: false;
+                        clicked => { root.cancel-hash-notice(); }
+                    }
+
+                    AppButton {
+                        text: "Continue";
+                        primary: true;
+                        clicked => { root.accept-hash-notice(); }
+                    }
                 }
             }
         }
 
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && root.loading: LoadingStateCard {
+            message: "Checking mod updates for " + root.target-version + "...";
+        }
+
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error != "": ErrorStateCard {
+            title: "Mod update check failed";
+            message: root.load-error;
+            action-label: "Retry";
+            action-clicked => { root.refresh-mods(); }
+        }
+
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length == 0: EmptyStateCard {
+            title: "No mods checked yet";
+            message: "No installed mods were returned, or the update check has not been run yet.";
+        }
+
+        // Per-file read error summary
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.file-errors-summary != "": StatusBanner {
+            message: root.file-errors-summary;
+            is-error: false;
+            dismissible: true;
+            dismissed => { root.dismiss-file-errors(); }
+        }
+
+        // Summary & selection controls above Mods table
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length > 0: HorizontalLayout {
+            spacing: Metrics.space-md;
+
+            Text {
+                horizontal-stretch: 1;
+                height: Metrics.button-height;
+                text: root.mods-summary-line;
+                color: Theme.text-muted;
+                font-size: Metrics.font-body;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            AppButton {
+                text: "Select all updatable";
+                primary: false;
+                enabled: root.updatable-count > 0;
+                clicked => { root.select-all-updatable(); }
+            }
+
+            AppButton {
+                text: "Select none";
+                primary: false;
+                enabled: root.selected-count > 0;
+                clicked => { root.select-no-mods(); }
+            }
+        }
+
         // Mods table
-        if root.has-current-instance && !root.loading && root.load-error == "" && root.mods.length > 0: Rectangle {
+        if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length > 0: Rectangle {
             vertical-stretch: 1;
-            border-radius: 8px;
+            border-radius: Metrics.radius-md;
             border-width: 1px;
             border-color: Theme.border;
             background: Theme.surface;
@@ -270,66 +472,9 @@ export component ModsScreen inherits Rectangle {
             VerticalLayout {
                 spacing: 0px;
 
-                // Table header
-                Rectangle {
-                    height: 38px;
-                    background: Theme.surface-alt;
-
-                    HorizontalLayout {
-                        padding-left: 14px;
-                        padding-right: 14px;
-                        spacing: 12px;
-
-                        Text {
-                            width: 36px;
-                            text: "";
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            horizontal-stretch: 2;
-                            text: "NAME";
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            width: 100px;
-                            text: "CURRENT";
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            horizontal-stretch: 2;
-                            text: "STATUS";
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: "ALTERNATIVES";
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: Theme.border;
+                // Fixed table header built from shared ModTableLine
+                ModTableLine {
+                    is-header: true;
                 }
 
                 ScrollView {
@@ -339,96 +484,45 @@ export component ModsScreen inherits Rectangle {
                         spacing: 0px;
                         alignment: start;
 
-                        for row[idx] in root.mods: Rectangle {
-                            min-height: 46px;
-                            background: Math.mod(idx, 2) == 1 ? Theme.surface-alt : Theme.surface;
-
-                            VerticalLayout {
-                                spacing: 0px;
-
-                                HorizontalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    padding-top: 8px;
-                                    padding-bottom: 8px;
-                                    spacing: 12px;
-
-                                    Rectangle {
-                                        width: 36px;
-
-                                        CheckBox {
-                                            x: 0px;
-                                            y: (parent.height - self.height) / 2;
-                                            checked: row.checked;
-                                            toggled => { root.toggle-mod(row.id); }
-                                        }
-                                    }
-
-                                    Text {
-                                        horizontal-stretch: 2;
-                                        text: row.name;
-                                        color: Theme.text;
-                                        font-size: 13px;
-                                        font-weight: 500;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-
-                                    Text {
-                                        width: 100px;
-                                        text: row.installed;
-                                        color: Theme.text-muted;
-                                        font-size: 12px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-
-                                    HorizontalLayout {
-                                        horizontal-stretch: 2;
-                                        alignment: start;
-
-                                        VerticalLayout {
-                                            alignment: center;
-                                            StatusPill {
-                                                label: row.status-text;
-                                                kind: row.status-kind;
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: row.alternatives == "" ? "—" : row.alternatives;
-                                        color: row.alternatives == "" ? Theme.text-muted : Theme.text;
-                                        font-size: 12px;
-                                        vertical-alignment: center;
-                                        wrap: word-wrap;
-                                    }
-                                }
-
-                                Rectangle {
-                                    height: 1px;
-                                    background: Theme.border;
-                                }
-                            }
+                        for row in root.mods: ModTableLine {
+                            is-header: false;
+                            checked: row.checked;
+                            unreadable: row.unreadable;
+                            name-text: row.name;
+                            current-text: row.installed;
+                            status-text: row.status-text;
+                            status-kind: row.status-kind;
+                            status-tooltip: row.status-tooltip;
+                            alternatives-text: row.alternatives;
+                            toggled => { root.toggle-mod(row.id); }
                         }
                     }
                 }
 
-                // Footer summary
+                // Fixed footer summary
                 Rectangle {
-                    height: 36px;
+                    height: Metrics.table-header-height;
                     background: Theme.surface-alt;
 
-                    HorizontalLayout {
-                        padding-left: 14px;
-                        padding-right: 14px;
+                    VerticalLayout {
+                        spacing: 0px;
 
-                        Text {
-                            text: root.selected-count + " of " + root.mods.length + " selected";
-                            color: Theme.text-muted;
-                            font-size: 12px;
-                            vertical-alignment: center;
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.border;
+                        }
+
+                        HorizontalLayout {
+                            vertical-stretch: 1;
+                            padding-left: ModsColumns.cell-padding-x;
+                            padding-right: ModsColumns.cell-padding-x;
+
+                            Text {
+                                text: root.selected-count + " of " + root.mods.length + " selected · Read-only preview";
+                                color: Theme.text-muted;
+                                font-size: Metrics.font-caption;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }

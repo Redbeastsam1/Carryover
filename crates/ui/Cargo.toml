@@ -8,4 +8,6 @@ publish = false
 carryover-types.workspace = true
 tokio.workspace = true
 engine.workspace = true
+launchers = { path = "../launchers" }
+rfd = "0.15"
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::poll_fn;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 use std::task::Poll;
 use std::thread::JoinHandle;
 
@@ -8,12 +9,15 @@ use carryover_types::{
     EngineCommand, EngineError, Event, Instance, InstanceId, Launcher, Loader, McVersion, ModInfo,
     UpdateStatus,
 };
-use engine::Engine;
+use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
 
-use crate::{ModStatusKind, Screen};
+use crate::{DataSource, ModStatusKind, Screen};
 
 pub type OpId = u64;
+pub type EngineHandle = Arc<RwLock<Arc<dyn Engine>>>;
+pub type DiscoverFn = Arc<dyn Fn() -> Vec<Instance> + Send + Sync>;
+type DiscoveryDone = (OpId, Result<Vec<(Instance, bool)>, String>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceView {
@@ -23,6 +27,25 @@ pub struct InstanceView {
     pub loader: String,
     pub launcher: String,
     pub selected: bool,
+    pub removable: bool,
+    pub unresolved_metadata: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddFolderDialogView {
+    pub open: bool,
+    pub folder_label: String,
+    pub default_name: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmMetadataDialogView {
+    pub open: bool,
+    pub instance_name: String,
+    pub default_loader: String,
+    pub default_version: String,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,13 +65,17 @@ pub struct ModRowView {
     pub installed: String,
     pub status_text: String,
     pub status_kind: ModStatusKind,
+    pub status_tooltip: String,
     pub alternatives: String,
     pub checked: bool,
+    pub unreadable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModsView {
     pub has_current_instance: bool,
+    pub current_instance_unresolved: bool,
+    pub current_instance_id: String,
     pub current_instance_name: String,
     pub current_instance_meta: String,
     pub target_versions: Vec<String>,
@@ -56,15 +83,22 @@ pub struct ModsView {
     pub rows: Vec<ModRowView>,
     pub loading: bool,
     pub error: Option<String>,
+    pub file_errors_summary: String,
+    pub summary_line: String,
+    pub hash_notice_open: bool,
     pub selected_count: i32,
+    pub updatable_count: i32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiUpdate {
     ScreenChanged(Screen),
+    DataSourceChanged(DataSource),
     Error(Option<String>),
     Instances(InstancesView),
     Mods(ModsView),
+    AddFolderDialog(AddFolderDialogView),
+    ConfirmMetadataDialog(ConfirmMetadataDialogView),
 }
 
 pub trait UiSink: Send + Sync + 'static {
@@ -74,13 +108,35 @@ pub trait UiSink: Send + Sync + 'static {
 #[derive(Debug)]
 pub enum ControllerCommand {
     Navigate(Screen),
+    SelectDataSource(DataSource),
     DismissError,
     LoadInstances,
     CancelInstancesLoad,
     SelectInstance(InstanceId),
+    BeginAddFolder,
+    #[allow(dead_code)]
+    PickedFolder(Option<PathBuf>),
+    ConfirmAddFolder {
+        name: String,
+        loader: String,
+        version: String,
+    },
+    CancelAddFolder,
+    RemoveInstance(InstanceId),
+    OpenMetadataConfirm(InstanceId),
+    ConfirmMetadata {
+        loader: String,
+        version: String,
+    },
+    CancelMetadataConfirm,
     SelectTargetVersion(String),
     RefreshMods,
     CancelModsCheck,
+    DismissFileErrors,
+    AcceptModrinthHashNotice,
+    CancelModrinthHashNotice,
+    SelectAllUpdatableMods,
+    SelectNoMods,
     ToggleMod(String),
 }
 
@@ -99,13 +155,27 @@ struct ActiveOperation {
 }
 
 struct WorkerState {
-    engine: Arc<dyn Engine>,
+    engine: EngineHandle,
+    mock_engine: Arc<dyn Engine>,
+    discover_fn: DiscoverFn,
+    discovery_tx: mpsc::UnboundedSender<DiscoveryDone>,
+    folder_pick_tx: mpsc::UnboundedSender<Option<PathBuf>>,
     sink: Arc<dyn UiSink>,
     active_receivers: HashMap<OpId, ActiveOperation>,
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
+    data_source: DataSource,
 
+    discovered_instances: Vec<Instance>,
+    manual_instances: Vec<Instance>,
+    has_mods_dir_by_id: HashSet<InstanceId>,
+    confirmed_overrides: HashMap<InstanceId, (Loader, McVersion)>,
+    removed_instance_ids: HashSet<InstanceId>,
+    pending_add_folder: Option<PathBuf>,
+    pending_confirm_instance: Option<InstanceId>,
+    folder_picker_open: bool,
+    latest_discovery_op: Option<OpId>,
     instances: Vec<Instance>,
     instances_loading: bool,
     instances_error: Option<String>,
@@ -118,19 +188,43 @@ struct WorkerState {
     checked_mods: HashSet<String>,
     mods_loading: bool,
     mods_error: Option<String>,
+    file_errors_dismissed: bool,
     latest_mods_op: Option<OpId>,
     mods_loaded_for: Option<(InstanceId, McVersion)>,
+    modrinth_hash_notice_accepted: bool,
+    hash_notice_open: bool,
 }
 
 impl WorkerState {
-    fn new(engine: Arc<dyn Engine>, sink: Arc<dyn UiSink>) -> Self {
+    fn new(
+        engine: EngineHandle,
+        sink: Arc<dyn UiSink>,
+        discover_fn: DiscoverFn,
+        discovery_tx: mpsc::UnboundedSender<DiscoveryDone>,
+        folder_pick_tx: mpsc::UnboundedSender<Option<PathBuf>>,
+    ) -> Self {
+        let mock_engine = Arc::clone(&*engine.read().unwrap());
         Self {
             engine,
+            mock_engine,
+            discover_fn,
+            discovery_tx,
+            folder_pick_tx,
             sink,
             active_receivers: HashMap::new(),
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
+            data_source: DataSource::Demo,
+            discovered_instances: Vec::new(),
+            manual_instances: Vec::new(),
+            has_mods_dir_by_id: HashSet::new(),
+            confirmed_overrides: HashMap::new(),
+            removed_instance_ids: HashSet::new(),
+            pending_add_folder: None,
+            pending_confirm_instance: None,
+            folder_picker_open: false,
+            latest_discovery_op: None,
             instances: Vec::new(),
             instances_loading: false,
             instances_error: None,
@@ -142,18 +236,171 @@ impl WorkerState {
             checked_mods: HashSet::new(),
             mods_loading: false,
             mods_error: None,
+            file_errors_dismissed: false,
             latest_mods_op: None,
             mods_loaded_for: None,
+            modrinth_hash_notice_accepted: false,
+            hash_notice_open: false,
         }
     }
 
     fn submit(&mut self, kind: OpKind, command: EngineCommand) -> OpId {
         let op_id = self.next_op_id;
         self.next_op_id += 1;
-        let rx = self.engine.submit(command);
+        let engine = Arc::clone(&*self.engine.read().unwrap());
+        let rx = engine.submit(command);
         self.active_receivers
             .insert(op_id, ActiveOperation { kind, rx });
         op_id
+    }
+
+    fn swap_engine(&mut self, new_engine: Arc<dyn Engine>) {
+        *self.engine.write().unwrap() = new_engine;
+    }
+
+    fn merge_real_instances(&self) -> Vec<Instance> {
+        let mut merged = Vec::new();
+        let mut seen = HashSet::new();
+        for inst in self
+            .manual_instances
+            .iter()
+            .chain(self.discovered_instances.iter())
+        {
+            if self.removed_instance_ids.contains(&inst.id) {
+                continue;
+            }
+            if seen.insert(inst.id.clone()) {
+                let mut adjusted = inst.clone();
+                if let Some((loader, version)) = self.confirmed_overrides.get(&adjusted.id) {
+                    adjusted.loader = *loader;
+                    adjusted.version = version.clone();
+                }
+                merged.push(adjusted);
+            }
+        }
+        merged
+    }
+
+    fn is_instance_unresolved(&self, inst: &Instance) -> bool {
+        self.data_source == DataSource::MyFolders
+            && self.has_mods_dir_by_id.contains(&inst.id)
+            && (inst.loader == Loader::Vanilla || inst.version.release == "unknown")
+    }
+
+    fn rebuild_real_engine(&mut self) -> Result<(), EngineError> {
+        let combined = self.merge_real_instances();
+        let real = RealEngine::new(combined)?;
+        self.swap_engine(Arc::new(real));
+        Ok(())
+    }
+
+    fn start_discovery(&mut self) {
+        self.instances_loading = true;
+        self.instances_error = None;
+        self.latest_instances_op = None;
+        let op_id = self.next_op_id;
+        self.next_op_id += 1;
+        self.latest_discovery_op = Some(op_id);
+        self.emit_instances();
+
+        let discover = Arc::clone(&self.discover_fn);
+        let tx = self.discovery_tx.clone();
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                (discover)()
+                    .into_iter()
+                    .map(|inst| {
+                        let has_mods = inst.root.join("mods").is_dir();
+                        (inst, has_mods)
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(|e| format!("discovery task failed: {e}"));
+            let _ = tx.send((op_id, result));
+        });
+    }
+
+    fn handle_discovery_result(
+        &mut self,
+        op_id: OpId,
+        result: Result<Vec<(Instance, bool)>, String>,
+    ) {
+        if self.latest_discovery_op != Some(op_id) {
+            return;
+        }
+        self.latest_discovery_op = None;
+        match result {
+            Ok(discovered) => {
+                self.has_mods_dir_by_id = self
+                    .manual_instances
+                    .iter()
+                    .map(|i| i.id.clone())
+                    .chain(
+                        discovered
+                            .iter()
+                            .filter(|(_, has_mods)| *has_mods)
+                            .map(|(inst, _)| inst.id.clone()),
+                    )
+                    .collect();
+                self.discovered_instances = discovered.into_iter().map(|(inst, _)| inst).collect();
+                if self.data_source != DataSource::MyFolders {
+                    return;
+                }
+                match self.rebuild_real_engine() {
+                    Ok(()) => {
+                        let engine_op = self.submit(OpKind::Instances, EngineCommand::Instances);
+                        self.latest_instances_op = Some(engine_op);
+                    }
+                    Err(err) => {
+                        self.instances_loading = false;
+                        self.instances_error = Some(err.to_string());
+                        self.report_error(err);
+                        self.emit_instances();
+                    }
+                }
+            }
+            Err(message) => {
+                self.instances_loading = false;
+                self.instances_error = Some(message.clone());
+                self.report_error(EngineError::Failed(message));
+                self.emit_instances();
+            }
+        }
+    }
+
+    fn switch_data_source(&mut self, source: DataSource) {
+        if self.data_source == source {
+            return;
+        }
+        if source == DataSource::Demo {
+            self.swap_engine(Arc::clone(&self.mock_engine));
+        } else if let Err(err) = self.rebuild_real_engine() {
+            self.report_error(err);
+            return;
+        }
+        self.data_source = source;
+        self.instances.clear();
+        self.instances_loading = false;
+        self.instances_error = None;
+        self.latest_discovery_op = None;
+        self.latest_instances_op = None;
+        self.current_instance_id = None;
+        self.known_versions = default_known_versions(&[]);
+        self.selected_target_version = None;
+        self.mods.clear();
+        self.checked_mods.clear();
+        self.mods_loading = false;
+        self.mods_error = None;
+        self.file_errors_dismissed = false;
+        self.latest_mods_op = None;
+        self.mods_loaded_for = None;
+        self.hash_notice_open = false;
+
+        self.sink.dispatch(UiUpdate::DataSourceChanged(source));
+        self.emit_instances();
+        self.emit_mods();
+        self.handle_command(ControllerCommand::LoadInstances);
     }
 
     fn current_instance(&self) -> Option<&Instance> {
@@ -167,9 +414,9 @@ impl WorkerState {
                 true,
                 inst.name.clone(),
                 format!(
-                    "{} · {} · {}",
-                    inst.version.release,
+                    "{} {} · {}",
                     format_loader(inst.loader),
+                    inst.version.release,
                     format_launcher(inst.launcher)
                 ),
             ),
@@ -188,6 +435,8 @@ impl WorkerState {
                 loader: format_loader(inst.loader).to_owned(),
                 launcher: format_launcher(inst.launcher).to_owned(),
                 selected: self.current_instance_id.as_deref() == Some(inst.id.as_str()),
+                removable: self.data_source == DataSource::MyFolders,
+                unresolved_metadata: self.is_instance_unresolved(inst),
             })
             .collect();
 
@@ -206,6 +455,10 @@ impl WorkerState {
     fn build_mods_view(&self) -> ModsView {
         let (has_current_instance, current_instance_name, current_instance_meta) =
             self.current_instance_summary();
+        let (current_instance_id, current_instance_unresolved) = match self.current_instance() {
+            Some(inst) => (inst.id.clone(), self.is_instance_unresolved(inst)),
+            None => (String::new(), false),
+        };
 
         let target_versions = self
             .known_versions
@@ -218,27 +471,62 @@ impl WorkerState {
             .map(|v| v.release.clone())
             .unwrap_or_default();
 
+        let instance_loader = self.current_instance().map(|inst| inst.loader);
         let rows: Vec<ModRowView> = self
             .mods
             .iter()
             .map(|m| {
-                let (status_text, status_kind, alternatives) = format_mod_status(&m.status);
+                let unreadable =
+                    self.data_source == DataSource::MyFolders && m.id.starts_with("unreadable:");
+                let (status_text, status_kind, status_tooltip, alternatives) =
+                    format_mod_status_for_source(m, self.data_source, instance_loader);
                 ModRowView {
                     id: m.id.clone(),
                     name: m.name.clone(),
                     installed: m.installed.clone(),
                     status_text,
                     status_kind,
+                    status_tooltip,
                     alternatives,
                     checked: self.checked_mods.contains(&m.id),
+                    unreadable,
                 }
             })
             .collect();
 
+        let file_errors_summary =
+            if self.data_source == DataSource::MyFolders && !self.file_errors_dismissed {
+                let bad_files: Vec<&str> = self
+                    .mods
+                    .iter()
+                    .filter(|m| m.id.starts_with("unreadable:"))
+                    .map(|m| m.name.as_str())
+                    .collect();
+                if bad_files.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "Could not read {} mod file(s): {}",
+                        bad_files.len(),
+                        bad_files.join(", ")
+                    )
+                }
+            } else {
+                String::new()
+            };
+
+        let summary_line = format_mods_summary(&self.mods, self.data_source);
         let selected_count = rows.iter().filter(|r| r.checked).count() as i32;
+        let updatable_count = self
+            .mods
+            .iter()
+            .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
+            .count() as i32;
 
         ModsView {
             has_current_instance,
+            current_instance_unresolved,
+            current_instance_id,
             current_instance_name,
             current_instance_meta,
             target_versions,
@@ -246,7 +534,11 @@ impl WorkerState {
             rows,
             loading: self.mods_loading,
             error: self.mods_error.clone(),
+            file_errors_summary,
+            summary_line,
+            hash_notice_open: self.hash_notice_open,
             selected_count,
+            updatable_count,
         }
     }
 
@@ -274,13 +566,28 @@ impl WorkerState {
         let Some(inst) = self.current_instance().cloned() else {
             return;
         };
+        if self.is_instance_unresolved(&inst) {
+            self.mods_loading = false;
+            self.mods_error = None;
+            self.hash_notice_open = false;
+            self.emit_mods();
+            return;
+        }
+        if self.data_source == DataSource::MyFolders && !self.modrinth_hash_notice_accepted {
+            self.hash_notice_open = true;
+            self.mods_loading = false;
+            self.emit_mods();
+            return;
+        }
         let target = self
             .selected_target_version
             .clone()
             .unwrap_or_else(|| inst.version.clone());
         self.selected_target_version = Some(target.clone());
+        self.hash_notice_open = false;
         self.mods_loading = true;
         self.mods_error = None;
+        self.file_errors_dismissed = false;
 
         let op_id = self.submit(
             OpKind::CheckModUpdates {
@@ -294,6 +601,266 @@ impl WorkerState {
         );
         self.latest_mods_op = Some(op_id);
         self.emit_mods();
+    }
+
+    fn emit_add_folder_dialog(
+        &self,
+        open: bool,
+        folder_label: String,
+        default_name: String,
+        error: Option<String>,
+    ) {
+        self.sink
+            .dispatch(UiUpdate::AddFolderDialog(AddFolderDialogView {
+                open,
+                folder_label,
+                default_name,
+                error,
+            }));
+    }
+
+    fn close_add_folder_dialog(&mut self) {
+        self.pending_add_folder = None;
+        self.emit_add_folder_dialog(false, String::new(), String::new(), None);
+    }
+
+    fn handle_picked_folder(&mut self, picked: Option<PathBuf>) {
+        self.folder_picker_open = false;
+        let Some(path) = picked else {
+            return;
+        };
+        if self.data_source != DataSource::MyFolders {
+            return;
+        }
+        if !path.join("mods").is_dir() {
+            self.report_error(EngineError::Failed(
+                "Selected folder has no 'mods' subfolder. Choose the folder that CONTAINS the mods folder (for a Prism instance, its .minecraft folder).".into(),
+            ));
+            return;
+        }
+        let default_name = folder_display_label(&path);
+        self.pending_add_folder = Some(path);
+        self.emit_add_folder_dialog(true, default_name.clone(), default_name, None);
+    }
+
+    fn confirm_add_folder(&mut self, name: String, loader: String, version: String) {
+        let Some(path) = self.pending_add_folder.clone() else {
+            return;
+        };
+        let folder_label = folder_display_label(&path);
+        let trimmed_name = name.trim();
+        let trimmed_version = version.trim();
+        if trimmed_name.is_empty() || trimmed_version.is_empty() {
+            self.emit_add_folder_dialog(
+                true,
+                folder_label,
+                name,
+                Some("Display name and Minecraft version are required.".into()),
+            );
+            return;
+        }
+        if !path.join("mods").is_dir() {
+            let msg = "Selected folder does not contain a 'mods' subfolder.".to_owned();
+            self.report_error(EngineError::Failed(msg.clone()));
+            self.emit_add_folder_dialog(true, folder_label, name, Some(msg));
+            return;
+        }
+        let Some(parsed_loader) = parse_mod_loader(&loader) else {
+            self.emit_add_folder_dialog(
+                true,
+                folder_label,
+                name,
+                Some("Choose Fabric, Quilt, Forge, or NeoForge.".into()),
+            );
+            return;
+        };
+        let Some(mut inst) = launchers::folder_with(
+            &path,
+            launchers::Detected {
+                loader: Some(parsed_loader),
+                version: Some(trimmed_version.to_owned()),
+            },
+        ) else {
+            let msg = "Selected folder does not contain a 'mods' subfolder.".to_owned();
+            self.report_error(EngineError::Failed(msg.clone()));
+            self.emit_add_folder_dialog(true, folder_label, name, Some(msg));
+            return;
+        };
+        inst.name = trimmed_name.to_owned();
+        let inst_id = inst.id.clone();
+        self.has_mods_dir_by_id.insert(inst_id.clone());
+        self.confirmed_overrides
+            .insert(inst_id.clone(), (parsed_loader, inst.version.clone()));
+        self.removed_instance_ids.remove(&inst_id);
+        self.manual_instances.retain(|i| i.id != inst_id);
+        self.manual_instances.push(inst);
+        self.close_add_folder_dialog();
+
+        if self.data_source == DataSource::MyFolders {
+            match self.rebuild_real_engine() {
+                Ok(()) => {
+                    self.instances_loading = true;
+                    self.instances_error = None;
+                    let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
+                    self.latest_instances_op = Some(op_id);
+                    self.emit_instances();
+                }
+                Err(err) => self.report_error(err),
+            }
+        }
+    }
+
+    fn remove_instance(&mut self, id: &str) {
+        if self.data_source != DataSource::MyFolders {
+            return;
+        }
+        self.manual_instances.retain(|i| i.id != id);
+        self.discovered_instances.retain(|i| i.id != id);
+        self.removed_instance_ids.insert(id.to_owned());
+
+        if self.current_instance_id.as_deref() == Some(id) {
+            self.current_instance_id = None;
+            self.selected_target_version = None;
+            self.mods.clear();
+            self.checked_mods.clear();
+            self.mods_loading = false;
+            self.mods_error = None;
+            self.latest_mods_op = None;
+            self.mods_loaded_for = None;
+            self.emit_mods();
+        }
+
+        match self.rebuild_real_engine() {
+            Ok(()) => {
+                self.instances_loading = true;
+                self.instances_error = None;
+                let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
+                self.latest_instances_op = Some(op_id);
+                self.emit_instances();
+            }
+            Err(err) => self.report_error(err),
+        }
+    }
+
+    fn emit_confirm_metadata_dialog(
+        &self,
+        open: bool,
+        instance_name: String,
+        default_loader: String,
+        default_version: String,
+        error: Option<String>,
+    ) {
+        self.sink
+            .dispatch(UiUpdate::ConfirmMetadataDialog(ConfirmMetadataDialogView {
+                open,
+                instance_name,
+                default_loader,
+                default_version,
+                error,
+            }));
+    }
+
+    fn open_metadata_confirm(&mut self, id: &str) {
+        let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
+            return;
+        };
+        self.pending_confirm_instance = Some(inst.id);
+        let default_loader = if inst.loader == Loader::Vanilla {
+            "Fabric".to_owned()
+        } else {
+            format_loader(inst.loader).to_owned()
+        };
+        let default_version = if inst.version.release == "unknown" {
+            String::new()
+        } else {
+            inst.version.release
+        };
+        self.emit_confirm_metadata_dialog(true, inst.name, default_loader, default_version, None);
+    }
+
+    fn close_metadata_confirm(&mut self) {
+        self.pending_confirm_instance = None;
+        self.emit_confirm_metadata_dialog(
+            false,
+            String::new(),
+            "Fabric".into(),
+            String::new(),
+            None,
+        );
+    }
+
+    fn confirm_metadata(&mut self, loader: String, version: String) {
+        let Some(id) = self.pending_confirm_instance.clone() else {
+            return;
+        };
+        let instance_name = self
+            .instances
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
+        let trimmed_version = version.trim();
+        if trimmed_version.is_empty() || trimmed_version.eq_ignore_ascii_case("unknown") {
+            self.emit_confirm_metadata_dialog(
+                true,
+                instance_name,
+                loader,
+                version,
+                Some("Enter a valid Minecraft version (e.g. 1.20.1).".into()),
+            );
+            return;
+        }
+        let Some(parsed_loader) = parse_mod_loader(&loader) else {
+            self.emit_confirm_metadata_dialog(
+                true,
+                instance_name,
+                loader,
+                version,
+                Some("Choose Fabric, Quilt, Forge, or NeoForge.".into()),
+            );
+            return;
+        };
+        let confirmed_version = McVersion {
+            release: trimmed_version.to_owned(),
+            data_version: None,
+        };
+        self.confirmed_overrides
+            .insert(id.clone(), (parsed_loader, confirmed_version.clone()));
+        for list in [&mut self.manual_instances, &mut self.discovered_instances] {
+            if let Some(inst) = list.iter_mut().find(|i| i.id == id) {
+                inst.loader = parsed_loader;
+                inst.version = confirmed_version.clone();
+            }
+        }
+        if let Some(inst) = self.instances.iter_mut().find(|i| i.id == id) {
+            inst.loader = parsed_loader;
+            inst.version = confirmed_version.clone();
+        }
+        if self.current_instance_id.as_deref() == Some(id.as_str()) {
+            self.selected_target_version = Some(confirmed_version);
+            self.mods_loaded_for = None;
+        }
+        self.close_metadata_confirm();
+
+        if self.data_source == DataSource::MyFolders {
+            match self.rebuild_real_engine() {
+                Ok(()) => {
+                    self.instances_loading = true;
+                    self.instances_error = None;
+                    let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
+                    self.latest_instances_op = Some(op_id);
+                    self.emit_instances();
+                    if self.current_screen == Screen::Mods
+                        && self.current_instance_id.as_deref() == Some(id.as_str())
+                    {
+                        self.start_mod_check();
+                    } else {
+                        self.emit_mods();
+                    }
+                }
+                Err(err) => self.report_error(err),
+            }
+        }
     }
 
     fn handle_command(&mut self, cmd: ControllerCommand) {
@@ -315,20 +882,34 @@ impl WorkerState {
                     }
                 }
             }
+            ControllerCommand::SelectDataSource(source) => {
+                self.switch_data_source(source);
+            }
             ControllerCommand::DismissError => {
                 self.sink.dispatch(UiUpdate::Error(None));
             }
             ControllerCommand::LoadInstances => {
-                self.instances_loading = true;
-                self.instances_error = None;
-                let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
-                self.latest_instances_op = Some(op_id);
-                self.emit_instances();
+                if self.data_source == DataSource::MyFolders {
+                    self.removed_instance_ids.clear();
+                    self.start_discovery();
+                } else {
+                    self.instances_loading = true;
+                    self.instances_error = None;
+                    let op_id = self.submit(OpKind::Instances, EngineCommand::Instances);
+                    self.latest_instances_op = Some(op_id);
+                    self.emit_instances();
+                }
             }
             ControllerCommand::CancelInstancesLoad => {
-                if let Some(op_id) = self.latest_instances_op.take() {
+                let cancelled_discovery = self.latest_discovery_op.take().is_some();
+                let cancelled_engine = if let Some(op_id) = self.latest_instances_op.take() {
                     // Dropping the receiver cancels the in-flight engine operation.
                     self.active_receivers.remove(&op_id);
+                    true
+                } else {
+                    false
+                };
+                if cancelled_discovery || cancelled_engine {
                     self.instances_loading = false;
                     self.emit_instances();
                 }
@@ -337,15 +918,70 @@ impl WorkerState {
                 let Some(inst) = self.instances.iter().find(|i| i.id == id).cloned() else {
                     return;
                 };
-                self.current_instance_id = Some(inst.id);
-                self.selected_target_version = Some(inst.version);
+                self.current_instance_id = Some(inst.id.clone());
+                self.selected_target_version = if inst.version.release == "unknown" {
+                    None
+                } else {
+                    Some(inst.version.clone())
+                };
                 self.mods.clear();
                 self.checked_mods.clear();
                 self.mods_error = None;
                 self.mods_loaded_for = None;
                 self.latest_mods_op = None;
+                self.hash_notice_open = false;
                 self.emit_instances();
-                self.start_mod_check();
+                if self.is_instance_unresolved(&inst) {
+                    self.emit_mods();
+                    self.open_metadata_confirm(&inst.id);
+                } else if self.data_source == DataSource::Demo
+                    || self.modrinth_hash_notice_accepted
+                    || self.current_screen == Screen::Mods
+                {
+                    self.start_mod_check();
+                } else {
+                    self.emit_mods();
+                }
+            }
+            ControllerCommand::BeginAddFolder => {
+                if self.data_source != DataSource::MyFolders || self.folder_picker_open {
+                    return;
+                }
+                self.folder_picker_open = true;
+                let tx = self.folder_pick_tx.clone();
+                tokio::spawn(async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Choose Minecraft game folder")
+                        .pick_folder()
+                        .await
+                        .map(|handle| handle.path().to_path_buf());
+                    let _ = tx.send(picked);
+                });
+            }
+            ControllerCommand::PickedFolder(picked) => {
+                self.handle_picked_folder(picked);
+            }
+            ControllerCommand::ConfirmAddFolder {
+                name,
+                loader,
+                version,
+            } => {
+                self.confirm_add_folder(name, loader, version);
+            }
+            ControllerCommand::CancelAddFolder => {
+                self.close_add_folder_dialog();
+            }
+            ControllerCommand::RemoveInstance(id) => {
+                self.remove_instance(&id);
+            }
+            ControllerCommand::OpenMetadataConfirm(id) => {
+                self.open_metadata_confirm(&id);
+            }
+            ControllerCommand::ConfirmMetadata { loader, version } => {
+                self.confirm_metadata(loader, version);
+            }
+            ControllerCommand::CancelMetadataConfirm => {
+                self.close_metadata_confirm();
             }
             ControllerCommand::SelectTargetVersion(release) => {
                 if self.current_instance_id.is_none() {
@@ -365,6 +1001,32 @@ impl WorkerState {
                     self.mods_loading = false;
                     self.emit_mods();
                 }
+            }
+            ControllerCommand::DismissFileErrors => {
+                self.file_errors_dismissed = true;
+                self.emit_mods();
+            }
+            ControllerCommand::AcceptModrinthHashNotice => {
+                self.modrinth_hash_notice_accepted = true;
+                self.hash_notice_open = false;
+                self.start_mod_check();
+            }
+            ControllerCommand::CancelModrinthHashNotice => {
+                self.hash_notice_open = false;
+                self.emit_mods();
+            }
+            ControllerCommand::SelectAllUpdatableMods => {
+                self.checked_mods = self
+                    .mods
+                    .iter()
+                    .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
+                    .map(|m| m.id.clone())
+                    .collect();
+                self.emit_mods();
+            }
+            ControllerCommand::SelectNoMods => {
+                self.checked_mods.clear();
+                self.emit_mods();
             }
             ControllerCommand::ToggleMod(id) => {
                 if !self.mods.iter().any(|m| m.id == id) {
@@ -402,13 +1064,20 @@ impl WorkerState {
                     self.emit_instances();
                 }
             }
-            Event::Mods(rows) => {
+            Event::Mods(mut rows) => {
                 if self.latest_mods_op == Some(op_id) {
                     if let OpKind::CheckModUpdates {
                         instance_id,
                         target_version,
                     } = kind
                     {
+                        rows.sort_by(|a, b| {
+                            a.name
+                                .to_lowercase()
+                                .cmp(&b.name.to_lowercase())
+                                .then_with(|| a.name.cmp(&b.name))
+                                .then_with(|| a.id.cmp(&b.id))
+                        });
                         self.checked_mods = rows
                             .iter()
                             .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
@@ -503,6 +1172,24 @@ fn default_known_versions(instances: &[Instance]) -> Vec<McVersion> {
     versions
 }
 
+fn folder_display_label(path: &std::path::Path) -> String {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "Minecraft folder".to_owned())
+}
+
+fn parse_mod_loader(label: &str) -> Option<Loader> {
+    match label {
+        "Fabric" => Some(Loader::Fabric),
+        "Quilt" => Some(Loader::Quilt),
+        "Forge" => Some(Loader::Forge),
+        "NeoForge" => Some(Loader::NeoForge),
+        _ => None,
+    }
+}
+
 pub fn format_loader(loader: Loader) -> &'static str {
     match loader {
         Loader::Vanilla => "Vanilla",
@@ -519,6 +1206,112 @@ pub fn format_launcher(launcher: Launcher) -> &'static str {
         Launcher::Vanilla => "Vanilla",
         Launcher::Folder => "Folder",
     }
+}
+
+pub fn strip_loader_prefix(version: &str, loader: Option<Loader>) -> &str {
+    let prefix = match loader {
+        Some(Loader::Fabric) => "fabric-",
+        Some(Loader::Quilt) => "quilt-",
+        Some(Loader::Forge) => "forge-",
+        Some(Loader::NeoForge) => "neoforge-",
+        Some(Loader::Vanilla) | None => return version,
+    };
+    if let Some(head) = version.get(..prefix.len()) {
+        if head.eq_ignore_ascii_case(prefix) && version.len() > prefix.len() {
+            return &version[prefix.len()..];
+        }
+    }
+    version
+}
+
+pub fn format_mods_summary(mods: &[ModInfo], data_source: DataSource) -> String {
+    let mut up_to_date = 0usize;
+    let mut available = 0usize;
+    let mut no_build = 0usize;
+    let mut incompatible = 0usize;
+    let mut not_found = 0usize;
+    let mut unreadable = 0usize;
+
+    for m in mods {
+        if data_source == DataSource::MyFolders && m.id.starts_with("unreadable:") {
+            unreadable += 1;
+            continue;
+        }
+        match &m.status {
+            UpdateStatus::Current => up_to_date += 1,
+            UpdateStatus::Available { .. } => available += 1,
+            UpdateStatus::NoBuildForTarget { .. } => no_build += 1,
+            UpdateStatus::Incompatible => incompatible += 1,
+            UpdateStatus::Unknown => not_found += 1,
+        }
+    }
+
+    let mut parts = Vec::new();
+    if up_to_date > 0 {
+        parts.push(format!("{up_to_date} up to date"));
+    }
+    if available > 0 {
+        let noun = if available == 1 { "update" } else { "updates" };
+        parts.push(format!("{available} {noun} available"));
+    }
+    if no_build > 0 {
+        parts.push(format!("{no_build} no build"));
+    }
+    if incompatible > 0 {
+        parts.push(format!("{incompatible} incompatible"));
+    }
+    if not_found > 0 {
+        let label = if data_source == DataSource::MyFolders {
+            "not found"
+        } else {
+            "unknown"
+        };
+        parts.push(format!("{not_found} {label}"));
+    }
+    if unreadable > 0 {
+        parts.push(format!("{unreadable} could not be read"));
+    }
+
+    let total_noun = if mods.len() == 1 { "mod" } else { "mods" };
+    if parts.is_empty() {
+        format!("{} {total_noun}", mods.len())
+    } else {
+        format!("{} {total_noun}: {}", mods.len(), parts.join(", "))
+    }
+}
+
+pub fn format_mod_status_for_source(
+    mod_info: &ModInfo,
+    data_source: DataSource,
+    instance_loader: Option<Loader>,
+) -> (String, ModStatusKind, String, String) {
+    if data_source == DataSource::MyFolders && mod_info.id.starts_with("unreadable:") {
+        return (
+            "Could not read mod file".into(),
+            ModStatusKind::Incompatible,
+            "This .jar file could not be read or parsed as a mod archive.".into(),
+            String::new(),
+        );
+    }
+    if data_source == DataSource::MyFolders && mod_info.status == UpdateStatus::Unknown {
+        return (
+            "Not found on Modrinth".into(),
+            ModStatusKind::Unknown,
+            "Some mods are only published on CurseForge, so they can't be checked yet.".into(),
+            String::new(),
+        );
+    }
+    if let UpdateStatus::Available { version } = &mod_info.status {
+        let display_ver = strip_loader_prefix(version, instance_loader);
+        return (
+            format!("Update available: {display_ver}"),
+            ModStatusKind::Available,
+            String::new(),
+            String::new(),
+        );
+    }
+    let (text, kind, alternatives) = format_mod_status(&mod_info.status);
+    (text, kind, String::new(), alternatives)
 }
 
 pub fn format_mod_status(status: &UpdateStatus) -> (String, ModStatusKind, String) {
@@ -543,16 +1336,20 @@ pub fn format_mod_status(status: &UpdateStatus) -> (String, ModStatusKind, Strin
     }
 }
 
-/// App-level controller owning the engine, tokio worker thread, and active event receivers.
+/// App-level controller owning a swappable engine handle, tokio worker thread, and active event receivers.
 pub struct AppController {
     #[allow(dead_code)]
-    engine: Arc<dyn Engine>,
+    engine: EngineHandle,
     cmd_tx: Option<mpsc::UnboundedSender<ControllerCommand>>,
     worker: Option<JoinHandle<()>>,
 }
 
 impl AppController {
-    pub fn new(engine: Arc<dyn Engine>, sink: Arc<dyn UiSink>) -> Result<Self, std::io::Error> {
+    pub fn new(
+        initial_engine: Arc<dyn Engine>,
+        sink: Arc<dyn UiSink>,
+    ) -> Result<Self, std::io::Error> {
+        let engine = Arc::new(RwLock::new(initial_engine));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let worker_engine = Arc::clone(&engine);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -561,7 +1358,7 @@ impl AppController {
             .name("carryover-engine-worker".into())
             .spawn(move || {
                 let rt = match tokio::runtime::Builder::new_current_thread()
-                    .enable_time()
+                    .enable_all()
                     .build()
                 {
                     Ok(rt) => {
@@ -573,7 +1370,12 @@ impl AppController {
                         return;
                     }
                 };
-                rt.block_on(run_worker(worker_engine, sink, cmd_rx));
+                rt.block_on(run_worker(
+                    worker_engine,
+                    sink,
+                    Arc::new(launchers::discover),
+                    cmd_rx,
+                ));
             })?;
 
         match ready_rx.recv() {
@@ -636,17 +1438,34 @@ async fn poll_next_event(state: &mut WorkerState) -> Option<(OpId, Option<Event>
 }
 
 async fn run_worker(
-    engine: Arc<dyn Engine>,
+    engine: EngineHandle,
     sink: Arc<dyn UiSink>,
+    discover_fn: DiscoverFn,
     mut cmd_rx: mpsc::UnboundedReceiver<ControllerCommand>,
 ) {
-    let mut state = WorkerState::new(engine, sink);
+    let (discovery_tx, mut discovery_rx) = mpsc::unbounded_channel();
+    let (folder_pick_tx, mut folder_pick_rx) = mpsc::unbounded_channel();
+    let mut state = WorkerState::new(engine, sink, discover_fn, discovery_tx, folder_pick_tx);
 
     loop {
         if state.active_receivers.is_empty() {
-            match cmd_rx.recv().await {
-                Some(cmd) => state.handle_command(cmd),
-                None => break,
+            tokio::select! {
+                cmd = cmd_rx.recv() => {
+                    match cmd {
+                        Some(cmd) => state.handle_command(cmd),
+                        None => break,
+                    }
+                }
+                disc = discovery_rx.recv() => {
+                    if let Some((op_id, result)) = disc {
+                        state.handle_discovery_result(op_id, result);
+                    }
+                }
+                picked = folder_pick_rx.recv() => {
+                    if let Some(folder) = picked {
+                        state.handle_picked_folder(folder);
+                    }
+                }
             }
         } else {
             tokio::select! {
@@ -654,6 +1473,16 @@ async fn run_worker(
                     match cmd {
                         Some(cmd) => state.handle_command(cmd),
                         None => break,
+                    }
+                }
+                disc = discovery_rx.recv() => {
+                    if let Some((op_id, result)) = disc {
+                        state.handle_discovery_result(op_id, result);
+                    }
+                }
+                picked = folder_pick_rx.recv() => {
+                    if let Some(folder) = picked {
+                        state.handle_picked_folder(folder);
                     }
                 }
                 ev = poll_next_event(&mut state) => {
@@ -713,29 +1542,58 @@ mod tests {
         }
     }
 
-    async fn drain_all(state: &mut WorkerState) {
-        while !state.active_receivers.is_empty() {
-            let (id, ev) = poll_next_event(state).await.unwrap();
-            match ev {
-                Some(event) => state.handle_event(id, event),
-                None => state.handle_stream_closed(id),
+    async fn drain_all(
+        state: &mut WorkerState,
+        discovery_rx: &mut mpsc::UnboundedReceiver<DiscoveryDone>,
+    ) {
+        while !state.active_receivers.is_empty() || state.latest_discovery_op.is_some() {
+            if state.latest_discovery_op.is_some() {
+                if let Some((op_id, result)) = discovery_rx.recv().await {
+                    state.handle_discovery_result(op_id, result);
+                }
+            } else {
+                let (id, ev) = poll_next_event(state).await.unwrap();
+                match ev {
+                    Some(event) => state.handle_event(id, event),
+                    None => state.handle_stream_closed(id),
+                }
             }
         }
+    }
+
+    fn test_state(
+        engine: Arc<dyn Engine>,
+        sink: Arc<dyn UiSink>,
+        discover: DiscoverFn,
+    ) -> (WorkerState, mpsc::UnboundedReceiver<DiscoveryDone>) {
+        let (discovery_tx, discovery_rx) = mpsc::unbounded_channel();
+        let (folder_pick_tx, _folder_pick_rx) = mpsc::unbounded_channel();
+        let state = WorkerState::new(
+            Arc::new(RwLock::new(engine)),
+            sink,
+            discover,
+            discovery_tx,
+            folder_pick_tx,
+        );
+        (state, discovery_rx)
     }
 
     #[tokio::test]
     async fn load_and_select_instances_tracks_current_instance() {
         let sink = Arc::new(RecordingSink::new());
-        let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
-        let mut state = WorkerState::new(engine, sink.clone());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
 
         state.handle_command(ControllerCommand::LoadInstances);
         assert_eq!(state.active_receivers.len(), 1);
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         assert!(state.active_receivers.is_empty());
 
         state.handle_command(ControllerCommand::SelectInstance("prism".into()));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         let updates = sink.take();
         let last_inst = updates
             .iter()
@@ -749,7 +1607,7 @@ mod tests {
         assert_eq!(last_inst.error, None);
         assert!(last_inst.has_current);
         assert_eq!(last_inst.current_name, "Survival");
-        assert_eq!(last_inst.current_meta, "1.20.1 · Fabric · Prism");
+        assert_eq!(last_inst.current_meta, "Fabric 1.20.1 · Prism");
         assert_eq!(last_inst.items.len(), 3);
         assert!(
             last_inst
@@ -772,18 +1630,21 @@ mod tests {
     #[tokio::test]
     async fn mod_update_check_target_versions_and_checkbox_toggles() {
         let sink = Arc::new(RecordingSink::new());
-        let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
-        let mut state = WorkerState::new(engine, sink.clone());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
 
         state.handle_command(ControllerCommand::LoadInstances);
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         state.handle_command(ControllerCommand::SelectInstance("prism".into()));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
         sink.take();
 
         // Initial check for 1.20.1: sodium available (checked), lithium current, oldmap no-build
         state.handle_command(ControllerCommand::SelectTargetVersion("1.21.4".into()));
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
 
         let updates = sink.take();
         let mods_view = updates
@@ -798,6 +1659,8 @@ mod tests {
         assert!(!mods_view.loading);
         assert_eq!(mods_view.target_version, "1.21.4");
         assert_eq!(mods_view.rows.len(), 3);
+        let names: Vec<&str> = mods_view.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Lithium", "Old Map", "Sodium"]);
         assert_eq!(mods_view.selected_count, 0);
 
         let sodium = mods_view.rows.iter().find(|r| r.id == "sodium").unwrap();
@@ -826,10 +1689,11 @@ mod tests {
     #[tokio::test]
     async fn engine_error_surfaces_in_banner_and_home_error_state() {
         let sink = Arc::new(RecordingSink::new());
-        let mut state = WorkerState::new(Arc::new(FailingEngine), sink.clone());
+        let (mut state, mut disc_rx) =
+            test_state(Arc::new(FailingEngine), sink.clone(), Arc::new(Vec::new));
 
         state.handle_command(ControllerCommand::LoadInstances);
-        drain_all(&mut state).await;
+        drain_all(&mut state, &mut disc_rx).await;
 
         let updates = sink.take();
         assert!(updates.iter().any(|u| {
@@ -847,6 +1711,314 @@ mod tests {
             last.error.as_deref(),
             Some("operation failed: simulated scan error")
         );
+    }
+
+    #[tokio::test]
+    async fn switching_data_source_swaps_engine_and_resets_state() {
+        let sink = Arc::new(RecordingSink::new());
+        let discovered = Instance {
+            id: "game-discovered".into(),
+            name: "Prism Fabric".into(),
+            root: PathBuf::from("/tmp/fake-prism"),
+            launcher: Launcher::Prism,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.20.1".into(),
+                data_version: None,
+            },
+        };
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || vec![discovered.clone()]),
+        );
+
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+        state.handle_command(ControllerCommand::SelectInstance("prism".into()));
+        drain_all(&mut state, &mut disc_rx).await;
+        sink.take();
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+        let updates = sink.take();
+        assert!(updates
+            .iter()
+            .any(|u| matches!(u, UiUpdate::DataSourceChanged(DataSource::MyFolders))));
+        let real_instances = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(real_instances.items.len(), 1);
+        assert_eq!(real_instances.items[0].id, "game-discovered");
+        assert!(!real_instances.has_current);
+
+        // Switch back to demo mode
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::Demo));
+        drain_all(&mut state, &mut disc_rx).await;
+        let updates = sink.take();
+        assert!(updates
+            .iter()
+            .any(|u| matches!(u, UiUpdate::DataSourceChanged(DataSource::Demo))));
+        let demo_instances = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(demo_instances.items.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn add_folder_validates_mods_subfolder_and_remove_keeps_disk_untouched() {
+        let base =
+            std::env::temp_dir().join(format!("carryover-ui-add-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let invalid_dir = base.join("no-mods");
+        let valid_dir = base.join("CustomPack");
+        std::fs::create_dir_all(&invalid_dir).unwrap();
+        std::fs::create_dir_all(valid_dir.join("mods")).unwrap();
+
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+        sink.take();
+
+        // Missing mods subfolder reports an error without opening the dialog
+        state.handle_command(ControllerCommand::PickedFolder(Some(invalid_dir.clone())));
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::Error(Some(msg)) if msg.contains("no 'mods' subfolder")
+        )));
+        assert!(!updates
+            .iter()
+            .any(|u| matches!(u, UiUpdate::AddFolderDialog(d) if d.open)));
+
+        // Valid folder opens dialog with folder name default, then Confirm adds it
+        state.handle_command(ControllerCommand::PickedFolder(Some(valid_dir.clone())));
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::AddFolderDialog(d) if d.open && d.default_name == "CustomPack"
+        )));
+
+        state.handle_command(ControllerCommand::ConfirmAddFolder {
+            name: "My Custom Pack".into(),
+            loader: "Fabric".into(),
+            version: "1.20.1".into(),
+        });
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let updates = sink.take();
+        let added = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(added.items.len(), 1);
+        assert_eq!(added.items[0].name, "My Custom Pack");
+        assert_eq!(added.items[0].loader, "Fabric");
+        assert_eq!(added.items[0].version, "1.20.1");
+        assert_eq!(added.items[0].launcher, "Folder");
+        assert!(added.items[0].removable);
+        let added_id = added.items[0].id.clone();
+
+        // Remove removes from list only and never touches disk
+        state.handle_command(ControllerCommand::RemoveInstance(added_id));
+        drain_all(&mut state, &mut disc_rx).await;
+        let updates = sink.take();
+        let after_remove = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert!(after_remove.items.is_empty());
+        assert!(valid_dir.join("mods").is_dir());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn unresolved_loader_or_version_blocks_update_check_until_confirmed() {
+        let base =
+            std::env::temp_dir().join(format!("carryover-ui-unresolved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join(".minecraft");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+
+        let unresolved = Instance {
+            id: "game-unresolved".into(),
+            name: "Minecraft".into(),
+            root: root.clone(),
+            launcher: Launcher::Vanilla,
+            loader: Loader::Vanilla,
+            version: McVersion {
+                release: "unknown".into(),
+                data_version: None,
+            },
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || vec![unresolved.clone()]),
+        );
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+        sink.take();
+
+        // Selecting unresolved instance blocks mod checks and opens metadata confirmation dialog
+        state.handle_command(ControllerCommand::SelectInstance("game-unresolved".into()));
+        assert!(state.active_receivers.is_empty());
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::Mods(view) if view.current_instance_unresolved
+        )));
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::ConfirmMetadataDialog(d) if d.open
+        )));
+
+        // RefreshMods remains blocked while unresolved
+        state.handle_command(ControllerCommand::RefreshMods);
+        assert!(state.active_receivers.is_empty());
+
+        // Confirming loader + version rebuilds RealEngine with corrected Instance
+        state.handle_command(ControllerCommand::ConfirmMetadata {
+            loader: "Fabric".into(),
+            version: "1.20.1".into(),
+        });
+        drain_all(&mut state, &mut disc_rx).await;
+        let updates = sink.take();
+        let inst_view = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Instances(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(inst_view.items[0].loader, "Fabric");
+        assert_eq!(inst_view.items[0].version, "1.20.1");
+        assert!(!inst_view.items[0].unresolved_metadata);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn real_mode_gates_first_check_with_hash_notice_and_formats_unknown_and_file_errors() {
+        let base =
+            std::env::temp_dir().join(format!("carryover-ui-real-mods-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("RealPack");
+        std::fs::create_dir_all(root.join("mods")).unwrap();
+        // Write a corrupt .jar so RealEngine's scanner surfaces an unreadable entry without network calls
+        std::fs::write(root.join("mods").join("broken.jar"), b"not-a-zip").unwrap();
+
+        let inst = Instance {
+            id: "game-realpack".into(),
+            name: "RealPack".into(),
+            root: root.clone(),
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.20.1".into(),
+                data_version: None,
+            },
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || vec![inst.clone()]),
+        );
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+        state.handle_command(ControllerCommand::SelectInstance("game-realpack".into()));
+        // Still on Home: no check sent, no notice opened prematurely
+        assert!(state.active_receivers.is_empty());
+        sink.take();
+
+        // Navigating to Mods opens the first-check Modrinth hash notice without calling engine
+        state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+        assert!(state.active_receivers.is_empty());
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::Mods(view) if view.hash_notice_open
+        )));
+
+        // Cancel dismisses notice without running CheckModUpdates
+        state.handle_command(ControllerCommand::CancelModrinthHashNotice);
+        assert!(state.active_receivers.is_empty());
+
+        // Refresh re-opens notice until accepted; Continue runs CheckModUpdates against RealEngine
+        state.handle_command(ControllerCommand::RefreshMods);
+        assert!(state.active_receivers.is_empty());
+        state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+        assert_eq!(state.active_receivers.len(), 1);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let updates = sink.take();
+        let view = updates
+            .iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Mods(view) => Some(view),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!view.hash_notice_open);
+        assert_eq!(
+            view.file_errors_summary,
+            "Could not read 1 mod file(s): broken.jar"
+        );
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].status_text, "Could not read mod file");
+        assert_eq!(view.rows[0].status_kind, ModStatusKind::Incompatible);
+
+        // Normal Unknown mod (not unreadable) displays "Not found on Modrinth" + CurseForge tooltip
+        let (text, kind, tooltip, _) = format_mod_status_for_source(
+            &ModInfo {
+                id: "some-cf-mod".into(),
+                name: "CF Mod".into(),
+                installed: "1.0.0".into(),
+                status: UpdateStatus::Unknown,
+            },
+            DataSource::MyFolders,
+            Some(Loader::Fabric),
+        );
+        assert_eq!(text, "Not found on Modrinth");
+        assert_eq!(kind, ModStatusKind::Unknown);
+        assert_eq!(
+            tooltip,
+            "Some mods are only published on CurseForge, so they can't be checked yet."
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -892,6 +2064,100 @@ mod tests {
         assert_eq!(
             format_mod_status(&UpdateStatus::Unknown),
             ("Unknown".into(), ModStatusKind::Unknown, String::new())
+        );
+
+        assert_eq!(
+            strip_loader_prefix("fabric-0.5.11", Some(Loader::Fabric)),
+            "0.5.11"
+        );
+        assert_eq!(
+            strip_loader_prefix("Fabric-0.5.11", Some(Loader::Fabric)),
+            "0.5.11"
+        );
+        assert_eq!(
+            strip_loader_prefix("quilt-1.2.3", Some(Loader::Fabric)),
+            "quilt-1.2.3"
+        );
+        assert_eq!(
+            strip_loader_prefix("0.5.11", Some(Loader::Fabric)),
+            "0.5.11"
+        );
+
+        let mut summary_mods: Vec<ModInfo> = (0..20)
+            .map(|i| ModInfo {
+                id: format!("ok-{i}"),
+                name: format!("Mod {i}"),
+                installed: "1.0.0".into(),
+                status: UpdateStatus::Current,
+            })
+            .collect();
+        summary_mods.push(ModInfo {
+            id: "up".into(),
+            name: "Updatable".into(),
+            installed: "1.0.0".into(),
+            status: UpdateStatus::Available {
+                version: "fabric-1.1.0".into(),
+            },
+        });
+        summary_mods.push(ModInfo {
+            id: "cf".into(),
+            name: "CF".into(),
+            installed: "1.0.0".into(),
+            status: UpdateStatus::Unknown,
+        });
+        summary_mods.push(ModInfo {
+            id: "unreadable:broken.jar".into(),
+            name: "broken.jar".into(),
+            installed: String::new(),
+            status: UpdateStatus::Unknown,
+        });
+        assert_eq!(
+            format_mods_summary(&summary_mods, DataSource::MyFolders),
+            "23 mods: 20 up to date, 1 update available, 1 not found, 1 could not be read"
+        );
+        let (avail_text, _, _, _) = format_mod_status_for_source(
+            &summary_mods[20],
+            DataSource::MyFolders,
+            Some(Loader::Fabric),
+        );
+        assert_eq!(avail_text, "Update available: 1.1.0");
+    }
+
+    #[tokio::test]
+    async fn select_all_updatable_and_select_none_update_checkboxes() {
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+        state.handle_command(ControllerCommand::SelectInstance("prism".into()));
+        drain_all(&mut state, &mut disc_rx).await;
+        sink.take();
+
+        state.handle_command(ControllerCommand::SelectNoMods);
+        let none_view = match sink.take().pop().unwrap() {
+            UiUpdate::Mods(v) => v,
+            other => panic!("unexpected update: {other:?}"),
+        };
+        assert_eq!(none_view.selected_count, 0);
+        assert_eq!(none_view.updatable_count, 1);
+
+        state.handle_command(ControllerCommand::SelectAllUpdatableMods);
+        let all_view = match sink.take().pop().unwrap() {
+            UiUpdate::Mods(v) => v,
+            other => panic!("unexpected update: {other:?}"),
+        };
+        assert_eq!(all_view.selected_count, 1);
+        assert!(
+            all_view
+                .rows
+                .iter()
+                .find(|r| r.id == "sodium")
+                .unwrap()
+                .checked
         );
     }
 }

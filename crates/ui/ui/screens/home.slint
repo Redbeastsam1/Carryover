@@ -1,23 +1,24 @@
-import { Button, ScrollView, Spinner } from "std-widgets.slint";
-import { Theme } from "../theme.slint";
-import { InstanceItem } from "../types.slint";
+import { ScrollView } from "std-widgets.slint";
+import { AppButton, EmptyStateCard, ErrorStateCard, LoadingStateCard, PageHeader } from "../components.slint";
+import { Metrics, Theme } from "../theme.slint";
+import { DataSource, InstanceItem } from "../types.slint";
 
 component MetaBadge inherits Rectangle {
     in property <string> label;
 
-    height: 22px;
-    border-radius: 4px;
+    height: Metrics.pill-height;
+    border-radius: Metrics.radius-sm;
     background: Theme.neutral-soft;
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: Metrics.space-sm;
+        padding-right: Metrics.space-sm;
 
         Text {
             text: root.label;
             color: Theme.text-muted;
-            font-size: 11px;
-            font-weight: 500;
+            font-size: Metrics.font-caption;
+            font-weight: Metrics.weight-medium;
             vertical-alignment: center;
         }
     }
@@ -26,9 +27,11 @@ component MetaBadge inherits Rectangle {
 component InstanceCard inherits Rectangle {
     in property <InstanceItem> item;
     callback clicked;
+    callback remove;
+    callback confirm-metadata;
 
-    height: 76px;
-    border-radius: 8px;
+    height: Metrics.row-height + Metrics.space-xl;
+    border-radius: Metrics.radius-md;
     border-width: root.item.selected ? 2px : 1px;
     border-color: root.item.selected ? Theme.accent : (touch.has-hover ? Theme.border-strong : Theme.border);
     background: root.item.selected ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : Theme.surface);
@@ -39,26 +42,56 @@ component InstanceCard inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-        padding-top: 12px;
-        padding-bottom: 12px;
-        spacing: 12px;
+        padding-left: Metrics.space-lg;
+        padding-right: Metrics.space-lg;
+        padding-top: Metrics.space-md;
+        padding-bottom: Metrics.space-md;
+        spacing: Metrics.space-md;
 
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 6px;
+            spacing: Metrics.space-xs;
             alignment: center;
 
-            Text {
-                text: root.item.name;
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 600;
+            HorizontalLayout {
+                spacing: Metrics.space-sm;
+                alignment: start;
+
+                Text {
+                    text: root.item.name;
+                    color: Theme.text;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if root.item.unresolved-metadata: VerticalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        height: Metrics.pill-height;
+                        border-radius: Metrics.radius-pill;
+                        background: Theme.warning-soft;
+
+                        HorizontalLayout {
+                            padding-left: Metrics.pill-padding-x;
+                            padding-right: Metrics.pill-padding-x;
+
+                            Text {
+                                text: "Loader/version not detected";
+                                color: Theme.warning;
+                                font-size: Metrics.font-caption;
+                                font-weight: Metrics.weight-semibold;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
             }
 
             HorizontalLayout {
-                spacing: 6px;
+                spacing: Metrics.space-sm;
                 alignment: start;
 
                 MetaBadge { label: "MC " + root.item.version; }
@@ -70,22 +103,42 @@ component InstanceCard inherits Rectangle {
         VerticalLayout {
             alignment: center;
 
-            if root.item.selected: Rectangle {
-                height: 24px;
-                border-radius: 12px;
-                background: Theme.accent;
+            HorizontalLayout {
+                spacing: Metrics.space-sm;
 
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
+                if root.item.selected: VerticalLayout {
+                    alignment: center;
 
-                    Text {
-                        text: "Current";
-                        color: Theme.accent-fg;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    Rectangle {
+                        height: Metrics.pill-height;
+                        border-radius: Metrics.radius-pill;
+                        background: Theme.accent;
+
+                        HorizontalLayout {
+                            padding-left: Metrics.pill-padding-x;
+                            padding-right: Metrics.pill-padding-x;
+
+                            Text {
+                                text: "Current";
+                                color: Theme.accent-fg;
+                                font-size: Metrics.font-caption;
+                                font-weight: Metrics.weight-semibold;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
+                }
+
+                if root.item.unresolved-metadata: AppButton {
+                    text: "Set loader & version";
+                    primary: true;
+                    clicked => { root.confirm-metadata(); }
+                }
+
+                if root.item.removable: AppButton {
+                    text: "Remove";
+                    primary: false;
+                    clicked => { root.remove(); }
                 }
             }
         }
@@ -93,6 +146,7 @@ component InstanceCard inherits Rectangle {
 }
 
 export component HomeScreen inherits Rectangle {
+    in property <DataSource> data-source;
     in property <[InstanceItem]> instances;
     in property <bool> loading;
     in property <string> load-error;
@@ -101,165 +155,84 @@ export component HomeScreen inherits Rectangle {
     callback refresh-instances();
     callback cancel-instances-load();
     callback select-instance(string);
+    callback add-folder();
+    callback remove-instance(string);
+    callback open-metadata-confirm(string);
 
     background: transparent;
 
     VerticalLayout {
-        padding: 24px;
-        spacing: 16px;
+        padding: Metrics.space-xl;
+        spacing: Metrics.space-lg;
 
-        // Header
-        HorizontalLayout {
-            spacing: 12px;
+        PageHeader {
+            title: "Instances";
+            subtitle: root.current-instance-name == ""
+                ? "Select a Minecraft instance to work with."
+                : "Current instance: " + root.current-instance-name;
 
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 4px;
-
-                Text {
-                    text: "Instances";
-                    color: Theme.text;
-                    font-size: 22px;
-                    font-weight: 600;
-                }
-
-                Text {
-                    text: root.current-instance-name == ""
-                        ? "Select a Minecraft instance to work with."
-                        : "Current instance: " + root.current-instance-name;
-                    color: Theme.text-muted;
-                    font-size: 13px;
-                }
+            if root.data-source == DataSource.my-folders: AppButton {
+                text: "Add folder";
+                primary: true;
+                enabled: !root.loading;
+                clicked => { root.add-folder(); }
             }
 
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: end;
+            if root.loading: AppButton {
+                text: "Cancel";
+                primary: false;
+                clicked => { root.cancel-instances-load(); }
+            }
 
-                if root.loading: Button {
-                    text: "Cancel";
-                    clicked => { root.cancel-instances-load(); }
-                }
-
-                Button {
-                    text: "Refresh";
-                    enabled: !root.loading;
-                    clicked => { root.refresh-instances(); }
-                }
+            AppButton {
+                text: root.data-source == DataSource.my-folders ? "Rescan" : "Refresh";
+                primary: false;
+                enabled: !root.loading;
+                clicked => { root.refresh-instances(); }
             }
         }
 
-        // Loading state
-        if root.loading: Rectangle {
-            vertical-stretch: 1;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
-            VerticalLayout {
-                alignment: center;
-                spacing: 12px;
-
-                HorizontalLayout {
-                    alignment: center;
-                    Spinner {
-                        indeterminate: true;
-                        width: 28px;
-                        height: 28px;
-                    }
-                }
-
-                Text {
-                    text: "Loading instances...";
-                    color: Theme.text-muted;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                }
-            }
+        if root.data-source == DataSource.my-folders: Text {
+            text: "Choose the folder that CONTAINS the mods folder. For a Prism instance this is the instance's .minecraft folder.";
+            color: Theme.text-muted;
+            font-size: Metrics.font-body;
+            wrap: word-wrap;
         }
 
-        // Error state
-        if !root.loading && root.load-error != "": Rectangle {
-            vertical-stretch: 1;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.danger;
-            background: Theme.danger-soft;
-
-            VerticalLayout {
-                alignment: center;
-                padding: 24px;
-                spacing: 12px;
-
-                Text {
-                    text: "Failed to load instances";
-                    color: Theme.danger;
-                    font-size: 15px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: root.load-error;
-                    color: Theme.text;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
-
-                HorizontalLayout {
-                    alignment: center;
-                    Button {
-                        text: "Retry";
-                        primary: true;
-                        clicked => { root.refresh-instances(); }
-                    }
-                }
-            }
+        if root.loading: LoadingStateCard {
+            message: root.data-source == DataSource.my-folders
+                ? "Scanning for Minecraft instances..."
+                : "Loading instances...";
         }
 
-        // Empty state
-        if !root.loading && root.load-error == "" && root.instances.length == 0: Rectangle {
-            vertical-stretch: 1;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.border;
-            background: Theme.surface;
-
-            VerticalLayout {
-                alignment: center;
-                padding: 24px;
-                spacing: 12px;
-
-                Text {
-                    text: "No instances detected";
-                    color: Theme.text;
-                    font-size: 15px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: "Click Refresh to scan for Minecraft instances again.";
-                    color: Theme.text-muted;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                }
-            }
+        if !root.loading && root.load-error != "": ErrorStateCard {
+            title: "Failed to load instances";
+            message: root.load-error;
+            action-label: "Retry";
+            action-clicked => { root.refresh-instances(); }
         }
 
-        // Instance list
+        if !root.loading && root.load-error == "" && root.instances.length == 0: EmptyStateCard {
+            title: "No Minecraft instances found";
+            message: root.data-source == DataSource.my-folders
+                ? "Click Rescan to search standard launcher locations again."
+                : "Click Refresh to scan for Minecraft instances again.";
+            action-label: root.data-source == DataSource.my-folders ? "Rescan" : "Refresh";
+            action-clicked => { root.refresh-instances(); }
+        }
+
         if !root.loading && root.load-error == "" && root.instances.length > 0: ScrollView {
             vertical-stretch: 1;
 
             VerticalLayout {
-                spacing: 10px;
+                spacing: Metrics.space-md;
                 alignment: start;
 
                 for item in root.instances: InstanceCard {
                     item: item;
                     clicked => { root.select-instance(item.id); }
+                    remove => { root.remove-instance(item.id); }
+                    confirm-metadata => { root.open-metadata-confirm(item.id); }
                 }
             }
         }

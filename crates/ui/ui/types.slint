@@ -6,6 +6,11 @@ export enum Screen {
     settings,
 }
 
+export enum DataSource {
+    demo,
+    my-folders,
+}
+
 export struct InstanceItem {
     id: string,
     name: string,
@@ -13,6 +18,8 @@ export struct InstanceItem {
     loader: string,
     launcher: string,
     selected: bool,
+    removable: bool,
+    unresolved-metadata: bool,
 }
 
 export enum ModStatusKind {
@@ -29,6 +36,8 @@ export struct ModRow {
     installed: string,
     status-text: string,
     status-kind: ModStatusKind,
+    status-tooltip: string,
     alternatives: string,
     checked: bool,
+    unreadable: bool,
 }

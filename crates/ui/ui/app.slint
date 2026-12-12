@@ -1,6 +1,7 @@
-import { Button } from "std-widgets.slint";
-import { Theme } from "theme.slint";
-import { Screen, InstanceItem, ModRow } from "types.slint";
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { AppButton, StatusBanner } from "components.slint";
+import { Metrics, Theme } from "theme.slint";
+import { DataSource, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
 import { MigrateScreen } from "screens/migrate.slint";
@@ -12,8 +13,10 @@ component SidebarItem inherits Rectangle {
     in property <bool> active;
     callback clicked;
 
-    height: 36px;
-    border-radius: 6px;
+    height: Metrics.sidebar-item-height;
+    border-radius: Metrics.radius-sm;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : (touch.has-hover ? Theme.border : transparent);
     background: root.active ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : transparent);
 
     touch := TouchArea {
@@ -22,15 +25,15 @@ component SidebarItem inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: Metrics.space-md;
+        padding-right: Metrics.space-md;
         alignment: start;
 
         Text {
             text: root.label;
-            color: root.active ? Theme.accent : Theme.text;
-            font-size: 13px;
-            font-weight: root.active ? 600 : 400;
+            color: root.active ? Theme.accent-text : Theme.text;
+            font-size: Metrics.font-body;
+            font-weight: root.active ? Metrics.weight-semibold : Metrics.weight-regular;
             vertical-alignment: center;
         }
     }
@@ -38,13 +41,14 @@ component SidebarItem inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "Carryover";
-    min-width: 780px;
-    min-height: 520px;
-    preferred-width: 960px;
-    preferred-height: 640px;
+    min-width: 960px;
+    min-height: 600px;
+    preferred-width: 1160px;
+    preferred-height: 700px;
     background: Theme.bg;
 
     in-out property <Screen> current-screen: Screen.home;
+    in property <DataSource> data-source: DataSource.demo;
     in property <string> error-message;
 
     // Home screen state
@@ -52,6 +56,8 @@ export component MainWindow inherits Window {
     in property <bool> instances-loading;
     in property <string> instances-error;
     in property <bool> has-current-instance;
+    in property <bool> current-instance-unresolved;
+    in property <string> current-instance-id;
     in property <string> current-instance-name;
     in property <string> current-instance-meta;
 
@@ -61,16 +67,48 @@ export component MainWindow inherits Window {
     in property <[ModRow]> mods;
     in property <bool> mods-loading;
     in property <string> mods-error;
+    in property <string> mods-file-errors-summary;
+    in property <string> mods-summary-line;
+    in property <bool> mods-hash-notice-open;
     in property <int> mods-selected-count;
+    in property <int> mods-updatable-count;
+
+    // Add folder dialog state
+    in property <bool> add-folder-open;
+    in property <string> add-folder-label;
+    in-out property <string> add-folder-name;
+    in-out property <string> add-folder-loader: "Fabric";
+    in-out property <string> add-folder-version;
+    in property <string> add-folder-error;
+
+    // Confirm unresolved metadata dialog state
+    in property <bool> confirm-meta-open;
+    in property <string> confirm-meta-instance-name;
+    in-out property <string> confirm-meta-loader: "Fabric";
+    in-out property <string> confirm-meta-version;
+    in property <string> confirm-meta-error;
 
     callback navigate(Screen);
+    callback select-data-source(DataSource);
     callback dismiss-error();
     callback refresh-instances();
     callback cancel-instances-load();
     callback select-instance(string);
+    callback begin-add-folder();
+    callback confirm-add-folder(string, string, string);
+    callback cancel-add-folder();
+    callback remove-instance(string);
+    callback open-metadata-confirm(string);
+    callback confirm-metadata(string, string);
+    callback cancel-metadata-confirm();
     callback select-target-version(string);
     callback refresh-mods();
     callback cancel-mods-check();
+    callback dismiss-file-errors();
+    callback accept-hash-notice();
+    callback cancel-hash-notice();
+    callback select-all-updatable();
+    callback select-no-mods();
     callback toggle-mod(string);
 
     HorizontalLayout {
@@ -78,21 +116,21 @@ export component MainWindow inherits Window {
 
         // Sidebar
         Rectangle {
-            width: 200px;
+            width: Metrics.sidebar-width;
             background: Theme.sidebar-bg;
 
             VerticalLayout {
-                padding: 12px;
-                spacing: 4px;
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-xs;
 
                 Text {
                     text: "Carryover";
                     color: Theme.text;
-                    font-size: 16px;
-                    font-weight: 700;
+                    font-size: Metrics.font-page-title;
+                    font-weight: Metrics.weight-bold;
                 }
 
-                Rectangle { height: 12px; }
+                Rectangle { height: Metrics.space-lg; }
 
                 SidebarItem {
                     label: "Home";
@@ -128,34 +166,34 @@ export component MainWindow inherits Window {
 
                 // Active instance summary in sidebar footer
                 Rectangle {
-                    border-radius: 6px;
+                    border-radius: Metrics.radius-sm;
                     border-width: 1px;
                     border-color: Theme.border;
                     background: Theme.surface;
 
                     VerticalLayout {
-                        padding: 10px;
-                        spacing: 3px;
+                        padding: Metrics.space-md;
+                        spacing: Metrics.space-xs;
 
                         Text {
                             text: "CURRENT INSTANCE";
                             color: Theme.text-muted;
-                            font-size: 10px;
-                            font-weight: 600;
+                            font-size: Metrics.font-caption;
+                            font-weight: Metrics.weight-semibold;
                         }
 
                         Text {
                             text: root.has-current-instance ? root.current-instance-name : "None selected";
                             color: root.has-current-instance ? Theme.text : Theme.text-muted;
-                            font-size: 12px;
-                            font-weight: 600;
+                            font-size: Metrics.font-body;
+                            font-weight: Metrics.weight-semibold;
                             overflow: elide;
                         }
 
                         if root.current-instance-meta != "": Text {
                             text: root.current-instance-meta;
                             color: Theme.text-muted;
-                            font-size: 11px;
+                            font-size: Metrics.font-caption;
                             overflow: elide;
                         }
                     }
@@ -175,37 +213,19 @@ export component MainWindow inherits Window {
             spacing: 0px;
 
             if root.error-message != "": Rectangle {
-                background: Theme.danger-soft;
+                background: Theme.bg;
 
                 VerticalLayout {
-                    spacing: 0px;
+                    padding-left: Metrics.space-xl;
+                    padding-right: Metrics.space-xl;
+                    padding-top: Metrics.space-lg;
+                    padding-bottom: 0px;
 
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        spacing: 12px;
-
-                        Text {
-                            text: root.error-message;
-                            color: Theme.danger;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                        }
-
-                        Button {
-                            text: "Dismiss";
-                            clicked => { root.dismiss-error(); }
-                        }
-                    }
-
-                    Rectangle {
-                        height: 1px;
-                        background: Theme.danger;
-                        opacity: 0.35;
+                    StatusBanner {
+                        message: root.error-message;
+                        is-error: true;
+                        dismissible: true;
+                        dismissed => { root.dismiss-error(); }
                     }
                 }
             }
@@ -217,6 +237,7 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.home: HomeScreen {
                     width: 100%;
                     height: 100%;
+                    data-source: root.data-source;
                     instances: root.instances;
                     loading: root.instances-loading;
                     load-error: root.instances-error;
@@ -224,12 +245,17 @@ export component MainWindow inherits Window {
                     refresh-instances => { root.refresh-instances(); }
                     cancel-instances-load => { root.cancel-instances-load(); }
                     select-instance(id) => { root.select-instance(id); }
+                    add-folder => { root.begin-add-folder(); }
+                    remove-instance(id) => { root.remove-instance(id); }
+                    open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
                 }
 
                 if root.current-screen == Screen.mods: ModsScreen {
                     width: 100%;
                     height: 100%;
                     has-current-instance: root.has-current-instance;
+                    current-instance-unresolved: root.current-instance-unresolved;
+                    current-instance-id: root.current-instance-id;
                     current-instance-name: root.current-instance-name;
                     current-instance-meta: root.current-instance-meta;
                     target-versions: root.target-versions;
@@ -237,11 +263,21 @@ export component MainWindow inherits Window {
                     mods: root.mods;
                     loading: root.mods-loading;
                     load-error: root.mods-error;
+                    file-errors-summary: root.mods-file-errors-summary;
+                    mods-summary-line: root.mods-summary-line;
+                    hash-notice-open: root.mods-hash-notice-open;
                     selected-count: root.mods-selected-count;
+                    updatable-count: root.mods-updatable-count;
                     go-to-home => { root.navigate(Screen.home); }
+                    open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
                     select-target-version(ver) => { root.select-target-version(ver); }
                     refresh-mods => { root.refresh-mods(); }
                     cancel-mods-check => { root.cancel-mods-check(); }
+                    dismiss-file-errors => { root.dismiss-file-errors(); }
+                    accept-hash-notice => { root.accept-hash-notice(); }
+                    cancel-hash-notice => { root.cancel-hash-notice(); }
+                    select-all-updatable => { root.select-all-updatable(); }
+                    select-no-mods => { root.select-no-mods(); }
                     toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
@@ -258,6 +294,214 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.settings: SettingsScreen {
                     width: 100%;
                     height: 100%;
+                    data-source: root.data-source;
+                    select-data-source(source) => { root.select-data-source(source); }
+                }
+            }
+        }
+    }
+
+    if root.add-folder-open: Rectangle {
+        background: #00000077;
+
+        TouchArea {}
+
+        Rectangle {
+            width: 440px;
+            height: dialog-layout.preferred-height;
+            border-radius: Metrics.radius-md;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            background: Theme.surface;
+
+            dialog-layout := VerticalLayout {
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
+
+                Text {
+                    text: "Add Minecraft folder";
+                    color: Theme.text;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
+                }
+
+                Text {
+                    text: "Choose the folder that CONTAINS the mods folder. For a Prism instance this is the instance's .minecraft folder.";
+                    color: Theme.text-muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+
+                if root.add-folder-label != "": Text {
+                    text: "Folder: " + root.add-folder-label;
+                    color: Theme.text;
+                    font-size: Metrics.font-body;
+                    font-weight: Metrics.weight-medium;
+                }
+
+                VerticalLayout {
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Display name";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-caption;
+                    }
+                    LineEdit {
+                        text <=> root.add-folder-name;
+                        placeholder-text: "Instance name";
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Loader";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-caption;
+                    }
+                    ComboBox {
+                        model: ["Fabric", "Quilt", "Forge", "NeoForge"];
+                        current-value <=> root.add-folder-loader;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Minecraft version";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-caption;
+                    }
+                    LineEdit {
+                        text <=> root.add-folder-version;
+                        placeholder-text: "e.g. 1.20.1";
+                    }
+                }
+
+                if root.add-folder-error != "": Text {
+                    text: root.add-folder-error;
+                    color: Theme.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+
+                    AppButton {
+                        text: "Cancel";
+                        primary: false;
+                        clicked => { root.cancel-add-folder(); }
+                    }
+
+                    AppButton {
+                        text: "Add";
+                        primary: true;
+                        clicked => {
+                            root.confirm-add-folder(
+                                root.add-folder-name,
+                                root.add-folder-loader,
+                                root.add-folder-version
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.confirm-meta-open: Rectangle {
+        background: #00000077;
+
+        TouchArea {}
+
+        Rectangle {
+            width: 420px;
+            height: meta-dialog-layout.preferred-height;
+            border-radius: Metrics.radius-md;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            background: Theme.surface;
+
+            meta-dialog-layout := VerticalLayout {
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-md;
+
+                Text {
+                    text: "Loader / version not detected";
+                    color: Theme.text;
+                    font-size: Metrics.font-section-title;
+                    font-weight: Metrics.weight-semibold;
+                }
+
+                Text {
+                    text: "This folder has a mods directory, so Carryover needs its mod loader and Minecraft version before checking for mod updates.";
+                    color: Theme.text-muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+
+                if root.confirm-meta-instance-name != "": Text {
+                    text: "Instance: " + root.confirm-meta-instance-name;
+                    color: Theme.text;
+                    font-size: Metrics.font-body;
+                    font-weight: Metrics.weight-medium;
+                }
+
+                VerticalLayout {
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Loader";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-caption;
+                    }
+                    ComboBox {
+                        model: ["Fabric", "Quilt", "Forge", "NeoForge"];
+                        current-value <=> root.confirm-meta-loader;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Minecraft version";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-caption;
+                    }
+                    LineEdit {
+                        text <=> root.confirm-meta-version;
+                        placeholder-text: "e.g. 1.20.1";
+                    }
+                }
+
+                if root.confirm-meta-error != "": Text {
+                    text: root.confirm-meta-error;
+                    color: Theme.danger;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: Metrics.space-sm;
+                    alignment: end;
+
+                    AppButton {
+                        text: "Cancel";
+                        primary: false;
+                        clicked => { root.cancel-metadata-confirm(); }
+                    }
+
+                    AppButton {
+                        text: "Confirm";
+                        primary: true;
+                        clicked => {
+                            root.confirm-metadata(
+                                root.confirm-meta-loader,
+                                root.confirm-meta-version
+                            );
+                        }
+                    }
                 }
             }
         }

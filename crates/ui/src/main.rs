@@ -6,13 +6,14 @@ use engine::{Engine, MockEngine};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::controller::{
-    AppController, ControllerCommand, InstancesView, ModsView, UiSink, UiUpdate,
+    AddFolderDialogView, AppController, ConfirmMetadataDialogView, ControllerCommand,
+    InstancesView, ModsView, UiSink, UiUpdate,
 };
 
 slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
-    export { Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+    export { DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {
@@ -23,13 +24,37 @@ impl UiSink for SlintUiSink {
     fn dispatch(&self, update: UiUpdate) {
         let _ = self.window.upgrade_in_event_loop(move |ui| match update {
             UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
+            UiUpdate::DataSourceChanged(source) => ui.set_data_source(source),
             UiUpdate::Error(message) => {
                 ui.set_error_message(message.unwrap_or_default().into());
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
             UiUpdate::Mods(view) => apply_mods_view(&ui, view),
+            UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
+            UiUpdate::ConfirmMetadataDialog(view) => apply_confirm_metadata_dialog(&ui, view),
         });
     }
+}
+
+fn apply_confirm_metadata_dialog(ui: &MainWindow, view: ConfirmMetadataDialogView) {
+    ui.set_confirm_meta_open(view.open);
+    ui.set_confirm_meta_instance_name(view.instance_name.into());
+    if view.open && view.error.is_none() {
+        ui.set_confirm_meta_loader(view.default_loader.into());
+        ui.set_confirm_meta_version(view.default_version.into());
+    }
+    ui.set_confirm_meta_error(view.error.unwrap_or_default().into());
+}
+
+fn apply_add_folder_dialog(ui: &MainWindow, view: AddFolderDialogView) {
+    ui.set_add_folder_open(view.open);
+    ui.set_add_folder_label(view.folder_label.into());
+    if view.open && view.error.is_none() {
+        ui.set_add_folder_name(view.default_name.into());
+        ui.set_add_folder_loader("Fabric".into());
+        ui.set_add_folder_version("".into());
+    }
+    ui.set_add_folder_error(view.error.unwrap_or_default().into());
 }
 
 fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
@@ -43,6 +68,8 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
             loader: item.loader.into(),
             launcher: item.launcher.into(),
             selected: item.selected,
+            removable: item.removable,
+            unresolved_metadata: item.unresolved_metadata,
         })
         .collect();
     ui.set_instances(ModelRc::new(VecModel::from(items)));
@@ -65,11 +92,15 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
             installed: row.installed.into(),
             status_text: row.status_text.into(),
             status_kind: row.status_kind,
+            status_tooltip: row.status_tooltip.into(),
             alternatives: row.alternatives.into(),
             checked: row.checked,
+            unreadable: row.unreadable,
         })
         .collect();
     ui.set_has_current_instance(view.has_current_instance);
+    ui.set_current_instance_unresolved(view.current_instance_unresolved);
+    ui.set_current_instance_id(view.current_instance_id.into());
     ui.set_current_instance_name(view.current_instance_name.into());
     ui.set_current_instance_meta(view.current_instance_meta.into());
     ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
@@ -77,7 +108,11 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_mods(ModelRc::new(VecModel::from(rows)));
     ui.set_mods_loading(view.loading);
     ui.set_mods_error(view.error.unwrap_or_default().into());
+    ui.set_mods_file_errors_summary(view.file_errors_summary.into());
+    ui.set_mods_summary_line(view.summary_line.into());
+    ui.set_mods_hash_notice_open(view.hash_notice_open);
     ui.set_mods_selected_count(view.selected_count);
+    ui.set_mods_updatable_count(view.updatable_count);
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -92,6 +127,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_navigate(move |screen| {
             controller.send(ControllerCommand::Navigate(screen));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_data_source(move |source| {
+            controller.send(ControllerCommand::SelectDataSource(source));
         });
     }
 
@@ -125,6 +167,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let controller = Arc::clone(&controller);
+        window.on_begin_add_folder(move || {
+            controller.send(ControllerCommand::BeginAddFolder);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_confirm_add_folder(move |name, loader, version| {
+            controller.send(ControllerCommand::ConfirmAddFolder {
+                name: name.to_string(),
+                loader: loader.to_string(),
+                version: version.to_string(),
+            });
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_cancel_add_folder(move || {
+            controller.send(ControllerCommand::CancelAddFolder);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_remove_instance(move |id| {
+            controller.send(ControllerCommand::RemoveInstance(id.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_open_metadata_confirm(move |id| {
+            controller.send(ControllerCommand::OpenMetadataConfirm(id.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_confirm_metadata(move |loader, version| {
+            controller.send(ControllerCommand::ConfirmMetadata {
+                loader: loader.to_string(),
+                version: version.to_string(),
+            });
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_cancel_metadata_confirm(move || {
+            controller.send(ControllerCommand::CancelMetadataConfirm);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
         window.on_select_target_version(move |ver| {
             controller.send(ControllerCommand::SelectTargetVersion(ver.to_string()));
         });
@@ -141,6 +239,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_cancel_mods_check(move || {
             controller.send(ControllerCommand::CancelModsCheck);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_dismiss_file_errors(move || {
+            controller.send(ControllerCommand::DismissFileErrors);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_accept_hash_notice(move || {
+            controller.send(ControllerCommand::AcceptModrinthHashNotice);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_cancel_hash_notice(move || {
+            controller.send(ControllerCommand::CancelModrinthHashNotice);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_all_updatable(move || {
+            controller.send(ControllerCommand::SelectAllUpdatableMods);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_select_no_mods(move || {
+            controller.send(ControllerCommand::SelectNoMods);
         });
     }
 
