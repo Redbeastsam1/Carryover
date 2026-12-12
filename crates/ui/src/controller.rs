@@ -95,6 +95,8 @@ pub struct ModsView {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiUpdate {
+    Listing(OpId),
+    Snapshots(OpId, Vec<crate::SnapshotRow>),
     Planning(bool),
     Review(Option<Box<review::Review>>),
     Executing(bool),
@@ -119,6 +121,7 @@ pub enum ControllerCommand {
     EditMigration,
     ToggleAction(String),
     Execute(bool),
+    RefreshSnapshots,
     CancelRun,
     Undo(String),
     Navigate(Screen),
@@ -156,6 +159,7 @@ pub enum ControllerCommand {
 
 #[derive(Debug, Clone)]
 enum OpKind {
+    Snapshots,
     Execute,
     Plan,
     Instances,
@@ -184,6 +188,7 @@ struct WorkerState {
     executing: Option<OpId>,
     run: Run,
     report: Option<Report>,
+    listing: Option<OpId>,
     snapshots: Vec<SnapshotInfo>,
     next_op_id: OpId,
     round_robin: usize,
@@ -240,6 +245,7 @@ impl WorkerState {
             executing: None,
             run: Run::default(),
             report: None,
+            listing: None,
             snapshots: Vec::new(),
             next_op_id: 1,
             round_robin: 0,
@@ -388,6 +394,9 @@ impl WorkerState {
         self.planning = None;
         self.sink.dispatch(UiUpdate::Planning(false));
         self.snapshots.clear();
+        self.listing = None;
+        self.sink.dispatch(UiUpdate::Listing(0));
+        self.sink.dispatch(UiUpdate::Snapshots(0, Vec::new()));
         self.data_source = source;
         self.instances.clear();
         self.instances_loading = false;
@@ -917,6 +926,12 @@ impl WorkerState {
                     self.emit_review();
                 }
             }
+            ControllerCommand::RefreshSnapshots => {
+                let id = self.submit(OpKind::Snapshots, EngineCommand::ListSnapshots);
+                self.listing = Some(id);
+                self.snapshots.clear();
+                self.sink.dispatch(UiUpdate::Listing(id));
+            }
             ControllerCommand::Undo(id) => {
                 if self.data_source != DataSource::Demo
                     || self.executing.is_some()
@@ -927,7 +942,12 @@ impl WorkerState {
                 }
                 let from_report = !self.run.undo
                     && self.report.as_ref().and_then(|r| r.snapshot_id.as_ref()) == Some(&id);
-                if !from_report {
+                let allowed = self
+                    .snapshots
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or(from_report, |s| s.can_undo);
+                if !allowed {
                     return;
                 }
                 self.report = None;
@@ -998,6 +1018,9 @@ impl WorkerState {
             ControllerCommand::Navigate(screen) => {
                 self.current_screen = screen;
                 self.sink.dispatch(UiUpdate::ScreenChanged(screen));
+                if screen == Screen::Backups {
+                    self.handle_command(ControllerCommand::RefreshSnapshots);
+                }
                 if screen == Screen::Mods {
                     if let (Some(inst), Some(target)) = (
                         self.current_instance(),
@@ -1176,6 +1199,16 @@ impl WorkerState {
             None => return,
         };
 
+        if self.listing == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
+            self.listing = None;
+            let snapshots = self.snapshots.clone();
+            let instances = self.instances.clone();
+            let sink = Arc::clone(&self.sink);
+            tokio::task::spawn_blocking(move || {
+                let rows = crate::backups::rows(snapshots, &instances);
+                sink.dispatch(UiUpdate::Snapshots(op_id, rows));
+            });
+        }
         if self.executing == Some(op_id) {
             if self.run.event(&event) {
                 self.sink.dispatch(UiUpdate::Progress(self.run.view()));
@@ -1203,7 +1236,7 @@ impl WorkerState {
             }
         }
         match event {
-            Event::Snapshots(rows) => self.snapshots = rows,
+            Event::Snapshots(rows) if self.listing == Some(op_id) => self.snapshots = rows,
             Event::Report(report) if self.executing == Some(op_id) => {
                 if !report.failed.is_empty() {
                     let failures = report
@@ -1305,6 +1338,13 @@ impl WorkerState {
     }
 
     fn handle_stream_closed(&mut self, op_id: OpId) {
+        if self.listing == Some(op_id) {
+            self.listing = None;
+            self.sink.dispatch(UiUpdate::Snapshots(op_id, Vec::new()));
+            self.report_error(EngineError::Failed(
+                "Snapshot listing stopped unexpectedly.".into(),
+            ));
+        }
         if self.executing == Some(op_id) {
             if self.run.cancelled {
                 self.finish_run(
@@ -1712,6 +1752,32 @@ async fn run_worker(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn backups_refresh_preserves_receivers_and_checks_undo_availability() {
+        let (mut state, mut rx) = test_state(
+            Arc::new(MockEngine::default()),
+            Arc::new(RecordingSink::new()),
+            Arc::new(Vec::new),
+        );
+        state.handle_command(ControllerCommand::Navigate(Screen::Backups));
+        let first = state.listing.unwrap();
+        state.handle_command(ControllerCommand::RefreshSnapshots);
+        assert_ne!(state.listing, Some(first));
+        state.handle_command(ControllerCommand::Navigate(Screen::Home));
+        assert_eq!(state.active_receivers.len(), 2);
+        drain_all(&mut state, &mut rx).await;
+        assert_eq!(state.snapshots.len(), 1);
+        let id = state.snapshots[0].id.clone();
+        state.snapshots[0].can_undo = false;
+        state.handle_command(ControllerCommand::Undo(id.clone()));
+        assert!(state.executing.is_none());
+        state.snapshots[0].can_undo = true;
+        state.handle_command(ControllerCommand::Undo(id.clone()));
+        assert!(state.run.undo);
+        drain_all(&mut state, &mut rx).await;
+        assert_eq!(state.report.unwrap().snapshot_id, Some(id));
+    }
+
     #[tokio::test]
     async fn review_preserves_plan_deduplicates_warnings_and_executes_once() {
         let sink = Arc::new(RecordingSink::new());

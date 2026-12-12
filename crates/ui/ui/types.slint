@@ -98,3 +98,13 @@ export struct ReportView {
     conflicts: string,
     renamed: string,
 }
+
+export struct SnapshotRow {
+    id: string,
+    destination: string,
+    date: string,
+    counts: string,
+    sizes: string,
+    has-failures: bool,
+    can-undo: bool,
+}
