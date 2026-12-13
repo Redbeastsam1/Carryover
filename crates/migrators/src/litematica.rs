@@ -14,11 +14,11 @@ impl Migrator for Litematica {
         let mut out = Vec::new();
         for name in CONFIG_DIRS {
             let p = PathBuf::from(name);
-            if metadata(dir, &p)?.is_some_and(|m| m.is_dir()) {
+            if entry_metadata(dir, &p, true)?.is_some_and(|m| m.is_dir()) {
                 out.push(p);
             }
         }
-        out.extend(files(dir, &CONFIG_FILES)?);
+        out.extend(phase_two_files(dir, &CONFIG_FILES)?);
         Ok(out)
     }
 }

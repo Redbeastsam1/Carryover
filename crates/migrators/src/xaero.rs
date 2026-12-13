@@ -26,18 +26,18 @@ impl Migrator for Xaero {
     fn paths(&self, dir: &Dir) -> io::Result<Vec<PathBuf>> {
         let mut out = Vec::new();
         for parent in DATA_DIRS {
-            out.extend(children(dir, parent)?);
+            out.extend(phase_two_children(dir, parent)?);
         }
         // Preserve any extra entries under xaero/ (besides minimap and world-map handled per-entry above).
-        for path in children(dir, "xaero")? {
+        for path in phase_two_children(dir, "xaero")? {
             if path != Path::new("xaero/minimap") && path != Path::new("xaero/world-map") {
                 out.push(path);
             }
         }
-        if metadata(dir, Path::new(CONFIG_DIR))?.is_some_and(|m| m.is_dir()) {
+        if entry_metadata(dir, Path::new(CONFIG_DIR), true)?.is_some_and(|m| m.is_dir()) {
             out.push(PathBuf::from(CONFIG_DIR));
         }
-        out.extend(files(dir, &CONFIG_FILES)?);
+        out.extend(phase_two_files(dir, &CONFIG_FILES)?);
         Ok(out)
     }
 
@@ -62,7 +62,7 @@ impl Migrator for Xaero {
         };
 
         for parent in DATA_DIRS {
-            let entries = children(&dir, parent).map_err(error)?;
+            let entries = phase_two_children(&dir, parent).map_err(error)?;
             let mut occupied_targets = HashSet::new();
             for path in &entries {
                 let Some(key) = path.file_name().and_then(|s| s.to_str()) else {
@@ -73,7 +73,7 @@ impl Migrator for Xaero {
                     .get(key)
                     .map(String::as_str)
                     .unwrap_or(key);
-                if !occupied_targets.insert(target_key.to_lowercase()) {
+                if !occupied_targets.insert(portable_key(target_key)) {
                     return Err(error(format!(
                         "Xaero destination key '{target_key}' in {parent} collides with another entry"
                     )));
@@ -103,19 +103,19 @@ impl Migrator for Xaero {
             }
         }
 
-        for path in children(&dir, "xaero").map_err(error)? {
+        for path in phase_two_children(&dir, "xaero").map_err(error)? {
             if path != Path::new("xaero/minimap") && path != Path::new("xaero/world-map") {
                 push_action(&dir, dst.as_ref(), request, path.clone(), path, &mut plan)?;
             }
         }
-        if metadata(&dir, Path::new(CONFIG_DIR))
+        if entry_metadata(&dir, Path::new(CONFIG_DIR), true)
             .map_err(error)?
             .is_some_and(|m| m.is_dir())
         {
             let p = PathBuf::from(CONFIG_DIR);
             push_action(&dir, dst.as_ref(), request, p.clone(), p, &mut plan)?;
         }
-        for path in files(&dir, &CONFIG_FILES).map_err(error)? {
+        for path in phase_two_files(&dir, &CONFIG_FILES).map_err(error)? {
             push_action(&dir, dst.as_ref(), request, path.clone(), path, &mut plan)?;
         }
         Ok(plan)
@@ -134,13 +134,13 @@ fn validate_remap_table(remap: &BTreeMap<String, String>) -> Result<(), EngineEr
                     "invalid Xaero {label} key '{key}': only {MULTIPLAYER_PREFIX}<address> keys can be remapped"
                 )));
             }
+            if !portable_component(key) {
+                return Err(error(format!(
+                    "invalid Xaero {label} key '{key}': must be a single portable folder name"
+                )));
+            }
         }
-        if !portable_component(new_key) {
-            return Err(error(format!(
-                "invalid Xaero target key '{new_key}': must be a single portable folder name"
-            )));
-        }
-        if !targets.insert(new_key.to_lowercase()) {
+        if !targets.insert(portable_key(new_key)) {
             return Err(error(format!(
                 "duplicate Xaero remap target key '{new_key}'"
             )));
@@ -157,7 +157,7 @@ fn push_action(
     destination: PathBuf,
     plan: &mut Plan,
 ) -> Result<(), EngineError> {
-    let measure = measure(dir, &source).map_err(error)?;
+    let measure = measure(dir, &source, true).map_err(error)?;
     if measure.entries == 0 {
         return Ok(());
     }

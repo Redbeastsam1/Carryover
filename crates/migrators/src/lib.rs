@@ -5,6 +5,7 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Detection {
@@ -25,6 +26,12 @@ fn directory(i: &Instance) -> Result<Dir, EngineError> {
 }
 
 fn metadata(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
+    entry_metadata(dir, path, false)
+}
+
+// Reject a link at an action root or above it. Nested links inside a
+// directory action are skipped and reported by the executor.
+fn entry_metadata(dir: &Dir, path: &Path, reject_links: bool) -> io::Result<Option<Metadata>> {
     let mut part = PathBuf::new();
     for c in path.components() {
         part.push(c);
@@ -33,15 +40,12 @@ fn metadata(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        #[cfg(windows)]
-        {
-            use cap_std::fs::MetadataExt;
-            if m.file_attributes() & 0x400 != 0 {
-                return Ok(None);
-            }
-        }
-        if m.file_type().is_symlink() {
-            return Ok(None);
+        if is_link(&m) {
+            return if reject_links {
+                Err(io::Error::other(format!("link at {}", part.display())))
+            } else {
+                Ok(None)
+            };
         }
         if part == path {
             return Ok(Some(m));
@@ -51,6 +55,29 @@ fn metadata(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
         }
     }
     Ok(None)
+}
+
+fn is_link(m: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use cap_std::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+fn phase_two_children(dir: &Dir, parent: &str) -> io::Result<Vec<PathBuf>> {
+    entry_metadata(dir, Path::new(parent), true)?;
+    children(dir, parent)
+}
+
+fn phase_two_files(dir: &Dir, names: &[&str]) -> io::Result<Vec<PathBuf>> {
+    for name in names {
+        entry_metadata(dir, Path::new(name), true)?;
+    }
+    files(dir, names)
 }
 
 fn files(dir: &Dir, names: &[&str]) -> io::Result<Vec<PathBuf>> {
@@ -75,7 +102,10 @@ fn children(dir: &Dir, parent: &str) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn measure(dir: &Dir, path: &Path) -> io::Result<Detection> {
+fn measure(dir: &Dir, path: &Path, strict_names: bool) -> io::Result<Detection> {
+    if strict_names {
+        entry_metadata(dir, path, true)?;
+    }
     let mut out = Detection::default();
     let mut stack = vec![path.to_owned()];
     while let Some(p) = stack.pop() {
@@ -87,6 +117,17 @@ fn measure(dir: &Dir, path: &Path) -> io::Result<Detection> {
         let Some(m) = metadata(dir, &p)? else {
             continue;
         };
+        if strict_names
+            && !p
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(portable_component)
+        {
+            return Err(io::Error::other(format!(
+                "unsafe file name at {}",
+                p.display()
+            )));
+        }
         if p == path {
             out.entries = 1
         }
@@ -116,7 +157,7 @@ pub trait Migrator: Send + Sync {
         let dir = directory(source)?;
         let mut total = Detection::default();
         for path in self.paths(&dir).map_err(error)? {
-            let entry = measure(&dir, &path).map_err(error)?;
+            let entry = measure(&dir, &path, false).map_err(error)?;
             total.entries += entry.entries;
             total.files += entry.files;
             total.bytes = total
@@ -150,8 +191,14 @@ pub trait Migrator: Send + Sync {
             warnings: vec![],
             fingerprint: String::new(),
         };
+        let strict_names = matches!(category, Category::Litematica | Category::Schematics);
+        let version = request
+            .target_version
+            .as_ref()
+            .filter(|v| v.data_version.is_some() || v.release != target.version.release)
+            .unwrap_or(&target.version);
         for path in self.paths(&dir).map_err(error)? {
-            let measure = measure(&dir, &path).map_err(error)?;
+            let measure = measure(&dir, &path, strict_names).map_err(error)?;
             if measure.entries == 0 {
                 continue;
             }
@@ -175,11 +222,7 @@ pub trait Migrator: Send + Sync {
             } else {
                 ActionKind::Copy
             };
-            plan.warnings.extend(self.warnings(
-                &dir,
-                &path,
-                request.target_version.as_ref().unwrap_or(&target.version),
-            ));
+            plan.warnings.extend(self.warnings(&dir, &path, version));
             plan.actions.push(Action {
                 id,
                 selected: kind != ActionKind::Skip,
@@ -220,7 +263,7 @@ pub(crate) fn portable_component(name: &str) -> bool {
     if !matches!(parts.next(), Some(std::path::Component::Normal(_))) || parts.next().is_some() {
         return false;
     }
-    let upper = name.to_uppercase();
+    let upper = portable_key(name);
     let stem = upper.split('.').next().unwrap_or_default().trim_end();
     let device = matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
         || ["COM", "LPT"].iter().any(|prefix| {
@@ -228,10 +271,14 @@ pub(crate) fn portable_component(name: &str) -> bool {
                 .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
         });
     !device
-        && !name.contains("..")
+        && !upper.contains("..")
         && !upper.ends_with([' ', '.'])
         && !upper.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
         && !upper.chars().any(char::is_control)
+}
+
+fn portable_key(name: &str) -> String {
+    name.nfkc().flat_map(char::to_uppercase).collect()
 }
 
 fn version_warning(
@@ -551,7 +598,15 @@ mod tests {
             vec![
                 Warning::ReviewCompatibility {
                     category: Category::Schematics,
+                    entry: Some("Corrupt.litematic".into()),
+                },
+                Warning::ReviewCompatibility {
+                    category: Category::Schematics,
                     entry: Some("NewCastle.litematic".into()),
+                },
+                Warning::ReviewCompatibility {
+                    category: Category::Schematics,
+                    entry: Some("Old.schematic".into()),
                 },
                 Warning::ReviewCompatibility {
                     category: Category::Schematics,

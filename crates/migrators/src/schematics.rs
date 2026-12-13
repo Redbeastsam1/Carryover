@@ -9,13 +9,10 @@ impl Migrator for Schematics {
     }
 
     fn paths(&self, dir: &Dir) -> io::Result<Vec<PathBuf>> {
-        children(dir, "schematics")
+        phase_two_children(dir, "schematics")
     }
 
     fn warnings(&self, dir: &Dir, path: &Path, target: &McVersion) -> Vec<Warning> {
-        let Some(target_dv) = target.data_version else {
-            return vec![];
-        };
         let mut out = Vec::new();
         let mut stack = vec![path.to_owned()];
         while let Some(current) = stack.pop() {
@@ -35,13 +32,12 @@ impl Migrator for Schematics {
                     }
                 }
             } else if meta.is_file() && is_schematic_file(&current) {
-                if let Some(dv) = read_data_version(dir, &current) {
-                    if dv > target_dv {
-                        out.push(Warning::ReviewCompatibility {
-                            category: Category::Schematics,
-                            entry: entry_name(&current, "schematics"),
-                        });
-                    }
+                let version = read_data_version(dir, &current);
+                if !matches!((version, target.data_version), (Some(from), Some(to)) if from <= to) {
+                    out.push(Warning::ReviewCompatibility {
+                        category: Category::Schematics,
+                        entry: entry_name(&current, "schematics"),
+                    });
                 }
             }
         }
