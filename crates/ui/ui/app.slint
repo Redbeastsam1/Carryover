@@ -66,6 +66,7 @@ export component MainWindow inherits Window {
     in property <bool> migrate-detect-loading;
     in property <string> migrate-detect-error;
     in-out property <int> migrate-source-index: 0;
+    in-out property <int> migrate-dest-index: 0;
     in-out property <string> migrate-target-version;
     in-out property <string> migrate-instance-version;
     in property <string> parent-path;
@@ -375,7 +376,11 @@ export component MainWindow inherits Window {
                     instances: root.instances;
                     sources: root.sources;
                     destinations: root.destinations;
+                    target-versions: root.target-versions;
+                    include-snapshots: root.mods-include-snapshots;
+                    versions-offline-note: root.mods-versions-offline-note;
                     source-index <=> root.migrate-source-index;
+                    dest-index <=> root.migrate-dest-index;
                     target-text <=> root.migrate-target-version;
                     instance-version <=> root.migrate-instance-version;
                     categories: root.categories;
@@ -389,6 +394,7 @@ export component MainWindow inherits Window {
                     toggle-category(i) => { root.toggle-category(i); }
                     select-source(i) => { root.select-migrate-source(i); }
                     retry-detect => { root.retry-detect(); }
+                    toggle-include-snapshots(include) => { root.toggle-include-snapshots(include); }
                     create-plan(draft) => { root.create-plan(draft); }
                     go-to-home => { root.navigate(Screen.home); }
                     width: 100%;

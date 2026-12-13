@@ -146,7 +146,15 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_current_instance_id(view.current_instance_id.into());
     ui.set_current_instance_name(view.current_instance_name.into());
     ui.set_current_instance_meta(view.current_instance_meta.into());
-    ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
+    ui.set_target_versions(ModelRc::new(VecModel::from(target_versions.clone())));
+    if let Some(first_version) = target_versions.first() {
+        if ui.get_migrate_target_version().is_empty() {
+            ui.set_migrate_target_version(first_version.clone());
+        }
+        if ui.get_migrate_instance_version().is_empty() {
+            ui.set_migrate_instance_version(first_version.clone());
+        }
+    }
     ui.set_target_version(view.target_version.into());
     ui.set_mods_include_snapshots(view.include_snapshots);
     ui.set_mods_versions_offline_note(view.versions_offline_note.into());

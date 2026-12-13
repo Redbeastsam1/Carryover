@@ -231,6 +231,7 @@ impl WorkerState {
         self.modrinth_hash_notice_accepted = false;
         self.include_snapshots = false;
         self.migrate_source_id = None;
+        self.migrate_prefill_mods_only = false;
         self.detected_categories.clear();
         self.detect_loaded_for = None;
         self.detect_loading = false;

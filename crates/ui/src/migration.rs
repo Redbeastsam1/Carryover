@@ -122,6 +122,7 @@ pub fn format_detected_details(entry: &DetectedCategory) -> String {
 pub fn category_items_from_detected(
     detected: &[DetectedCategory],
     previous: &[CategoryItem],
+    mods_only_default: bool,
 ) -> (Vec<CategoryItem>, i32, bool, i32) {
     let mut items = Vec::with_capacity(VISIBLE_CATEGORIES.len());
     let mut checked_count = 0;
@@ -138,26 +139,20 @@ pub fn category_items_from_detected(
             .find(|d| d.category == category && (d.entries > 0 || d.files > 0));
         let prev = previous.iter().find(|p| p.title.as_str() == title);
         let (details, checked, enabled, found) = match found_entry {
-            Some(entry) if category == Category::Mods => {
-                found_count += 1;
-                let checked = prev.is_none_or(|p| !p.found || p.checked);
-                if checked {
-                    checked_count += 1;
-                    includes_mods = true;
-                }
-                (format_detected_details(entry), checked, true, true)
-            }
             Some(entry) => {
                 found_count += 1;
-                (
-                    format!(
-                        "{} · Migrating this category isn't enabled yet",
-                        format_detected_details(entry)
-                    ),
-                    false,
-                    false,
-                    true,
-                )
+                let checked = if mods_only_default {
+                    category == Category::Mods
+                } else {
+                    prev.is_none_or(|p| !p.found || p.checked)
+                };
+                if checked {
+                    checked_count += 1;
+                    if category == Category::Mods {
+                        includes_mods = true;
+                    }
+                }
+                (format_detected_details(entry), checked, true, true)
             }
             None => (
                 "Nothing found in this instance".to_owned(),
@@ -198,6 +193,7 @@ pub fn prefill_mods(ui: &MainWindow, source_index: i32, target_version: &str) {
     ui.set_includes_mods(count > 0);
     ui.set_category_count(count);
     ui.set_migrate_source_index(source_index);
+    ui.set_migrate_dest_index(ui.get_instances().row_count() as i32);
     ui.set_migrate_target_version(target_version.into());
     ui.set_migrate_instance_version(target_version.into());
 }
@@ -208,9 +204,12 @@ pub fn apply_detect(ui: &MainWindow, view: MigrateDetectView) {
     }
     ui.set_migrate_detect_loading(view.loading);
     ui.set_migrate_detect_error(view.error.clone().unwrap_or_default().into());
+    if view.loading || view.error.is_some() {
+        return;
+    }
     let previous: Vec<CategoryItem> = ui.get_categories().iter().collect();
     let (items, checked_count, includes_mods, found_count) =
-        category_items_from_detected(&view.categories, &previous);
+        category_items_from_detected(&view.categories, &previous, view.mods_only_default);
     ui.set_categories(ModelRc::new(VecModel::from(items)));
     ui.set_category_count(checked_count);
     ui.set_includes_mods(includes_mods);
@@ -247,8 +246,21 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
     ui.on_retry_detect(move || {
         retrier.send(ControllerCommand::RetryDetect);
     });
+    let weak_plan = ui.as_weak();
     ui.on_create_plan(move |draft| {
-        controller.send(ControllerCommand::Plan(draft, vec![Category::Mods]));
+        let include: Vec<Category> = weak_plan
+            .upgrade()
+            .map(|ui| {
+                ui.get_categories()
+                    .iter()
+                    .zip(VISIBLE_CATEGORIES.iter())
+                    .filter_map(|(item, &category)| {
+                        (item.checked && item.enabled).then_some(category)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        controller.send(ControllerCommand::Plan(draft, include));
     });
 }
 
@@ -375,24 +387,21 @@ mod tests {
         ];
 
         let (items, checked_count, includes_mods, found_count) =
-            category_items_from_detected(&detected, &[]);
+            category_items_from_detected(&detected, &[], false);
         assert_eq!(items.len(), 8);
         assert!(!items.iter().any(|i| matches!(
             i.title.as_str(),
             "Xaero’s maps" | "Litematica" | "Schematics"
         )));
         assert_eq!(found_count, 2);
-        assert_eq!(checked_count, 1);
+        assert_eq!(checked_count, 2);
         assert!(includes_mods);
 
         let worlds = items.iter().find(|i| i.title == "Worlds").unwrap();
         assert!(worlds.found);
-        assert!(!worlds.enabled);
-        assert!(!worlds.checked);
-        assert_eq!(
-            worlds.details,
-            "1 entry · 12 files · 81.0 MB · Migrating this category isn't enabled yet"
-        );
+        assert!(worlds.enabled);
+        assert!(worlds.checked);
+        assert_eq!(worlds.details, "1 entry · 12 files · 81.0 MB");
 
         let servers = items.iter().find(|i| i.title == "Servers").unwrap();
         assert!(!servers.found);
@@ -405,5 +414,12 @@ mod tests {
         assert!(mods.enabled);
         assert!(mods.checked);
         assert_eq!(mods.details, "3 entries · 3 files · 2.4 MB");
+
+        let (mods_only_items, mods_only_checked, mods_only_inc, _) =
+            category_items_from_detected(&detected, &[], true);
+        assert_eq!(mods_only_checked, 1);
+        assert!(mods_only_inc);
+        assert!(!mods_only_items.iter().find(|i| i.title == "Worlds").unwrap().checked);
+        assert!(mods_only_items.iter().find(|i| i.title == "Mods").unwrap().checked);
     }
 }

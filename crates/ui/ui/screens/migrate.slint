@@ -13,6 +13,9 @@ export component MigrateScreen inherits Rectangle {
     in property <[InstanceItem]> instances;
     in property <[string]> sources;
     in property <[string]> destinations;
+    in property <[string]> target-versions;
+    in property <bool> include-snapshots;
+    in property <string> versions-offline-note;
     in property <[CategoryItem]> categories;
     in property <bool> includes-mods;
     in property <int> category-count;
@@ -25,10 +28,12 @@ export component MigrateScreen inherits Rectangle {
     callback toggle-category(int);
     callback select-source(int);
     callback retry-detect();
+    callback toggle-include-snapshots(bool);
     callback create-plan(MigrationDraft);
     callback go-to-home();
 
     in-out property <int> source-index: 0;
+    in-out property <int> dest-index: 0;
     in-out property <string> target-text;
     private property <int> instance-count: root.instances.length;
     changed instance-count => {
@@ -36,7 +41,14 @@ export component MigrateScreen inherits Rectangle {
             if root.source-index < 0 || root.source-index >= root.instance-count {
                 root.source-index = 0;
             }
-            dest.current-index = 0;
+            if root.dest-index < 0 || root.dest-index > root.instance-count {
+                root.dest-index = root.instance-count > 1 ? (root.source-index == 0 ? 1 : 0) : root.instance-count;
+            }
+        }
+    }
+    changed includes-mods => {
+        if root.includes-mods && root.policy-index >= 2 {
+            root.policy-index = 0;
         }
     }
     private property <string> instance-name;
@@ -44,24 +56,34 @@ export component MigrateScreen inherits Rectangle {
     private property <int> loader-index: 0;
     private property <int> policy-index: 0;
     private property <[string]> loaders: ["Vanilla", "Fabric", "Quilt", "Forge", "NeoForge"];
+    private property <bool> creating: root.instance-count > 0 && root.dest-index == root.instance-count;
+    private property <bool> same-instance: !root.creating && root.instance-count > 0 && root.source-index == root.dest-index;
     private property <bool> valid: source.current-index >= 0 && source.current-index < root.instances.length
-        && root.instance-name != "" && root.instance-version != "";
+        && dest.current-index >= 0 && !root.same-instance
+        && (root.creating ? root.available && root.instance-name != "" && root.instance-version != "" : dest.current-index < root.instances.length);
 
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
-            title: "Migrate mods to a new instance";
-            subtitle: "Creates the game folder only. Prism won’t list it until launcher instance creation is supported.";
+            title: "Migrate";
+            subtitle: root.creating
+                ? "Creates the game folder only. Prism won’t list it until launcher instance creation is supported."
+                : "Choose what to copy. You’ll review the plan and warnings before anything changes.";
         }
         if root.instances.length == 0: EmptyStateCard {
             title: "No Minecraft instances found";
-            message: "Add a Minecraft folder or rescan on Home before migrating mods to a new instance.";
+            message: "Add a Minecraft folder or rescan on Home before migrating instances.";
             action-label: "Go to Home";
             action-clicked => { root.go-to-home(); }
         }
-        if root.instances.length > 0 && !root.available: StatusBanner {
+        if root.instances.length > 0 && root.creating && !root.available: StatusBanner {
             message: "To enable New instance, choose an existing Folder for new instances in Settings.";
+            is-error: false;
+            dismissible: false;
+        }
+        if root.instances.length > 0 && root.versions-offline-note != "": StatusBanner {
+            message: root.versions-offline-note;
             is-error: false;
             dismissible: false;
         }
@@ -88,24 +110,39 @@ export component MigrateScreen inherits Rectangle {
                         horizontal-stretch: 1;
                         Label { text: "Destination"; }
                         dest := ComboBox {
-                            enabled: false;
-                            model: ["New instance"];
-                            current-index: 0;
+                            model: root.destinations;
+                            current-index <=> root.dest-index;
                             height: Metrics.button-height;
+                            selected(_) => {
+                                if self.current-index >= 0 && self.current-index < root.instances.length && root.instances[self.current-index].version != "unknown" {
+                                    root.target-text = root.instances[self.current-index].version;
+                                }
+                            }
                         }
                     }
                 }
-                if root.available: HorizontalLayout {
+                if root.creating && root.available: HorizontalLayout {
                     spacing: Metrics.space-md;
                     VerticalLayout {
                         spacing: Metrics.space-xs;
+                        horizontal-stretch: 1;
                         Label { text: "New instance name"; }
                         LineEdit { text <=> root.instance-name; placeholder-text: "Instance name"; height: Metrics.button-height; }
                     }
                     VerticalLayout {
                         spacing: Metrics.space-xs;
                         Label { text: "Minecraft version"; }
-                        LineEdit { text <=> root.instance-version; placeholder-text: "e.g. 1.21.1"; height: Metrics.button-height; }
+                        ComboBox {
+                            width: 150px;
+                            model: root.target-versions;
+                            current-value <=> root.instance-version;
+                            height: Metrics.button-height;
+                            selected(val) => {
+                                if root.target-text == "" {
+                                    root.target-text = val;
+                                }
+                            }
+                        }
                     }
                     VerticalLayout {
                         spacing: Metrics.space-xs;
@@ -113,23 +150,37 @@ export component MigrateScreen inherits Rectangle {
                         ComboBox { model: root.loaders; current-index <=> root.loader-index; height: Metrics.button-height; }
                     }
                 }
-                if root.available: HorizontalLayout {
+                HorizontalLayout {
                     spacing: Metrics.space-lg;
                     VerticalLayout {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "Target Minecraft version"; }
-                        LineEdit {
-                            text <=> root.target-text;
-                            placeholder-text: root.instance-version;
-                            height: Metrics.button-height;
+                        HorizontalLayout {
+                            spacing: Metrics.space-md;
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                model: root.target-versions;
+                                current-value <=> root.target-text;
+                                height: Metrics.button-height;
+                            }
+                            CheckBox {
+                                height: Metrics.button-height;
+                                text: "Include snapshots";
+                                checked: root.include-snapshots;
+                                toggled => { root.toggle-include-snapshots(self.checked); }
+                            }
                         }
                     }
                     VerticalLayout {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "If a file already exists"; }
-                        ComboBox { model: ["Overwrite", "Skip"]; current-index <=> root.policy-index; height: Metrics.button-height; }
+                        ComboBox {
+                            model: root.includes-mods ? ["Overwrite", "Skip"] : ["Overwrite", "Skip", "Keep both"];
+                            current-index <=> root.policy-index;
+                            height: Metrics.button-height;
+                        }
                     }
                 }
             }
@@ -222,7 +273,13 @@ export component MigrateScreen inherits Rectangle {
             spacing: Metrics.space-md;
             Text {
                 horizontal-stretch: 1;
-                text: root.includes-mods ? "Only Mods can be planned right now." : "Select Mods (when found) to create a mod migration plan.";
+                text: root.same-instance
+                    ? "Choose a different destination."
+                    : (root.creating && !root.available
+                        ? "Choose a folder for new instances in Settings, or pick an existing destination."
+                        : (root.category-count == 0
+                            ? "Select at least one category to create a plan."
+                            : "Creating a plan leaves your files untouched."));
                 color: Theme.text-muted;
                 vertical-alignment: center;
                 font-size: Metrics.font-body;
@@ -230,11 +287,11 @@ export component MigrateScreen inherits Rectangle {
             AppButton {
                 text: root.executing ? "Running…" : root.busy ? "Creating plan…" : "Create plan";
                 primary: true;
-                enabled: root.available && !root.executing && !root.busy && !root.detect-loading && root.detect-error == "" && root.valid && root.includes-mods && root.category-count > 0;
+                enabled: !root.executing && !root.busy && !root.detect-loading && root.detect-error == "" && root.valid && root.category-count > 0;
                 clicked => {
                     root.create-plan({
                         source: root.instances[source.current-index].id,
-                        destination: "",
+                        destination: root.creating ? "" : root.instances[dest.current-index].id,
                         name: root.instance-name, version: root.instance-version, loader: root.loaders[root.loader-index],
                         target: root.target-text, policy: root.policy-index,
                     });

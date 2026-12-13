@@ -106,6 +106,7 @@ pub struct MigrateDetectView {
     pub loading: bool,
     pub error: Option<String>,
     pub categories: Vec<DetectedCategory>,
+    pub mods_only_default: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -273,6 +274,7 @@ struct WorkerState {
     hash_notice_open: bool,
 
     migrate_source_id: Option<InstanceId>,
+    migrate_prefill_mods_only: bool,
     detected_categories: Vec<DetectedCategory>,
     detect_loading: bool,
     detect_error: Option<String>,
@@ -349,6 +351,7 @@ impl WorkerState {
             modrinth_hash_notice_accepted: false,
             hash_notice_open: false,
             migrate_source_id: None,
+            migrate_prefill_mods_only: false,
             detected_categories: Vec::new(),
             detect_loading: false,
             detect_error: None,
@@ -695,6 +698,7 @@ impl WorkerState {
                 loading: self.detect_loading,
                 error: self.detect_error.clone(),
                 categories: self.detected_categories.clone(),
+                mods_only_default: self.migrate_prefill_mods_only,
             }));
     }
 
@@ -1143,17 +1147,29 @@ impl WorkerState {
     }
 
     fn real_path(&self, p: &Plan) -> Option<PathBuf> {
-        if p.request.include != [Category::Mods]
+        let disallowed = |c: Category| {
+            matches!(
+                c,
+                Category::Xaero | Category::Litematica | Category::Schematics
+            )
+        };
+        if p.request.include.is_empty()
+            || p.request.include.iter().copied().any(disallowed)
             || self.requested.as_ref() != Some(&p.request)
-            || p.actions.iter().any(|a| a.category != Category::Mods)
+            || p.actions.iter().any(|a| disallowed(a.category))
         {
             return None;
         }
-        if review::inplace(p) {
+        if matches!(&p.request.to, carryover_types::Destination::Existing(id) if id == &p.request.from)
+            && p.request.include != [Category::Mods]
+        {
+            return None;
+        }
+        if let carryover_types::Destination::Existing(id) = &p.request.to {
             return self
                 .instances
                 .iter()
-                .find(|i| i.id == p.request.from)
+                .find(|i| i.id == *id)
                 .map(|i| i.root.clone());
         }
         if let carryover_types::Destination::NewInstance { name, launcher, .. } = &p.request.to {
@@ -1363,25 +1379,30 @@ impl WorkerState {
             }
             ControllerCommand::Plan(draft, include) => {
                 #[cfg(test)]
-                let enforce_mods_only = !self.preserve_test_engine;
+                let enforce_real_checks = !self.preserve_test_engine;
                 #[cfg(not(test))]
-                let enforce_mods_only = true;
+                let enforce_real_checks = true;
+                let has_deferred = include.iter().any(|c| {
+                    matches!(
+                        c,
+                        Category::Xaero | Category::Litematica | Category::Schematics
+                    )
+                });
                 if self.planning.is_some()
                     || self.executing.is_some()
                     || self.plan.is_some()
-                    || (enforce_mods_only
-                        && (include != [Category::Mods] || !draft.destination.is_empty()))
+                    || has_deferred
                 {
                     return;
                 }
                 match migration::request(draft, include, &self.instances, &self.known_versions) {
                     Ok(request) => {
-                        if enforce_mods_only {
-                            if !self.modrinth_hash_notice_accepted {
-                                self.report_error(EngineError::Failed("First check for updates on Mods to review the Modrinth hash notice.".into()));
-                                return;
-                            }
-                            if !self.new_parent.as_ref().is_some_and(|p| p.is_dir()) {
+                        if enforce_real_checks {
+                            if matches!(
+                                request.to,
+                                carryover_types::Destination::NewInstance { .. }
+                            ) && !self.new_parent.as_ref().is_some_and(|p| p.is_dir())
+                            {
                                 self.emit_parent();
                                 self.report_error(EngineError::Failed(
                                     "Choose an existing folder for new instances in Settings."
@@ -1389,16 +1410,23 @@ impl WorkerState {
                                 ));
                                 return;
                             }
-                            if !self.instances.iter().any(|i| {
-                                i.id == request.from
-                                    && !self.is_instance_unresolved(i)
-                                    && !matches!(i.loader, Loader::Unknown | Loader::Vanilla)
-                            }) {
-                                self.report_error(EngineError::Failed("Choose a source with a confirmed mod loader and Minecraft version.".into()));
-                                return;
+                            if request.include.contains(&Category::Mods) {
+                                if !self.modrinth_hash_notice_accepted {
+                                    self.report_error(EngineError::Failed("First check for updates on Mods to review the Modrinth hash notice.".into()));
+                                    return;
+                                }
+                                if !self.instances.iter().any(|i| {
+                                    i.id == request.from
+                                        && !self.is_instance_unresolved(i)
+                                        && !matches!(i.loader, Loader::Unknown | Loader::Vanilla)
+                                }) {
+                                    self.report_error(EngineError::Failed("Choose a source with a confirmed mod loader and Minecraft version.".into()));
+                                    return;
+                                }
                             }
                             self.requested = Some(request.clone());
                         }
+                        self.review_mods.clear();
                         self.plan_warnings.clear();
                         self.planning =
                             Some(self.submit(OpKind::Plan, EngineCommand::Plan(request)));
@@ -1641,7 +1669,10 @@ impl WorkerState {
                 self.current_screen = Screen::Migrate;
                 self.sink.dispatch(UiUpdate::ScreenChanged(Screen::Migrate));
                 if self.detect_loaded_for.as_deref() != Some(inst.id.as_str()) {
+                    self.migrate_prefill_mods_only = true;
                     self.start_detect(&inst.id);
+                } else {
+                    self.migrate_prefill_mods_only = false;
                 }
             }
             ControllerCommand::SelectMigrateSource(index) => {
@@ -1658,6 +1689,7 @@ impl WorkerState {
                 {
                     return;
                 }
+                self.migrate_prefill_mods_only = false;
                 self.start_detect(&inst.id);
             }
             ControllerCommand::RetryDetect => {
@@ -1818,6 +1850,7 @@ impl WorkerState {
                         self.detect_loaded_for = Some(id);
                         self.detect_error = None;
                         self.emit_migrate_detect();
+                        self.migrate_prefill_mods_only = false;
                     }
                 }
             }
@@ -2692,7 +2725,10 @@ mod tests {
         );
         state.clear_review();
         state.preserve_test_engine = false;
-        state.handle_command(ControllerCommand::Plan(draft, vec![Category::Worlds]));
+        state.handle_command(ControllerCommand::Plan(
+            draft.clone(),
+            vec![Category::Xaero],
+        ));
         assert!(state.planning.is_none() && state.plan.is_none());
         drain_all(&mut state, &mut rx).await;
     }
@@ -4310,16 +4346,14 @@ mod tests {
         assert!(done_view.error.is_none());
         assert_eq!(done_view.source_index, Some(0));
 
-        // Phase 2a still refuses real planning for non-Mods categories.
+        // Deferred categories (Xaero, Litematica, Schematics) remain refused.
         state.handle_command(ControllerCommand::Plan(
             MigrationDraft {
                 source: "pack-a".into(),
-                name: "NewPack".into(),
-                version: "1.21.1".into(),
-                loader: "Fabric".into(),
+                destination: "pack-b".into(),
                 ..Default::default()
             },
-            vec![Category::Worlds],
+            vec![Category::Xaero],
         ));
         assert!(state.planning.is_none() && state.plan.is_none());
 
