@@ -17,6 +17,10 @@ pub(super) async fn plan<H: Http>(
             .cloned()
             .ok_or_else(|| EngineError::UnknownInstance(id.into()))
     };
+    let mut request = request;
+    if request.include == [Category::Mods] && request.conflict_policy == ConflictPolicy::KeepBoth {
+        request.conflict_policy = ConflictPolicy::Overwrite;
+    }
     let source = find(&request.from)?;
     let (mut target, inplace) = match &request.to {
         Destination::Existing(id) => (find(id)?, id == &source.id),
@@ -59,6 +63,14 @@ pub(super) async fn plan<H: Http>(
     rows.extend(installed.unreadable.into_iter().map(|(_, r)| r));
     let instances = instances.to_vec();
     tokio::task::spawn_blocking(move || {
+        let destination_mods = if !inplace
+            && !target.root.as_os_str().is_empty()
+            && backup::jar_exists(&target.root, Path::new("mods"))?
+        {
+            scan(&target.root, target.loader).map_err(failed)?.rows
+        } else {
+            vec![]
+        };
         let mut plan = Plan {
             request,
             actions: vec![],
@@ -138,7 +150,14 @@ pub(super) async fn plan<H: Http>(
             let same = inplace && local == action.destination;
             let conflict = !target.root.as_os_str().is_empty()
                 && backup::jar_exists(&target.root, &action.destination)?;
-            if conflict {
+            let mut older = destination_mods.iter().filter(|m| {
+                m.id == row.id && Path::new("mods").join(&m.file_name) != action.destination
+            });
+            let old = older.next();
+            if older.next().is_some() {
+                return Err(failed("multiple destination jars for the same mod ID"));
+            }
+            if conflict || old.is_some() {
                 plan.warnings.push(Warning::DestinationExists {
                     action_id: action.id.clone(),
                 });
@@ -170,7 +189,12 @@ pub(super) async fn plan<H: Http>(
             }
             action.selected = true;
             plan.actions.push(action);
-            if inplace && download && !same {
+            if (inplace && download && !same) || old.is_some() {
+                let local = if let Some(old) = old {
+                    backup::jar_path(&old.file_name).map_err(failed)?
+                } else {
+                    local
+                };
                 plan.actions.push(Action {
                     id: format!("retire:{}", row.file_name),
                     kind: ActionKind::Delete,

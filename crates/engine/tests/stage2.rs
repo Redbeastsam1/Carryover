@@ -423,8 +423,8 @@ async fn existing_target_obeys_policy_and_undo_preserves_external_edits() {
             .join(&r.resolved_destinations[&r.completed[0]]);
         assert_eq!(fs::read(&resolved).unwrap(), DATA);
         if policy == ConflictPolicy::KeepBoth {
-            assert_ne!(resolved, old);
-            assert_eq!(fs::read(&old).unwrap(), b"unrelated");
+            assert_eq!(resolved, old);
+            assert_eq!(tree(&f.path("target/mods")).len(), 1);
         }
         fs::write(&resolved, b"edited").unwrap();
         let events = f
@@ -451,4 +451,21 @@ async fn retirement_ids_use_the_installed_filename() {
     assert_eq!(delete.id, "retire:a.jar");
     assert_eq!(delete.kind, ActionKind::Delete);
     assert_eq!(delete.destination, download.source);
+}
+
+#[tokio::test]
+async fn keep_both_replaces_a_renamed_destination_mod() {
+    let f = Fixture::new("good", &["a"]);
+    fs::copy(f.path("source/mods/a.jar"), f.path("target/mods/older.jar")).unwrap();
+    let before = tree(&f.path("target/mods"));
+    let mut req = f.request("target");
+    req.conflict_policy = ConflictPolicy::KeepBoth;
+    let p = f.plan(req).await;
+    assert_eq!(p.request.conflict_policy, ConflictPolicy::Overwrite);
+    assert_eq!(p.actions[1].destination, Path::new("mods/older.jar"));
+    let r = f.run(p, false).await;
+    assert_eq!(tree(&f.path("target/mods")).len(), 1);
+    assert!(!f.path("target/mods/older.jar").exists());
+    f.undo(r).await;
+    assert_eq!(tree(&f.path("target/mods")), before);
 }

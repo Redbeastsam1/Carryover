@@ -201,3 +201,9 @@ ID is `mod:old.jar` and the immediately following Delete ID is
 `retire:old.jar`. Both suffixes are the exact local filename, including
 case and extension. Delete targets the Download source. A same-name update
 uses a single backed-up Download. Unticking Download suppresses its Delete.
+
+For migration the same ID suffix identifies the incoming source jar. Its
+paired Delete can follow a Copy or Download and targets the previous
+destination jar identified by the same declared mod ID. KeepBoth becomes
+Overwrite for mod jars only, with backup before replacement. Skip preserves
+conflicting jars. Ambiguous multiple older destination matches stop planning.

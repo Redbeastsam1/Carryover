@@ -294,11 +294,14 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
                         digest(&src, &a.source)?.ok_or_else(|| bad("missing installed jar"))?,
                     );
                 }
-                ActionKind::Delete if inplace => {
+                ActionKind::Delete if new_root.is_none() => {
                     let Some((required, old)) = prior else {
                         return Err(bad("unpaired deletion"));
                     };
-                    if old != a.destination {
+                    if (inplace && old != a.destination)
+                        || required.strip_prefix("mod:").is_none()
+                        || required.strip_prefix("mod:") != a.id.strip_prefix("retire:")
+                    {
                         return Err(bad("unrelated deletion"));
                     }
                     retire = Some(required);
@@ -315,7 +318,8 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
         let mut target = new_root
             .as_ref()
             .map_or_else(|| a.destination.clone(), |p| p.join(&a.destination));
-        if (matches!(a.kind, ActionKind::CopyAs) || builder.policy == ConflictPolicy::KeepBoth)
+        if (matches!(a.kind, ActionKind::CopyAs)
+            || (a.category != Category::Mods && builder.policy == ConflictPolicy::KeepBoth))
             && !matches!(a.kind, ActionKind::Delete)
             && occupied(&dst, &target)?
         {
@@ -331,7 +335,10 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
             builder.records[start].input = Input::Retire(required);
         } else {
             builder.expand(a, &a.source, &target)?;
-            if inplace && matches!(a.kind, ActionKind::Download { .. }) && a.source != target {
+            if a.category == Category::Mods
+                && matches!(a.kind, ActionKind::Download { .. } | ActionKind::Copy)
+                && (!inplace || a.source != target)
+            {
                 previous = Some((a.id.clone(), a.source.clone()));
             }
         }
