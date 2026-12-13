@@ -14,6 +14,7 @@ migrators = {path="../migrators"}
 providers = { path = "../providers" }
 
 [dev-dependencies]
+flate2 = "1"
 serde_json.workspace = true
 tempfile = "3"
 zip = { version = "6", default-features = false, features = ["deflate"] }

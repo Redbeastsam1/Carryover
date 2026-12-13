@@ -472,3 +472,6 @@ async fn keep_both_replaces_a_renamed_destination_mod() {
     f.undo(r).await;
     assert_eq!(tree(&f.path("target/mods")), before);
 }
+
+#[path = "support/stage3.rs"]
+mod stage3;
