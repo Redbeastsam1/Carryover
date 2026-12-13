@@ -243,6 +243,7 @@ struct WorkerState {
     run: Run,
     report: Option<Report>,
     listing: Option<OpId>,
+    snapshot_refresh_pending: bool,
     protected: Option<String>,
     snapshots: Vec<SnapshotInfo>,
     dismissed_snapshot_notices: HashSet<String>,
@@ -327,6 +328,7 @@ impl WorkerState {
             run: Run::default(),
             report: None,
             listing: None,
+            snapshot_refresh_pending: false,
             protected: None,
             snapshots: Vec::new(),
             dismissed_snapshot_notices: HashSet::new(),
@@ -497,6 +499,17 @@ impl WorkerState {
                 self.emit_instances();
             }
         }
+        self.refresh_snapshots_if_ready();
+    }
+
+    fn refresh_snapshots_if_ready(&mut self) {
+        if self.instances_loading || !std::mem::take(&mut self.snapshot_refresh_pending) {
+            return;
+        }
+        let id = self.submit(OpKind::Snapshots, EngineCommand::ListSnapshots);
+        self.listing = Some(id);
+        self.snapshots.clear();
+        self.sink.dispatch(UiUpdate::Listing(id));
     }
 
     fn clear_protection(&mut self) {
@@ -1316,10 +1329,12 @@ impl WorkerState {
                 }
             }
             ControllerCommand::RefreshSnapshots => {
-                let id = self.submit(OpKind::Snapshots, EngineCommand::ListSnapshots);
-                self.listing = Some(id);
-                self.snapshots.clear();
-                self.sink.dispatch(UiUpdate::Listing(id));
+                self.snapshot_refresh_pending = true;
+                if self.instances_loading {
+                    // Ignore results from the old registry while discovery is in progress.
+                    self.listing = None;
+                }
+                self.refresh_snapshots_if_ready();
             }
             ControllerCommand::DeleteBackup(id, confirmed_path, force, closed) => {
                 if !closed
@@ -1585,16 +1600,12 @@ impl WorkerState {
             }
             ControllerCommand::CancelInstancesLoad => {
                 let cancelled_discovery = self.latest_discovery_op.take().is_some();
-                let cancelled_engine = if let Some(op_id) = self.latest_instances_op.take() {
-                    // Dropping the receiver cancels the in-flight engine operation.
-                    self.active_receivers.remove(&op_id);
-                    true
-                } else {
-                    false
-                };
+                // Dismiss the current read from the screen. Its stream still drains.
+                let cancelled_engine = self.latest_instances_op.take().is_some();
                 if cancelled_discovery || cancelled_engine {
                     self.instances_loading = false;
                     self.emit_instances();
+                    self.refresh_snapshots_if_ready();
                 }
             }
             ControllerCommand::SelectInstance(id) => {
@@ -1696,9 +1707,7 @@ impl WorkerState {
                 self.start_mod_check();
             }
             ControllerCommand::CancelModsCheck => {
-                if let Some(op_id) = self.latest_mods_op.take() {
-                    // Dropping the receiver cancels the in-flight engine operation.
-                    self.active_receivers.remove(&op_id);
+                if self.latest_mods_op.take().is_some() {
                     self.mods_loading = false;
                     self.emit_mods();
                 }
@@ -1937,6 +1946,9 @@ impl WorkerState {
             Event::Instances(rows) => {
                 if self.latest_instances_op == Some(op_id) {
                     self.instances = rows;
+                    if self.listing.take().is_some() || !self.snapshots.is_empty() {
+                        self.snapshot_refresh_pending = true;
+                    }
                     self.detect_loaded_for = None;
                     self.detected_categories.clear();
                     self.detect_error = None;
@@ -2088,6 +2100,7 @@ impl WorkerState {
             }
             _ => {}
         }
+        self.refresh_snapshots_if_ready();
     }
 
     fn handle_stream_closed(&mut self, op_id: OpId) {
@@ -2125,6 +2138,7 @@ impl WorkerState {
             self.latest_instances_op = None;
             self.instances_loading = false;
             self.emit_instances();
+            self.refresh_snapshots_if_ready();
         }
         if self.latest_mods_op == Some(op_id) {
             self.latest_mods_op = None;
@@ -5475,6 +5489,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_snapshot_notice_uses_the_discovered_registry_in_both_completion_orders() {
+        // An earlier Backups refresh may finish before or after discovery. Neither
+        // order may replace the startup check against the registered instances.
+        for stale_finishes_first in [true, false] {
+            let (mut state, _) = test_state_mock(
+                Arc::new(MockEngine::default()),
+                Arc::new(RecordingSink::new()),
+                Arc::new(Vec::new),
+            );
+            state.handle_command(ControllerCommand::RefreshSnapshots);
+            let stale = state.listing.unwrap();
+            state.initialize(None);
+            state.unclean_snapshot_id = Some("interrupted".into());
+            let discovery = state.latest_instances_op.unwrap();
+            assert!(state.snapshot_refresh_pending);
+            assert!(state.listing.is_none());
+
+            let dir = tempfile::tempdir().unwrap();
+            let instance = Instance {
+                id: "registered".into(),
+                name: "Survival".into(),
+                root: dir.path().to_owned(),
+                launcher: Launcher::Folder,
+                loader: Loader::Vanilla,
+                version: McVersion {
+                    release: "1.21.4".into(),
+                    data_version: None,
+                },
+            };
+            let snapshot = SnapshotInfo {
+                id: "interrupted".into(),
+                name: instance.id.clone(),
+                created_at_unix_secs: 1,
+                completed_count: 1,
+                failed_count: 0,
+                backup_bytes: 1,
+                written_bytes: 1,
+                can_undo: true,
+            };
+            let finish_stale = |state: &mut WorkerState| {
+                let mut stale_snapshot = snapshot.clone();
+                stale_snapshot.can_undo = false;
+                state.handle_event(stale, Event::Snapshots(vec![stale_snapshot]));
+                state.handle_event(stale, Event::Completed);
+            };
+            if stale_finishes_first {
+                finish_stale(&mut state);
+            }
+
+            state.handle_event(discovery, Event::Instances(vec![instance]));
+            assert!(
+                state.listing.is_none(),
+                "wait for the instance terminal event"
+            );
+            state.handle_event(discovery, Event::Completed);
+            let current = state.listing.unwrap();
+            assert_ne!(current, stale);
+            assert!(crate::backups::snapshot_path(&snapshot, &state.instances).is_some());
+            state.handle_event(current, Event::Snapshots(vec![snapshot.clone()]));
+            state.handle_event(current, Event::Completed);
+
+            if !stale_finishes_first {
+                finish_stale(&mut state);
+            }
+            assert_eq!(
+                state.startup_notice_snapshot_id.as_deref(),
+                Some("interrupted")
+            );
+            assert_eq!(state.snapshots, vec![snapshot]);
+        }
+    }
+
+    #[tokio::test]
     async fn startup_notice_surfaces_for_unclean_snapshot_and_persists_dismissal_per_id() {
         struct StartupStubEngine {
             snapshots: Mutex<Vec<SnapshotInfo>>,
@@ -5520,7 +5607,7 @@ mod tests {
             ]),
         });
         let sink = Arc::new(RecordingSink::new());
-        let (mut state, mut rx) = test_state(engine.clone(), sink.clone(), Arc::new(Vec::new));
+        let (mut state, mut rx) = test_state_mock(engine.clone(), sink.clone(), Arc::new(Vec::new));
         state.initialize(Some(prefs_path.clone()));
         drain_all(&mut state, &mut rx).await;
 
@@ -5544,7 +5631,8 @@ mod tests {
 
         // Simulate app restart with same settings.json and same failed snapshot: stays dismissed.
         let sink2 = Arc::new(RecordingSink::new());
-        let (mut state2, mut rx2) = test_state(engine.clone(), sink2.clone(), Arc::new(Vec::new));
+        let (mut state2, mut rx2) =
+            test_state_mock(engine.clone(), sink2.clone(), Arc::new(Vec::new));
         state2.initialize(Some(prefs_path.clone()));
         drain_all(&mut state2, &mut rx2).await;
         assert!(state2.startup_notice_snapshot_id.is_none());
@@ -5575,7 +5663,7 @@ mod tests {
         });
 
         let sink3 = Arc::new(RecordingSink::new());
-        let (mut state3, mut rx3) = test_state(engine, sink3.clone(), Arc::new(Vec::new));
+        let (mut state3, mut rx3) = test_state_mock(engine, sink3.clone(), Arc::new(Vec::new));
         state3.initialize(Some(prefs_path));
         drain_all(&mut state3, &mut rx3).await;
         assert_eq!(
