@@ -277,3 +277,37 @@ async fn compatibility_warnings_populate_entries_and_cap_at_fifty_per_category()
         .as_deref()
         .is_some_and(|s| !s.starts_with("config/")));
 }
+
+#[tokio::test]
+async fn in_place_mods_plan_refuses_mismatched_target_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    fs::create_dir_all(src.join("mods")).unwrap();
+    let engine = RealEngine::with_http(
+        vec![instance("src", &src, "1.21.4")],
+        FakeHttp::new(json!({})),
+    );
+    let events = collect(
+        &engine,
+        EngineCommand::Plan(PlanRequest {
+            mod_selection: None,
+            from: "src".into(),
+            to: Destination::Existing("src".into()),
+            target_version: Some(McVersion {
+                release: "26.4".into(),
+                data_version: Some(5136),
+            }),
+            conflict_policy: ConflictPolicy::Overwrite,
+            include: vec![Category::Mods],
+        }),
+    )
+    .await;
+    assert!(
+        matches!(
+            events.as_slice(),
+            [Event::Error(EngineError::Failed(reason))]
+                if reason.contains("1.21.4") && reason.contains("26.4")
+        ),
+        "unexpected events: {events:?}"
+    );
+}

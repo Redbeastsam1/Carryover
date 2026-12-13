@@ -65,8 +65,18 @@ pub(super) async fn plan<H: Http>(
     if target.loader == Loader::Unknown {
         target.loader = source.loader;
     }
-    if inplace && request.include != [Category::Mods] {
-        return Err(EngineError::SameInstance);
+    if inplace {
+        if request.include != [Category::Mods] {
+            return Err(EngineError::SameInstance);
+        }
+        if let Some(target_version) = &request.target_version {
+            if target_version.release != source.version.release {
+                return Err(failed(format!(
+                    "in-place mod updates must target the instance's Minecraft version ({}, got {})",
+                    source.version.release, target_version.release
+                )));
+            }
+        }
     }
     let mut installed = Installed::default();
     let mut rows = vec![];
