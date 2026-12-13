@@ -107,11 +107,24 @@ async fn stages_results_and_conflicted_undo() {
     let f = Fixture::new();
     fs::write(f.src.join("a"), b"123").unwrap();
     let p = f.plan(&["a"]);
-    let mut unsupported = p.request.clone();
-    unsupported.include = vec![Category::Xaero];
-    assert!(
-        matches!(f.events(EngineCommand::Plan(unsupported)).await.as_slice(),[Event::Error(EngineError::Failed(s))] if s.contains("not implemented"))
-    );
+    let xaero = PathBuf::from("XaeroWaypoints/Multiplayer_example");
+    fs::create_dir_all(f.src.join(&xaero)).unwrap();
+    fs::write(f.src.join(&xaero).join("waypoints.txt"), b"point").unwrap();
+    let mut request = p.request.clone();
+    request.include = vec![Category::Xaero];
+    let result = f.events(EngineCommand::Plan(request)).await;
+    let [Event::PlanReady(plan), Event::Completed] = result.as_slice() else {
+        panic!("{result:?}");
+    };
+    assert_eq!(plan.actions.len(), 1);
+    let action = &plan.actions[0];
+    assert_eq!(action.category, Category::Xaero);
+    assert_eq!(action.kind, ActionKind::Copy);
+    assert_eq!(action.source, xaero);
+    assert_eq!(action.destination, xaero);
+    assert_eq!(action.size_bytes, 5);
+    assert!(action.selected);
+    assert!(!plan.fingerprint.is_empty());
     assert!(!f.store.exists());
     let mut tampered = p.clone();
     tampered.actions[0].destination = "../escaped".into();

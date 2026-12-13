@@ -212,11 +212,34 @@ async fn portable_collision_and_unsupported_categories_refused() {
     let f = Fixture::new("good", &[]);
     put(&f.path("source"), "screenshots/Pic.png", b"a");
     put(&f.path("target"), "screenshots/pic.png", b"b");
-    for cat in [Screenshots, Xaero, Schematics, Litematica] {
-        let result = f
-            .events(EngineCommand::Plan(request(&f, vec![Servers, cat])))
-            .await;
-        assert!(matches!(result.as_slice(), [Event::Error(_)]), "{result:?}");
+    let result = f
+        .events(EngineCommand::Plan(request(&f, vec![Servers, Screenshots])))
+        .await;
+    assert!(matches!(result.as_slice(), [Event::Error(_)]), "{result:?}");
+    let source = f.path("source");
+    put(&source, "servers.dat", b"servers");
+    for (category, path) in [
+        (Xaero, "XaeroWaypoints/waypoints.txt"),
+        (Schematics, "schematics/build.litematic"),
+        (Litematica, "config/litematica.json"),
+    ] {
+        put(&source, path, b"data");
+        let p = f.plan(request(&f, vec![Servers, category])).await;
+        assert_eq!(p.actions.len(), 2);
+        assert!(!p.fingerprint.is_empty());
+        for (category, path, size) in [(Servers, "servers.dat", 7), (category, path, 4)] {
+            assert!(
+                p.actions.iter().any(|a| {
+                    a.category == category
+                        && a.source == Path::new(path)
+                        && a.destination == Path::new(path)
+                        && a.kind == ActionKind::Copy
+                        && a.selected
+                        && a.size_bytes == size
+                }),
+                "{p:?}"
+            );
+        }
     }
     assert!(!f.path("store").exists());
 }
@@ -338,4 +361,286 @@ async fn failed_download_does_not_publish_linked_configs() {
         fs::read(f.path("target/config/a.toml")).unwrap(),
         b"original"
     );
+}
+
+const XAERO_LAYOUTS: [&str; 4] = [
+    "xaero/minimap",
+    "xaero/world-map",
+    "XaeroWaypoints",
+    "XaeroWorldMap",
+];
+
+fn schematic() -> Vec<u8> {
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    // Named root compound with MinecraftDataVersion=4000.
+    gzip.write_all(b"\x0a\0\0\x03\0\x14MinecraftDataVersion\0\0\x0f\xa0\0")
+        .unwrap();
+    gzip.finish().unwrap()
+}
+
+#[tokio::test]
+async fn all_categories_plan_execute_and_undo_the_exact_tree() {
+    let f = Fixture::new("good", &["a"]);
+    let src = f.path("source");
+    let dst = f.path("target");
+    let expected = f.path("expected");
+    fs::create_dir(&expected).unwrap();
+    for root in [&dst, &expected] {
+        put(root, "keep/untouched", b"destination only");
+    }
+    let before_dst = {
+        put(&dst, "options.txt", b"old options");
+        put(&dst, "config/litematica.json", b"old litematica");
+        image(&dst)
+    };
+    let world = level();
+    let build = schematic();
+    let cases: [(Category, &str, &[u8]); 10] = [
+        (Worlds, "saves/world/level.dat", &world),
+        (Servers, "servers.dat", b"servers"),
+        (Options, "options.txt", b"version:3400"),
+        (ModConfigs, "config/a.toml", b"config"),
+        (ResourcePacks, "resourcepacks/pack.zip", b"pack"),
+        (ShaderPacks, "shaderpacks/pack.zip", b"shader pack"),
+        (Screenshots, "screenshots/pic.png", b"pic"),
+        (Xaero, "config/xaerominimap.txt", b"map settings"),
+        (Litematica, "config/litematica.json", b"litematica settings"),
+        (Schematics, "schematics/build.litematic", &build),
+    ];
+    for (_, name, bytes) in cases {
+        put(&src, name, bytes);
+        put(&expected, name, bytes);
+    }
+    for parent in XAERO_LAYOUTS {
+        put(
+            &src,
+            &format!("{parent}/Multiplayer_old/data"),
+            parent.as_bytes(),
+        );
+        put(
+            &expected,
+            &format!("{parent}/Multiplayer_new/data"),
+            parent.as_bytes(),
+        );
+        put(&src, &format!("{parent}/Singleplayer_local/data"), b"local");
+        put(
+            &expected,
+            &format!("{parent}/Singleplayer_local/data"),
+            b"local",
+        );
+    }
+    put(&expected, "mods/a-next.jar", DATA);
+
+    let before_src = image(&src);
+    let mut req = request(
+        &f,
+        cases
+            .iter()
+            .map(|(category, _, _)| *category)
+            .chain([Mods])
+            .collect(),
+    );
+    req.server_remap
+        .insert("Multiplayer_old".into(), "Multiplayer_new".into());
+    let plan = f.plan(req.clone()).await;
+    assert_eq!(plan.request, req);
+    assert_eq!(
+        plan.actions.len(),
+        cases.len() + XAERO_LAYOUTS.len() * 2 + 1
+    );
+    for (category, name, _) in cases {
+        let path = if category == Worlds {
+            Path::new("saves/world")
+        } else {
+            Path::new(name)
+        };
+        let a = plan
+            .actions
+            .iter()
+            .find(|a| a.source == path)
+            .unwrap_or_else(|| panic!("missing {category:?} action for {path:?}"));
+        assert_eq!(a.category, category);
+        assert_eq!(a.destination, path);
+        assert!(a.selected);
+    }
+    for parent in XAERO_LAYOUTS {
+        let old = Path::new(parent).join("Multiplayer_old");
+        let action = plan.actions.iter().find(|a| a.source == old).unwrap();
+        assert_eq!(
+            action.destination,
+            Path::new(parent).join("Multiplayer_new")
+        );
+        assert_eq!(action.kind, ActionKind::CopyAs);
+    }
+    assert!(plan.warnings.contains(&Warning::ReviewCompatibility {
+        category: Schematics,
+        entry: Some("build.litematic".into()),
+    }));
+    assert_eq!(image(&dst), before_dst);
+    assert!(!f.path("store").exists());
+    let report = f.run(plan, false).await;
+    assert!(report.failed.is_empty());
+    assert_eq!(image(&dst), image(&expected));
+    assert_eq!(image(&src), before_src);
+    assert!(matches!(
+        f.events(EngineCommand::ListSnapshots).await.as_slice(),
+        [Event::Snapshots(snapshots), Event::Completed] if snapshots.len() == 1
+    ));
+    f.undo(report).await;
+    assert_eq!(image(&dst), before_dst);
+    assert_eq!(image(&src), before_src);
+}
+
+#[tokio::test]
+async fn xaero_remap_rejects_invalid_keys_and_collisions_before_backup() {
+    let f = Fixture::new("good", &[]);
+    let src = f.path("source");
+    put(&src, "xaero/minimap/Multiplayer_a/map", b"a");
+    put(&src, "xaero/minimap/Multiplayer_b/map", b"b");
+    let before = image(&src);
+    let before_dst = image(&f.path("target"));
+    let mut cases = vec![
+        (
+            vec![("Singleplayer_a", "Multiplayer_z")],
+            "only Multiplayer_",
+        ),
+        (
+            vec![("Multiplayer_a", "Singleplayer_z")],
+            "only Multiplayer_",
+        ),
+        (vec![("Multiplayer_a", "Multiplayer_b")], "collides"),
+        (
+            vec![
+                ("Multiplayer_a", "Multiplayer_z"),
+                ("Multiplayer_b", "Multiplayer_Z"),
+            ],
+            "duplicate",
+        ),
+        (
+            vec![
+                ("Multiplayer_a", "Multiplayer_ℤ"),
+                ("Multiplayer_b", "Multiplayer_Z"),
+            ],
+            "duplicate",
+        ),
+        (vec![("Multiplayer_bad/input", "Multiplayer_z")], "portable"),
+    ];
+    let long = format!("Multiplayer_{}", "x".repeat(255));
+    for name in [
+        "Multiplayer_..",
+        "Multiplayer_a/CON",
+        r"Multiplayer_a\NUL",
+        &long,
+    ] {
+        cases.push((vec![("Multiplayer_a", name)], "portable"));
+    }
+    for (pairs, expected) in cases {
+        let mut req = request(&f, vec![Xaero]);
+        req.server_remap = pairs
+            .into_iter()
+            .map(|(a, b)| (a.into(), b.into()))
+            .collect();
+        let result = f.events(EngineCommand::Plan(req)).await;
+        assert!(
+            matches!(result.as_slice(), [Event::Error(EngineError::Failed(reason))] if reason.contains(expected)),
+            "{result:?}"
+        );
+    }
+    assert_eq!(image(&src), before);
+    assert_eq!(image(&f.path("target")), before_dst);
+    assert!(!f.path("store").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn phase_two_rejects_hostile_names_and_boundary_links() {
+    use std::os::unix::fs::symlink;
+
+    for (category, base) in [
+        (Xaero, "XaeroWaypoints"),
+        (Litematica, "config/litematica"),
+        (Schematics, "schematics"),
+    ] {
+        let f = Fixture::new("good", &[]);
+        let before_dst = image(&f.path("target"));
+        let outside = f.path("outside");
+        fs::create_dir(&outside).unwrap();
+        put(&outside, "canary", b"outside");
+        for name in ["dot..dot", r"nested\file", "NUL.txt"] {
+            let rel = format!("{base}/{name}");
+            put(&f.path("source"), &rel, b"bad");
+            let result = f
+                .events(EngineCommand::Plan(request(&f, vec![category])))
+                .await;
+            assert!(
+                matches!(result.as_slice(), [Event::Error(EngineError::Failed(reason))] if reason.contains("unsafe file name")),
+                "{result:?}"
+            );
+            fs::remove_file(f.path("source").join(rel)).unwrap();
+        }
+        let root = f.path("source").join(base);
+        fs::remove_dir(&root).unwrap();
+        symlink(&outside, &root).unwrap();
+        let result = f
+            .events(EngineCommand::Plan(request(&f, vec![category])))
+            .await;
+        assert!(
+            matches!(result.as_slice(), [Event::Error(EngineError::Failed(reason))] if reason.contains("link at")),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(outside.join("canary")).unwrap(), b"outside");
+        assert_eq!(image(&f.path("target")), before_dst);
+        assert!(!f.path("store").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn phase_two_skips_nested_links_and_warns_about_corrupt_schematic() {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new("good", &[]);
+    let src = f.path("source");
+    let dst = f.path("target");
+    let before_dst = image(&dst);
+    put(&f.path("outside"), "canary", b"outside");
+    let dirs = [
+        "XaeroWaypoints/Multiplayer_a",
+        "config/litematica",
+        "schematics/group",
+    ];
+    for dir in dirs {
+        put(&src, &format!("{dir}/corrupt.litematic"), b"not nbt");
+        symlink(f.path("outside"), src.join(dir).join("link")).unwrap();
+    }
+    let plan = f
+        .plan(request(&f, vec![Xaero, Litematica, Schematics]))
+        .await;
+    assert!(plan.warnings.contains(&Warning::ReviewCompatibility {
+        category: Schematics,
+        entry: Some("group/corrupt.litematic".into()),
+    }));
+    let events = f
+        .events(EngineCommand::Execute {
+            plan,
+            continue_on_error: false,
+        })
+        .await;
+    let [.., Event::Report(report), Event::Completed] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    assert!(report.failed.is_empty());
+    for dir in dirs {
+        let link = Path::new(dir).join("link");
+        assert!(events.iter().any(|e| matches!(e, Event::Warning(Warning::SymlinkSkipped { relative_path, .. }) if relative_path == &link)));
+        assert!(dst.join(&link).symlink_metadata().is_err());
+        assert_eq!(
+            fs::read(dst.join(dir).join("corrupt.litematic")).unwrap(),
+            b"not nbt"
+        );
+        assert!(src.join(link).symlink_metadata().unwrap().is_symlink());
+    }
+    f.undo(report.clone()).await;
+    assert_eq!(image(&dst), before_dst);
+    assert_eq!(fs::read(f.path("outside/canary")).unwrap(), b"outside");
 }
