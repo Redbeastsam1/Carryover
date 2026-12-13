@@ -55,6 +55,8 @@ struct Folder {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Preferences {
+    #[serde(default)]
+    new_parent: Option<FolderPath>,
     theme: Choice,
     data_source: Source,
     manual_folders: Vec<Folder>,
@@ -70,20 +72,28 @@ impl Preferences {
                 && !version.release.eq_ignore_ascii_case("unknown")
         };
         let mut seen = HashSet::new();
-        self.manual_folders.iter().all(|f| {
-            !f.id.is_empty()
-                && seen.insert(&f.id)
-                && f.path.path().is_absolute()
-                && !f.name.trim().is_empty()
-                && valid_metadata(f.loader, &f.version)
-        }) && self
-            .confirmations
-            .iter()
-            .all(|(id, (l, v))| !id.is_empty() && valid_metadata(*l, v))
+        self.new_parent
+            .as_ref()
+            .is_none_or(|p| p.path().is_absolute())
+            && self.manual_folders.iter().all(|f| {
+                !f.id.is_empty()
+                    && seen.insert(&f.id)
+                    && f.path.path().is_absolute()
+                    && !f.name.trim().is_empty()
+                    && valid_metadata(f.loader, &f.version)
+            })
+            && self
+                .confirmations
+                .iter()
+                .all(|(id, (l, v))| !id.is_empty() && valid_metadata(*l, v))
     }
 
     fn capture(state: &WorkerState) -> Self {
         Self {
+            new_parent: state.new_parent.as_ref().map(|p| match p.to_str() {
+                Some(s) => FolderPath::Text(s.into()),
+                None => FolderPath::Native(p.as_os_str().to_owned()),
+            }),
             theme: state.theme,
             data_source: if state.data_source == DataSource::Demo {
                 Source::Demo
@@ -174,6 +184,8 @@ impl WorkerState {
         if let Some(path) = path {
             let (store, notice) = Store::open(path);
             let saved = &store.saved;
+            self.new_parent = saved.new_parent.as_ref().map(|p| p.path().to_owned());
+            self.emit_parent();
             self.theme = saved.theme;
             self.confirmed_overrides = saved.confirmations.clone();
             self.modrinth_hash_notice_accepted = saved.accepted_modrinth_hash_notice;
@@ -231,6 +243,8 @@ impl WorkerState {
                 return;
             }
         }
+        self.new_parent = None;
+        self.emit_parent();
         self.theme = Choice::System;
         self.manual_instances.clear();
         self.missing_manual.clear();
@@ -274,6 +288,7 @@ mod tests {
         let path = dir.path().join("carryover/settings.json");
         let (mut store, _) = Store::open(path.clone());
         let mut prefs = Preferences {
+            new_parent: Some(FolderPath::Text(dir.path().to_str().unwrap().into())),
             theme: Choice::Dark,
             data_source: Source::MyFolders,
             accepted_modrinth_hash_notice: true,

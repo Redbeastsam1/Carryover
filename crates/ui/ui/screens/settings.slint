@@ -1,4 +1,4 @@
-import { ComboBox } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { AppButton, PageHeader, SurfaceCard } from "../components.slint";
 import { Metrics, Theme } from "../theme.slint";
 import { DataSource } from "../types.slint";
@@ -71,9 +71,10 @@ export component SettingsScreen inherits Rectangle {
     in property <DataSource> data-source;
     callback select-data-source(DataSource);
     callback set-theme(int);
-    callback request-reset();
+    callback request-reset(); in property <string> parent-path; callback choose-parent();
 
     background: transparent;
+    ScrollView {
 
     VerticalLayout {
         padding: Metrics.space-xl;
@@ -141,6 +142,18 @@ export component SettingsScreen inherits Rectangle {
             HorizontalLayout {
                 padding: Metrics.space-lg;
                 spacing: Metrics.space-md;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: "Folder for new instances"; color: Theme.text; font-weight: Metrics.weight-semibold; }
+                    Text { text: root.parent-path == "" ? "Choose an existing, dedicated folder outside all instances." : root.parent-path; color: Theme.text-muted; wrap: char-wrap; font-size: Metrics.font-body; }
+                }
+                AppButton { text: "Choose folder"; clicked => { root.choose-parent(); } }
+            }
+        }
+        SurfaceCard {
+            HorizontalLayout {
+                padding: Metrics.space-lg;
+                spacing: Metrics.space-md;
                 Text {
                     text: "Preferences and folder links are saved on this device.";
                     horizontal-stretch: 1;
@@ -156,4 +169,5 @@ export component SettingsScreen inherits Rectangle {
             }
         }
     }
+}
 }

@@ -63,6 +63,9 @@ export component MainWindow inherits Window {
     in property <[CategoryItem]> categories;
     in property <bool> includes-mods;
     in property <int> category-count;
+    in property <string> parent-path;
+    in property <bool> parent-ready;
+    callback choose-parent();
     in property <bool> real-planning-available;
     in property <bool> planning;
     in property <[SnapshotRow]> snapshots;
@@ -353,7 +356,8 @@ export component MainWindow inherits Window {
 
                 MigrateScreen {
                     visible: root.current-screen == Screen.migrate && !root.reviewing;
-                    available: root.data-source == DataSource.demo || root.real-planning-available;
+                    real: root.data-source == DataSource.my-folders;
+                    available: root.data-source == DataSource.demo || root.real-planning-available || root.parent-ready;
                     instances: root.instances;
                     sources: root.sources;
                     destinations: root.destinations;
@@ -418,6 +422,7 @@ export component MainWindow inherits Window {
                     data-source: root.data-source;
                     select-data-source(source) => { root.select-data-source(source); }
                     set-theme(index) => { root.set-theme(index); }
+                    parent-path: root.parent-path; choose-parent => { root.choose-parent(); }
                     request-reset => { root.reset-open = true; }
                 }
             }

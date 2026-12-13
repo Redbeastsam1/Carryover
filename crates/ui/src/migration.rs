@@ -104,13 +104,16 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
     let weak = ui.as_weak();
     ui.on_create_plan(move |draft| {
         let Some(ui) = weak.upgrade() else { return };
-        let include = ui
-            .get_categories()
-            .iter()
-            .zip(CATEGORIES)
-            .filter(|(item, _)| item.checked)
-            .map(|(_, entry)| entry.0)
-            .collect();
+        let include = if ui.get_data_source() == crate::DataSource::MyFolders {
+            vec![Category::Mods]
+        } else {
+            ui.get_categories()
+                .iter()
+                .zip(CATEGORIES)
+                .filter(|(item, _)| item.checked)
+                .map(|(_, entry)| entry.0)
+                .collect()
+        };
         controller.send(ControllerCommand::Plan(draft, include));
     });
 }

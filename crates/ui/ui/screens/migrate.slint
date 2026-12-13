@@ -16,7 +16,7 @@ export component MigrateScreen inherits Rectangle {
     in property <[CategoryItem]> categories;
     in property <bool> includes-mods;
     in property <int> category-count;
-    in property <bool> available;
+    in property <bool> available; in property <bool> real;
     in property <bool> busy;
     in property <bool> executing;
     callback toggle-category(int);
@@ -26,27 +26,27 @@ export component MigrateScreen inherits Rectangle {
     changed instance-count => {
         if root.instance-count > 0 {
             source.current-index = 0;
-            dest.current-index = 1;
+            dest.current-index = root.real ? 0 : 1;
         }
     }
     private property <string> instance-name;
     private property <string> instance-version;
     private property <int> loader-index: 0;
     private property <[string]> loaders: ["Vanilla", "Fabric", "Quilt", "Forge", "NeoForge"];
-    private property <bool> creating: dest.current-index == root.instances.length;
+    private property <bool> creating: root.real || dest.current-index == root.instances.length;
     private property <bool> valid: source.current-index >= 0 && source.current-index < root.instances.length
-        && dest.current-index >= 0 && source.current-index != dest.current-index
+        && (root.real || (dest.current-index >= 0 && source.current-index != dest.current-index))
         && (root.creating ? root.instance-name != "" && root.instance-version != "" : dest.current-index < root.instances.length);
 
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
-            title: "Migrate";
-            subtitle: "Choose what to copy. You’ll review the plan before anything changes.";
+            title: root.real ? "Migrate mods to a new instance" : "Migrate";
+            subtitle: root.real ? "Creates the game folder only. Prism won’t list it until launcher instance creation is supported." : "Choose what to copy. You’ll review the plan before anything changes.";
         }
         if !root.available: StatusBanner {
-            message: "Migration planning isn't available for real folders yet. Switch to Demo data to try the flow.";
+            message: "To enable New instance, choose an existing Folder for new instances in Settings.";
             is-error: false;
             dismissible: false;
         }
@@ -69,7 +69,7 @@ export component MigrateScreen inherits Rectangle {
                         horizontal-stretch: 1;
                         Label { text: "Destination"; }
                         dest := ComboBox {
-                            model: root.destinations;
+                            enabled: !root.real; model: root.real ? ["New instance"] : root.destinations; current-index: root.real ? 0 : 1;
                             height: Metrics.button-height;
                         }
                     }
@@ -107,12 +107,13 @@ export component MigrateScreen inherits Rectangle {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "If a file already exists"; }
-                        policy := ComboBox { model: root.includes-mods ? ["Overwrite", "Skip"] : ["Overwrite", "Skip", "Keep both"]; current-index: 0; height: Metrics.button-height; }
+                        policy := ComboBox { model: (root.real || root.includes-mods) ? ["Overwrite", "Skip"] : ["Overwrite", "Skip", "Keep both"]; current-index: 0; height: Metrics.button-height; }
                     }
                 }
             }
         }
-        if root.available: SurfaceCard {
+        if root.available && root.real: Rectangle { vertical-stretch: 1; }
+        if root.available && !root.real: SurfaceCard {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Metrics.space-lg;
@@ -151,7 +152,7 @@ export component MigrateScreen inherits Rectangle {
             spacing: Metrics.space-md;
             Text {
                 horizontal-stretch: 1;
-                text: root.available && source.current-index == dest.current-index && root.instances.length > 0 ? "Choose a different destination." : "Creating a plan leaves your files untouched.";
+                text: root.real ? "Only mods will be included." : root.available && source.current-index == dest.current-index && root.instances.length > 0 ? "Choose a different destination." : "Creating a plan leaves your files untouched.";
                 color: Theme.text-muted;
                 vertical-alignment: center;
                 font-size: Metrics.font-body;
@@ -159,7 +160,7 @@ export component MigrateScreen inherits Rectangle {
             AppButton {
                 text: root.executing ? "Running…" : root.busy ? "Creating plan…" : "Create plan";
                 primary: true;
-                enabled: root.available && !root.executing && !root.busy && root.valid && root.category-count > 0;
+                enabled: root.available && !root.executing && !root.busy && root.valid && (root.real || root.category-count > 0);
                 clicked => {
                     root.create-plan({
                         source: root.instances[source.current-index].id,

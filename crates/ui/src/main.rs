@@ -38,6 +38,10 @@ impl UiSink for SlintUiSink {
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
             UiUpdate::Review(view) => review::apply(&ui, view),
+            UiUpdate::Parent(path, ready) => {
+                ui.set_parent_path(path.into());
+                ui.set_parent_ready(ready)
+            }
             UiUpdate::Protected(id) => ui.set_protected_id(id.into()),
             UiUpdate::Result(view) => {
                 ui.set_recoverable(false);
@@ -332,6 +336,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_delete_backup(move |id, force| {
         delete.send(ControllerCommand::DeleteBackup(id.to_string(), force))
     });
+    let picker = controller.clone();
+    window.on_choose_parent(move || picker.send(ControllerCommand::ChooseParent));
     let updater = Arc::clone(&controller);
     window.on_update_selected(move || updater.send(ControllerCommand::UpdateSelected));
     window.on_cancel_run(move || worker.send(ControllerCommand::CancelRun));
