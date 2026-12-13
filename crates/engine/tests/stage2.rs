@@ -417,7 +417,7 @@ async fn existing_target_obeys_policy_and_undo_preserves_external_edits() {
             .warnings
             .iter()
             .any(|w| matches!(w, Warning::DestinationExists { .. })));
-        let r = f.run(p, false).await;
+        let mut r = f.run(p, false).await;
         assert!(r.failed.is_empty());
         if policy == ConflictPolicy::Skip {
             assert!(r.completed.is_empty());
@@ -431,6 +431,13 @@ async fn existing_target_obeys_policy_and_undo_preserves_external_edits() {
         if policy == ConflictPolicy::KeepBoth {
             assert_eq!(resolved, old);
             assert_eq!(tree(&f.path("target/mods")).len(), 1);
+            f.undo(r.clone()).await;
+            assert_eq!(fs::read(&old).unwrap(), b"unrelated");
+            let mut retry = f.request("target");
+            retry.conflict_policy = ConflictPolicy::KeepBoth;
+            r = f.run(f.plan(retry).await, false).await;
+            assert!(r.failed.is_empty());
+            assert_eq!(fs::read(&resolved).unwrap(), DATA);
         }
         fs::write(&resolved, b"edited").unwrap();
         let events = f
