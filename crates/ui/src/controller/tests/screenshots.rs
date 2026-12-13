@@ -869,13 +869,18 @@ async fn capture_phase2b() {
 #[ignore = "Requires a Wayland session and Spectacle"]
 async fn capture_phase2c() {
     use carryover_types::{FailedAction, FailureKind};
+    use slint::Model;
 
-    struct Phase2cShotEngine;
+    struct Phase2cShotEngine(Instance);
 
     impl Engine for Phase2cShotEngine {
         fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
             let (tx, rx) = mpsc::channel(8);
             match command {
+                EngineCommand::Instances => {
+                    let _ = tx.try_send(Event::Instances(vec![self.0.clone()]));
+                    let _ = tx.try_send(Event::Completed);
+                }
                 EngineCommand::ListSnapshots => {
                     let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
                         id: "snap-20261213-unclean".into(),
@@ -934,12 +939,8 @@ async fn capture_phase2c() {
     let sink = Arc::new(SlintUiSink {
         window: ui.as_weak(),
     });
-    let disc = vec![dst.clone()];
-    let (mut state, mut disc_rx) = test_state(
-        Arc::new(Phase2cShotEngine),
-        sink,
-        Arc::new(move || disc.clone()),
-    );
+    let (mut state, mut disc_rx) =
+        test_state_mock(Arc::new(Phase2cShotEngine(dst)), sink, Arc::new(Vec::new));
     ui.show().unwrap();
     flush_ui();
 
@@ -998,7 +999,11 @@ async fn capture_phase2c() {
     state.handle_command(ControllerCommand::Navigate(Screen::Backups));
     drain_all(&mut state, &mut disc_rx).await;
     flush_ui();
-    ui.set_undo_path(review::path(&dst_dir).into());
+    let registered_path = crate::backups::snapshot_path(&state.snapshots[0], &state.instances)
+        .map(review::path)
+        .unwrap();
+    assert_eq!(registered_path, review::path(&dst_dir));
+    ui.set_undo_path(registered_path.clone().into());
     ui.set_undo_id("snap-20261213-unclean".into());
     flush_ui();
     capture(&ui, "phase2c-undo-dialog");
@@ -1006,12 +1011,19 @@ async fn capture_phase2c() {
     ui.set_undo_path("".into());
 
     // Delete backup destructive dialog (default Cancel focus + exact path + Minecraft closed checkbox).
-    ui.set_delete_path(review::path(&dst_dir).into());
+    ui.set_delete_path(registered_path.into());
     ui.set_delete_id("snap-20261213-unclean".into());
     flush_ui();
     capture(&ui, "phase2c-delete-dialog");
     ui.set_delete_id("".into());
     ui.set_delete_path("".into());
+
+    state.instances.clear();
+    state.handle_command(ControllerCommand::RefreshSnapshots);
+    drain_all(&mut state, &mut disc_rx).await;
+    flush_ui();
+    assert!(ui.get_snapshots().row_data(0).unwrap().path.is_empty());
+    capture(&ui, "phase2c-backup-destination-unavailable");
 
     ui.hide().unwrap();
 }
