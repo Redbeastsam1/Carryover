@@ -63,6 +63,9 @@ export component MainWindow inherits Window {
     in property <[CategoryItem]> categories;
     in property <bool> includes-mods;
     in property <int> category-count;
+    in-out property <int> migrate-source-index: 0;
+    in-out property <string> migrate-target-version;
+    in-out property <string> migrate-instance-version;
     in property <string> parent-path;
     in property <bool> parent-ready;
     callback choose-parent();
@@ -155,7 +158,10 @@ export component MainWindow inherits Window {
     callback cancel-hash-notice();
     callback select-all-updatable();
     callback select-no-mods();
-    in property<bool> can-update; callback update-selected();
+    in property<bool> can-update;
+    in property<bool> mods-target-differs;
+    callback update-selected();
+    callback migrate-mods();
     callback toggle-mod(string);
 
     HorizontalLayout {
@@ -350,7 +356,9 @@ export component MainWindow inherits Window {
                     select-no-mods => { root.select-no-mods(); }
                     real: root.data-source == DataSource.my-folders;
                     can-update: root.can-update && !root.planning && !root.executing && !root.reviewing;
+                    target-differs: root.mods-target-differs;
                     update-selected => {root.update-selected();}
+                    migrate-mods => { root.migrate-mods(); }
                     toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
@@ -361,6 +369,9 @@ export component MainWindow inherits Window {
                     instances: root.instances;
                     sources: root.sources;
                     destinations: root.destinations;
+                    source-index <=> root.migrate-source-index;
+                    target-text <=> root.migrate-target-version;
+                    instance-version <=> root.migrate-instance-version;
                     categories: root.categories;
                     includes-mods: root.includes-mods;
                     category-count: root.category-count;

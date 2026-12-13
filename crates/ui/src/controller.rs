@@ -94,6 +94,7 @@ pub struct ModsView {
     pub hash_notice_open: bool,
     pub selected_count: i32,
     pub can_update: bool,
+    pub target_differs: bool,
     pub updatable_count: i32,
 }
 
@@ -115,6 +116,10 @@ pub enum UiUpdate {
     Error(Option<String>),
     Instances(InstancesView),
     Mods(ModsView),
+    MigratePrefill {
+        source_index: i32,
+        target_version: String,
+    },
     AddFolderDialog(AddFolderDialogView),
     ConfirmMetadataDialog(ConfirmMetadataDialogView),
 }
@@ -167,6 +172,7 @@ pub enum ControllerCommand {
     SelectAllUpdatableMods,
     SelectNoMods,
     UpdateSelected,
+    MigrateModsToNewInstance,
     ToggleMod(String),
 }
 
@@ -550,7 +556,8 @@ impl WorkerState {
         }
         let inst = self.current_instance()?;
         let target = self.selected_target_version.clone()?;
-        if self.mods_loaded_for.as_ref() != Some(&(inst.id.clone(), target.clone()))
+        if target.release != inst.version.release
+            || self.mods_loaded_for.as_ref() != Some(&(inst.id.clone(), target.clone()))
             || self.is_instance_unresolved(inst)
             || matches!(inst.loader, Loader::Vanilla | Loader::Unknown)
         {
@@ -648,6 +655,11 @@ impl WorkerState {
             .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
             .count() as i32;
 
+        let target_differs = self
+            .current_instance()
+            .zip(self.selected_target_version.as_ref())
+            .is_some_and(|(inst, target)| target.release != inst.version.release);
+
         ModsView {
             has_current_instance,
             current_instance_unresolved,
@@ -665,6 +677,7 @@ impl WorkerState {
             hash_notice_open: self.hash_notice_open,
             selected_count,
             can_update: self.update_request().is_some(),
+            target_differs,
             updatable_count,
         }
     }
@@ -1505,6 +1518,29 @@ impl WorkerState {
                         self.sink.dispatch(UiUpdate::Planning(true));
                     }
                 }
+            }
+            ControllerCommand::MigrateModsToNewInstance => {
+                let Some(inst) = self.current_instance() else {
+                    return;
+                };
+                let target_release = self
+                    .selected_target_version
+                    .as_ref()
+                    .map_or_else(|| inst.version.release.clone(), |v| v.release.clone());
+                let source_index = self
+                    .instances
+                    .iter()
+                    .position(|i| i.id == inst.id)
+                    .unwrap_or(0) as i32;
+                if self.planning.is_none() && self.executing.is_none() && self.plan.is_some() {
+                    self.clear_review();
+                }
+                self.sink.dispatch(UiUpdate::MigratePrefill {
+                    source_index,
+                    target_version: target_release,
+                });
+                self.current_screen = Screen::Migrate;
+                self.sink.dispatch(UiUpdate::ScreenChanged(Screen::Migrate));
             }
             ControllerCommand::ToggleMod(id) => {
                 if !self.mods.iter().any(|m| mod_key(m) == id) {
@@ -3618,5 +3654,172 @@ mod tests {
         assert!(result_view
             .outcome
             .starts_with("Minecraft looks like it's running. Close it and try again."));
+    }
+
+    #[tokio::test]
+    async fn mods_update_allows_same_version_and_blocks_cross_version_with_migrate_prefill() {
+        use carryover_types::{Action, ActionKind};
+
+        struct TargetGateEngine {
+            plans: Mutex<Vec<carryover_types::PlanRequest>>,
+        }
+
+        impl Engine for TargetGateEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                let (tx, rx) = mpsc::channel(8);
+                match command {
+                    EngineCommand::CheckModUpdates { .. } => {
+                        let _ = tx.try_send(Event::Mods(vec![ModInfo {
+                            id: "sodium".into(),
+                            name: "Sodium".into(),
+                            installed: "0.5.11".into(),
+                            file_name: "sodium-0.5.11.jar".into(),
+                            project_id: Some("AANobbMI".into()),
+                            installed_version_id: Some("old-ver".into()),
+                            status: UpdateStatus::Available {
+                                version: "0.6.0".into(),
+                                version_id: "new-ver".into(),
+                                file_name: "sodium-0.6.0.jar".into(),
+                                url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                                sha512: "a".repeat(128),
+                            },
+                        }]));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::Plan(req) => {
+                        self.plans.lock().unwrap().push(req.clone());
+                        let _ = tx.try_send(Event::PlanReady(Plan {
+                            fingerprint: "fp-same".into(),
+                            request: req,
+                            actions: vec![
+                                Action {
+                                    id: "mod:sodium-0.5.11.jar".into(),
+                                    category: Category::Mods,
+                                    kind: ActionKind::Download {
+                                        project_id: "AANobbMI".into(),
+                                        version_id: "new-ver".into(),
+                                        sha: "a".repeat(128),
+                                        url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                                    },
+                                    source: PathBuf::from("mods/sodium-0.5.11.jar"),
+                                    destination: PathBuf::from("mods/sodium-0.6.0.jar"),
+                                    size_bytes: 2048,
+                                    selected: true,
+                                },
+                                Action {
+                                    id: "retire:sodium-0.5.11.jar".into(),
+                                    category: Category::Mods,
+                                    kind: ActionKind::Delete,
+                                    source: PathBuf::new(),
+                                    destination: PathBuf::from("mods/sodium-0.5.11.jar"),
+                                    size_bytes: 0,
+                                    selected: true,
+                                },
+                            ],
+                            warnings: vec![],
+                        }));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    _ => {
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                }
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let first_dir = tmp.path().join("pack-a");
+        let second_dir = tmp.path().join("pack-b");
+        std::fs::create_dir_all(first_dir.join("mods")).unwrap();
+        std::fs::create_dir_all(second_dir.join("mods")).unwrap();
+        let first = Instance {
+            id: "pack-a".into(),
+            name: "Pack A".into(),
+            root: first_dir,
+            launcher: Launcher::Folder,
+            version: McVersion {
+                release: "1.20.4".into(),
+                data_version: None,
+            },
+            loader: Loader::Fabric,
+        };
+        let second = Instance {
+            id: "pack-b".into(),
+            name: "Pack B".into(),
+            root: second_dir,
+            launcher: Launcher::Folder,
+            version: McVersion {
+                release: "1.21.1".into(),
+                data_version: None,
+            },
+            loader: Loader::Fabric,
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let disc = vec![first.clone(), second.clone()];
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || disc.clone()),
+        );
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let engine = Arc::new(TargetGateEngine {
+            plans: Mutex::new(Vec::new()),
+        });
+        state.swap_engine(engine.clone());
+
+        // Case 1: target version equals instance release -> Update selected is offered and plans.
+        state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+        state.handle_command(ControllerCommand::SelectInstance(second.id.clone()));
+        state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let same_view = state.build_mods_view();
+        assert!(!same_view.target_differs);
+        assert!(same_view.can_update);
+
+        state.handle_command(ControllerCommand::UpdateSelected);
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(engine.plans.lock().unwrap().len(), 1);
+        assert!(state.plan.is_some());
+
+        // Case 2: target version differs -> Update selected is blocked and Migrate opens pre-filled.
+        state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+        state.handle_command(ControllerCommand::SelectTargetVersion("1.21.4".into()));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let diff_view = state.build_mods_view();
+        assert!(diff_view.target_differs);
+        assert!(!diff_view.can_update);
+
+        state.handle_command(ControllerCommand::UpdateSelected);
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(engine.plans.lock().unwrap().len(), 1);
+
+        let expected_source_index = state
+            .instances
+            .iter()
+            .position(|i| i.id == second.id)
+            .unwrap() as i32;
+        sink.take();
+        state.handle_command(ControllerCommand::MigrateModsToNewInstance);
+        assert_eq!(state.current_screen, Screen::Migrate);
+        assert!(state.plan.is_none());
+
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::MigratePrefill {
+                source_index,
+                target_version,
+            } if *source_index == expected_source_index && target_version == "1.21.4"
+        )));
+        assert!(updates
+            .iter()
+            .any(|u| matches!(u, UiUpdate::ScreenChanged(Screen::Migrate))));
     }
 }

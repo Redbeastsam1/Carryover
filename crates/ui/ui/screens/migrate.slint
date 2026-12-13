@@ -22,15 +22,19 @@ export component MigrateScreen inherits Rectangle {
     callback toggle-category(int);
     callback create-plan(MigrationDraft);
 
+    in-out property <int> source-index: 0;
+    in-out property <string> target-text;
     private property <int> instance-count: root.instances.length;
     changed instance-count => {
         if root.instance-count > 0 {
-            source.current-index = 0;
+            if root.source-index < 0 || root.source-index >= root.instance-count {
+                root.source-index = 0;
+            }
             dest.current-index = root.real ? 0 : 1;
         }
     }
     private property <string> instance-name;
-    private property <string> instance-version;
+    in-out property <string> instance-version;
     private property <int> loader-index: 0;
     private property <[string]> loaders: ["Vanilla", "Fabric", "Quilt", "Forge", "NeoForge"];
     private property <bool> creating: root.real || dest.current-index == root.instances.length;
@@ -62,7 +66,7 @@ export component MigrateScreen inherits Rectangle {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "Source"; }
-                        source := ComboBox { model: root.sources; height: Metrics.button-height; }
+                        source := ComboBox { model: root.sources; current-index <=> root.source-index; height: Metrics.button-height; }
                     }
                     VerticalLayout {
                         spacing: Metrics.space-xs;
@@ -99,6 +103,7 @@ export component MigrateScreen inherits Rectangle {
                         horizontal-stretch: 1;
                         Label { text: "Target Minecraft version"; }
                         target := LineEdit {
+                            text <=> root.target-text;
                             placeholder-text: root.creating ? root.instance-version : (dest.current-index >= 0 && dest.current-index < root.instances.length ? root.instances[dest.current-index].version : "Destination version");
                             height: Metrics.button-height;
                         }

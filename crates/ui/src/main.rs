@@ -66,6 +66,10 @@ impl UiSink for SlintUiSink {
             UiUpdate::Executing(busy) => ui.set_executing(busy),
             UiUpdate::Planning(busy) => ui.set_planning(busy),
             UiUpdate::Mods(view) => apply_mods_view(&ui, view),
+            UiUpdate::MigratePrefill {
+                source_index,
+                target_version,
+            } => migration::prefill_mods(&ui, source_index, &target_version),
             UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
             UiUpdate::ConfirmMetadataDialog(view) => apply_confirm_metadata_dialog(&ui, view),
         });
@@ -153,6 +157,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_mods_hash_notice_open(view.hash_notice_open);
     ui.set_mods_selected_count(view.selected_count);
     ui.set_can_update(view.can_update);
+    ui.set_mods_target_differs(view.target_differs);
     ui.set_mods_updatable_count(view.updatable_count);
 }
 
@@ -340,6 +345,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_choose_parent(move || picker.send(ControllerCommand::ChooseParent));
     let updater = Arc::clone(&controller);
     window.on_update_selected(move || updater.send(ControllerCommand::UpdateSelected));
+    let migrator = Arc::clone(&controller);
+    window.on_migrate_mods(move || migrator.send(ControllerCommand::MigrateModsToNewInstance));
     window.on_cancel_run(move || worker.send(ControllerCommand::CancelRun));
     review::connect(&window, Arc::clone(&controller));
     migration::connect(&window, Arc::clone(&controller));

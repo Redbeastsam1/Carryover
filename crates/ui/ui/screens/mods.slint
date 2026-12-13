@@ -252,7 +252,11 @@ export component ModsScreen inherits Rectangle {
     callback cancel-hash-notice();
     callback select-all-updatable();
     callback select-no-mods();
-    in property<bool> real; in property<bool> can-update; callback update-selected();
+    in property<bool> real;
+    in property<bool> can-update;
+    in property<bool> target-differs;
+    callback update-selected();
+    callback migrate-mods();
     callback toggle-mod(string);
 
     background: transparent;
@@ -438,9 +442,29 @@ export component ModsScreen inherits Rectangle {
 
             if root.real: AppButton {
                 text: "Update selected";
-                enabled: root.can-update;
+                enabled: root.can-update && !root.target-differs;
+                primary: !root.target-differs;
+                clicked => { root.update-selected(); }
+                if root.target-differs: Tooltip {
+                    SurfaceCard {
+                        HorizontalLayout {
+                            padding: Metrics.space-md;
+                            Text {
+                                text: "Updating mods to a different Minecraft version needs a new instance, so the current one keeps working.";
+                                max-width: 280px;
+                                wrap: word-wrap;
+                                color: Theme.text;
+                                font-size: Metrics.font-body;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.real && root.target-differs: AppButton {
+                text: "Migrate mods to a new instance";
                 primary: true;
-                clicked => {root.update-selected();}
+                clicked => { root.migrate-mods(); }
             }
             AppButton {
                 text: "Select none";
