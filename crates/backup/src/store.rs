@@ -207,7 +207,8 @@ pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
     inspect(dir, Path::new(id))?;
     let snap = dir.open_dir(id)?;
     inspect(&snap, Path::new("manifest.json"))?;
-    let mut json: serde_json::Value = serde_json::from_reader(snap.open("manifest.json")?)?;
+    let manifest_file = retry_io(Path::new("manifest.json"), || snap.open("manifest.json"))?;
+    let mut json: serde_json::Value = serde_json::from_reader(manifest_file)?;
     // Read original Stage 1 manifests without guessing whether an untouched
     // planned file was published. Only new records can have pending intent.
     if let Some(records) = json.get_mut("records").and_then(|v| v.as_array_mut()) {
@@ -314,6 +315,6 @@ impl Store {
                 return Err(failure("snapshot has outstanding changes"));
             }
         }
-        dir.remove_dir_all(id).map_err(failure)
+        retry_io(Path::new(id), || dir.remove_dir_all(id)).map_err(failure)
     }
 }

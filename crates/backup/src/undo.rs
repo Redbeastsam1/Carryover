@@ -23,16 +23,21 @@ impl Record {
         self.restorable(dst, snapshot)?;
         if !self.directory {
             match (&self.before, &self.backup_file) {
-                (Some(before), Some(path)) => publish(
-                    dst,
-                    &self.destination,
-                    snapshot.open(path)?,
-                    before,
-                    self.after.as_ref(),
-                    |_| Ok(()),
-                    |_, _| Ok(()),
-                )?,
-                (None, None) if self.after.is_some() => dst.remove_file(&self.destination)?,
+                (Some(before), Some(path)) => {
+                    let backup_reader = retry_io(path, || snapshot.open(path))?;
+                    publish(
+                        dst,
+                        &self.destination,
+                        backup_reader,
+                        before,
+                        self.after.as_ref(),
+                        |_| Ok(()),
+                        |_, _| Ok(()),
+                    )?
+                }
+                (None, None) if self.after.is_some() => {
+                    retry_io(&self.destination, || dst.remove_file(&self.destination))?
+                }
                 _ => return Err(bad("incomplete undo record")),
             }
             if digest(dst, &self.destination)? != self.before {
@@ -71,7 +76,7 @@ impl Manifest {
         for i in (start..self.created_dirs.len()).rev() {
             let path = &self.created_dirs[i];
             if inspect(dst, path)?.is_some_and(|m| m.is_dir()) {
-                match dst.remove_dir(path) {
+                match retry_io(path, || dst.remove_dir(path)) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => continue,
                     Err(e) => return Err(e),

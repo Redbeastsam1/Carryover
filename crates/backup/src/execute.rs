@@ -96,10 +96,11 @@ impl Store {
                         return Err(bad("stale destination"));
                     }
                     let name = PathBuf::from(format!("{i}.bak"));
+                    let backup_reader = retry_io(&r.destination, || dst.open(&r.destination))?;
                     publish(
                         &snap,
                         &name,
-                        dst.open(&r.destination)?,
+                        backup_reader,
                         before,
                         None,
                         |_| check_cancel(events),
@@ -198,7 +199,7 @@ impl Store {
                                         Input::Bytes(data) => Box::new(data.as_slice()),
                                         Input::File(p) => {
                                             inspect(&src, p)?;
-                                            Box::new(src.open(p)?)
+                                            Box::new(retry_io(p, || src.open(p))?)
                                         }
                                         _ => return Err(bad("missing input")),
                                     };
@@ -228,7 +229,7 @@ impl Store {
                                     )?;
                                     done += expected.bytes;
                                 } else {
-                                    dst.remove_file(&r.destination)?;
+                                    retry_io(&r.destination, || dst.remove_file(&r.destination))?;
                                 }
                             }
                         }

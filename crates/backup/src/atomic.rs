@@ -47,7 +47,8 @@ pub(crate) fn digest(dir: &Dir, path: &Path) -> io::Result<Option<DigestInfo>> {
     if !m.is_file() {
         return Err(bad("expected a regular file"));
     }
-    stream(dir.open(path)?, io::sink(), |_| Ok(())).map(Some)
+    retry_io(path, || dir.open(path))
+        .and_then(|file| stream(file, io::sink(), |_| Ok(())).map(Some))
 }
 
 struct Temporary<'a> {
@@ -56,7 +57,7 @@ struct Temporary<'a> {
 }
 impl Drop for Temporary<'_> {
     fn drop(&mut self) {
-        let _ = self.parent.remove_file(&self.name);
+        let _ = retry_io(&self.name, || self.parent.remove_file(&self.name));
     }
 }
 
@@ -108,7 +109,7 @@ fn stage(
         use cap_std::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let handle = parent.open_with(&temp, &options)?;
+    let handle = retry_io(path, || parent.open_with(&temp, &options))?;
     let tmp = Temporary {
         parent: &parent,
         name: temp,
@@ -127,19 +128,22 @@ fn stage(
         return Err(bad("destination changed during copy"));
     }
     if previous.is_some() {
-        parent.rename(&tmp.name, &parent, name)?;
+        retry_io(path, || parent.rename(&tmp.name, &parent, name))?;
     } else {
         // Atomic no-clobber publication. Both names are in the same directory.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        rustix::fs::renameat_with(
-            &parent,
-            &tmp.name,
-            &parent,
-            name,
-            rustix::fs::RenameFlags::NOREPLACE,
-        )?;
+        retry_io(path, || {
+            rustix::fs::renameat_with(
+                &parent,
+                &tmp.name,
+                &parent,
+                name,
+                rustix::fs::RenameFlags::NOREPLACE,
+            )
+            .map_err(io::Error::from)
+        })?;
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        parent.hard_link(&tmp.name, &parent, name)?;
+        retry_io(path, || parent.hard_link(&tmp.name, &parent, name))?;
     }
     Ok(())
 }

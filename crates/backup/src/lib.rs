@@ -11,6 +11,8 @@ use std::{
 
 mod paths;
 use paths::*;
+mod retry;
+use retry::retry_io;
 mod atomic;
 use atomic::{digest, hash, publish, DigestInfo};
 
