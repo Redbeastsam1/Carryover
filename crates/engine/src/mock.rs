@@ -530,6 +530,7 @@ mod tests {
     async fn dropping_receiver_finishes_only_current_action() {
         let preview = plan(PlanRequest {
             mod_selection: None,
+            server_remap: Default::default(),
             from: "prism".into(),
             to: Destination::Existing("folder".into()),
             target_version: None,

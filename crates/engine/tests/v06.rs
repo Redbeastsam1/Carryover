@@ -239,6 +239,7 @@ async fn compatibility_warnings_populate_entries_and_cap_at_fifty_per_category()
         &engine,
         EngineCommand::Plan(PlanRequest {
             mod_selection: None,
+            server_remap: Default::default(),
             from: "src".into(),
             to: Destination::Existing("dst".into()),
             target_version: None,
@@ -291,6 +292,7 @@ async fn in_place_mods_plan_refuses_mismatched_target_version() {
         &engine,
         EngineCommand::Plan(PlanRequest {
             mod_selection: None,
+            server_remap: Default::default(),
             from: "src".into(),
             to: Destination::Existing("src".into()),
             target_version: Some(McVersion {

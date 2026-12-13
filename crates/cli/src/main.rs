@@ -181,6 +181,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             RealEngine::new(discovered)?,
             EngineCommand::Plan(PlanRequest {
                 mod_selection: None,
+                server_remap: Default::default(),
                 from,
                 to: Destination::Existing(to),
                 include,

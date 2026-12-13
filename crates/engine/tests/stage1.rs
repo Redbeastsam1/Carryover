@@ -58,6 +58,7 @@ impl Fixture {
                 conflict_policy: ConflictPolicy::Overwrite,
                 target_version: None,
                 mod_selection: None,
+                server_remap: Default::default(),
             },
             actions: paths
                 .iter()
