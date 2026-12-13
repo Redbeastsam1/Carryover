@@ -4803,6 +4803,7 @@ mod tests {
                 conflict_policy: ConflictPolicy::Overwrite,
                 include: vec![Category::Options, Category::Servers],
                 mod_selection: None,
+                server_remap: Default::default(),
             },
             actions: vec![
                 Action {

@@ -429,6 +429,7 @@ mod tests {
                     Category::Mods,
                 ],
                 mod_selection: None,
+                server_remap: Default::default(),
             },
             actions: vec![
                 Action {
