@@ -21,4 +21,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked -p engine -p carryover-cli --all-targets -- -D warnings
+      - run: cargo clippy --locked -p engine --features mock --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo test --locked -p engine
+      - run: cargo test --locked -p engine --features mock
