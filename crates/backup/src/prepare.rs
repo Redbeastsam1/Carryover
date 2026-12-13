@@ -35,34 +35,59 @@ pub(crate) struct Preview {
     pub fingerprint: String,
 }
 
-fn occupied(dir: &Dir, path: &Path) -> io::Result<bool> {
-    let mut parent = PathBuf::new();
-    for part in path.components() {
-        let next = parent.join(part);
-        let entries = if parent.as_os_str().is_empty() {
-            dir.entries()?
-        } else {
-            dir.read_dir(&parent)?
-        };
-        let mut found = false;
-        for item in entries {
-            let name = item?.file_name();
-            if name == part.as_os_str() {
-                found = true;
-            } else if key(Path::new(&name))? == key(Path::new(part.as_os_str()))? {
-                return Err(bad("destination aliases an existing name"));
-            }
-        }
-        if !found {
-            return Ok(false);
-        }
-        inspect(dir, &next)?;
-        parent = next;
-    }
-    Ok(true)
+struct DirCache<'a> {
+    dir: &'a Dir,
+    // Maps parent dir -> (folded key -> (first actual name, collides with alias)).
+    entries: BTreeMap<PathBuf, BTreeMap<String, (std::ffi::OsString, bool)>>,
 }
 
-fn unique(dir: &Dir, path: &Path, reserved: &BTreeSet<String>) -> io::Result<PathBuf> {
+impl<'a> DirCache<'a> {
+    fn new(dir: &'a Dir) -> Self {
+        Self {
+            dir,
+            entries: BTreeMap::new(),
+        }
+    }
+
+    fn occupied(&mut self, path: &Path) -> io::Result<bool> {
+        let mut parent = PathBuf::new();
+        for part in path.components() {
+            let next = parent.join(part);
+            if !self.entries.contains_key(&parent) {
+                let iter = if parent.as_os_str().is_empty() {
+                    self.dir.entries()?
+                } else {
+                    self.dir.read_dir(&parent)?
+                };
+                let mut map = BTreeMap::new();
+                for item in iter {
+                    let name = item?.file_name();
+                    let k = key(Path::new(&name))?;
+                    map.entry(k)
+                        .and_modify(|(_, multiple)| *multiple = true)
+                        .or_insert((name, false));
+                }
+                self.entries.insert(parent.clone(), map);
+            }
+            let part_key = key(Path::new(part.as_os_str()))?;
+            let Some((existing, multiple)) = self.entries[&parent].get(&part_key) else {
+                return Ok(false);
+            };
+            if *multiple || existing != part.as_os_str() {
+                return Err(bad("destination aliases an existing name"));
+            }
+            inspect(self.dir, &next)?;
+            parent = next;
+        }
+        Ok(true)
+    }
+}
+
+fn unique(
+    cache: &mut DirCache<'_>,
+    path: &Path,
+    reserved: &BTreeSet<String>,
+) -> io::Result<PathBuf> {
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -84,7 +109,7 @@ fn unique(dir: &Dir, path: &Path, reserved: &BTreeSet<String>) -> io::Result<Pat
             return Err(bad("no room for KeepBoth suffix"));
         }
         let next = path.with_file_name(format!("{prefix}{suffix}"));
-        if !reserved.contains(&key(&next)?) && !occupied(dir, &next)? {
+        if !reserved.contains(&key(&next)?) && !cache.occupied(&next)? {
             return Ok(next);
         }
     }
@@ -94,6 +119,7 @@ fn unique(dir: &Dir, path: &Path, reserved: &BTreeSet<String>) -> io::Result<Pat
 struct Builder<'a> {
     source: &'a Dir,
     destination: &'a Dir,
+    dst_cache: DirCache<'a>,
     policy: ConflictPolicy,
     records: Vec<Record>,
     warnings: Vec<Warning>,
@@ -159,7 +185,7 @@ impl Builder<'_> {
             }
             _ => return Err(bad("unsupported operation")),
         };
-        let exists = occupied(self.destination, dst)?;
+        let exists = self.dst_cache.occupied(dst)?;
         if matches!(a.kind, ActionKind::Delete)
             && (!exists || self.policy != ConflictPolicy::Overwrite)
         {
@@ -253,9 +279,9 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
     }
     let src = anchor(&source)?;
     let dst = anchor(&destination)?;
+    let mut dst_cache = DirCache::new(&dst);
     if let Some(path) = &new_root {
-        if occupied(
-            &dst,
+        if dst_cache.occupied(
             path.ancestors()
                 .find(|p| p.components().count() == 1)
                 .ok_or_else(|| bad("invalid instance"))?,
@@ -268,6 +294,7 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
     let mut builder = Builder {
         source: &src,
         destination: &dst,
+        dst_cache,
         policy: plan.request.conflict_policy,
         records: vec![],
         warnings: vec![],
@@ -335,9 +362,9 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
         if (matches!(a.kind, ActionKind::CopyAs)
             || (a.category != Category::Mods && builder.policy == ConflictPolicy::KeepBoth))
             && !matches!(a.kind, ActionKind::Delete)
-            && occupied(&dst, &target)?
+            && builder.dst_cache.occupied(&target)?
         {
-            target = unique(&dst, &target, &builder.reserved)?;
+            target = unique(&mut builder.dst_cache, &target, &builder.reserved)?;
         }
         let start = builder.records.len();
         if let Some(required) = retire {
@@ -401,7 +428,12 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
         .collect();
     builder.records.retain(|r|active.contains(r.action_id.as_str()) && !suppressed.contains(r.action_id.as_str()) && !matches!(&r.input,Input::Retire(id) if !active.contains(id.as_str()) || !resolved.contains_key(id)));
     builder.warnings.retain(|w|matches!(w,Warning::SymlinkSkipped{action_id,..} if active.contains(action_id.as_str())));
-    resolved.retain(|id, _| builder.records.iter().any(|r| r.action_id == *id));
+    let kept_actions: BTreeSet<_> = builder
+        .records
+        .iter()
+        .map(|r| r.action_id.as_str())
+        .collect();
+    resolved.retain(|id, _| kept_actions.contains(id.as_str()));
     Ok(Preview {
         new_root,
         source,

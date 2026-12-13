@@ -81,6 +81,7 @@ impl Manifest {
         &mut self,
         dst: &Dir,
         snapshot: &Dir,
+        tracker: &mut store::Tracker,
         start: usize,
         end: usize,
         dirs: usize,
@@ -93,8 +94,16 @@ impl Manifest {
                 record.restore(dst, snapshot)?;
             }
         }
+        if matches!(tracker, store::Tracker::Log(_)) {
+            for idx in start..end {
+                let state = self.records[idx].state;
+                if matches!(state, State::Planned | State::Undone) {
+                    tracker.record_state(self, snapshot, idx, state)?;
+                }
+            }
+        }
         self.clean_dirs(dst, dirs)?;
-        self.save(snapshot)
+        tracker.finish_rollback(self, snapshot)
     }
 
     pub(super) fn clean_dirs(&mut self, dst: &Dir, start: usize) -> io::Result<()> {
@@ -134,6 +143,7 @@ impl Store {
     ) -> io::Result<Report> {
         let (dir, _guard) = self.open(false)?;
         let (mut manifest, snap) = store::load(&dir, id)?;
+        let mut tracker = store::Tracker::start(&manifest, &snap)?;
         let active_records = manifest.records.iter().filter(|r| r.state.needs_undo());
         events.start(
             active_records
@@ -184,7 +194,7 @@ impl Store {
                 Ok(()) => {
                     restored.insert(action.clone());
                     result.resolved_destinations.insert(action.clone(), path);
-                    manifest.save(&snap)?;
+                    tracker.record_state(&manifest, &snap, i, State::Undone)?;
                     progress(events, &action, ProgressUnit::Bytes, bytes, bytes);
                     progress(events, &action, ProgressUnit::Items, 1, 1);
                 }
@@ -200,8 +210,8 @@ impl Store {
         }
         if !restored.is_empty() {
             manifest.clean_dirs(&dst, 0)?;
-            manifest.save(&snap)?;
         }
+        tracker.finish_undo(&manifest, &snap, !restored.is_empty())?;
         result.completed = restored.difference(&failed).cloned().collect();
         events.emit(Event::Stage(Stage::Verify));
         Ok(result)

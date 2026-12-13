@@ -154,6 +154,7 @@ impl Manifest {
         i: usize,
         dst: &Dir,
         snap: &Dir,
+        tracker: &mut store::Tracker,
         events: &dyn Events,
     ) -> io::Result<()> {
         let r = &self.records[i];
@@ -196,9 +197,7 @@ impl Manifest {
             },
             |_, _, after| {
                 check_cancel(events)?;
-                self.records[i].after = Some(after.clone());
-                self.records[i].state = State::Pending;
-                self.save(snap)
+                tracker.download_pending(self, snap, i, after.clone())
             },
         )
     }
