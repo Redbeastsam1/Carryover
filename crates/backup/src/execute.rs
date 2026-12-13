@@ -120,6 +120,14 @@ impl Store {
                 let mut total = m.records[start..end].iter().map(Record::output_bytes).sum();
                 let mut done = 0;
                 let result = (|| -> io::Result<()> {
+                    if let Some((owner, _)) = id
+                        .strip_prefix("linked/")
+                        .and_then(|rest| rest.split_once('/'))
+                    {
+                        if !m.completed.iter().any(|c| c == owner) {
+                            return Err(bad("config skipped because its mod did not finish"));
+                        }
+                    }
                     for i in start..end {
                         check_cancel(events)?;
                         let r = &m.records[i];

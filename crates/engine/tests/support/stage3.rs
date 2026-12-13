@@ -301,3 +301,37 @@ async fn world_payload_is_charged_before_backup() {
     assert!(!f.path("store").exists());
     assert!(!f.path("target/saves").exists());
 }
+
+#[tokio::test]
+async fn keep_both_at_component_limit_preserves_original() {
+    let f = Fixture::new("good", &[]);
+    let name = format!("screenshots/{}.png", "x".repeat(251));
+    put(&f.path("source"), &name, b"incoming");
+    put(&f.path("target"), &name, b"existing");
+    let mut req = request(&f, vec![Screenshots]);
+    req.conflict_policy = ConflictPolicy::KeepBoth;
+    let p = f.plan(req).await;
+    let report = f.run(p, false).await;
+    assert!(report.failed.is_empty(), "{report:?}");
+    let copy = f
+        .path("target")
+        .join(&report.resolved_destinations[&report.completed[0]]);
+    assert_eq!(fs::read(&copy).unwrap(), b"incoming");
+    f.undo(report).await;
+    assert!(!copy.exists());
+    assert_eq!(fs::read(f.path("target").join(name)).unwrap(), b"existing");
+}
+
+#[tokio::test]
+async fn failed_download_does_not_publish_linked_configs() {
+    let f = Fixture::new("bad hash", &["a"]);
+    put(&f.path("source"), "config/a.toml", b"updated");
+    put(&f.path("target"), "config/a.toml", b"original");
+    let p = f.plan(request(&f, vec![Mods, ModConfigs])).await;
+    let r = f.run(p, true).await;
+    assert_eq!(r.failed.len(), 2);
+    assert_eq!(
+        fs::read(f.path("target/config/a.toml")).unwrap(),
+        b"original"
+    );
+}

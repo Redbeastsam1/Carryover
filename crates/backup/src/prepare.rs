@@ -73,7 +73,17 @@ fn unique(dir: &Dir, path: &Path, reserved: &BTreeSet<String>) -> io::Result<Pat
         .map(|s| format!(".{s}"))
         .unwrap_or_default();
     for i in 1..=10000 {
-        let next = path.with_file_name(format!("{stem} ({i}){extension}"));
+        // Adding a suffix to a valid 255-byte component must not make it
+        // unpublishable. Only shorten the new name, on a Unicode boundary.
+        let suffix = format!(" ({i}){extension}");
+        let limit = 255usize
+            .checked_sub(suffix.len())
+            .ok_or_else(|| bad("extension too long for KeepBoth"))?;
+        let prefix = &stem[..stem.floor_char_boundary(limit)];
+        if prefix.is_empty() {
+            return Err(bad("no room for KeepBoth suffix"));
+        }
+        let next = path.with_file_name(format!("{prefix}{suffix}"));
         if !reserved.contains(&key(&next)?) && !occupied(dir, &next)? {
             return Ok(next);
         }
