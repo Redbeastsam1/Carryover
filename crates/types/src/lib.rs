@@ -24,10 +24,33 @@ pub enum Launcher {
     Folder,
 }
 
+#[derive(Debug, Clone, Copy, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionKind {
+    #[default]
+    Release,
+    Snapshot,
+}
+
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McVersion {
     pub release: String,
     pub data_version: Option<i32>,
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MinecraftVersionInfo {
+    pub version: McVersion,
+    #[serde(default)]
+    pub kind: VersionKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedCategory {
+    pub category: Category,
+    pub entries: u64,
+    pub files: u64,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +175,8 @@ pub enum Warning {
     },
     ReviewCompatibility {
         category: Category,
+        #[serde(default)]
+        entry: Option<String>,
     },
 }
 
@@ -239,6 +264,10 @@ impl std::fmt::Debug for Settings {
 #[serde(rename_all = "snake_case")]
 pub enum EngineCommand {
     Instances,
+    ListMinecraftVersions,
+    Detect {
+        instance: InstanceId,
+    },
     Mods {
         instance: InstanceId,
     },
@@ -321,6 +350,8 @@ pub enum Event {
         total_bytes: u64,
     },
     Instances(Vec<Instance>),
+    MinecraftVersions(Vec<MinecraftVersionInfo>),
+    Detected(Vec<DetectedCategory>),
     Mods(Vec<ModInfo>),
     Snapshots(Vec<SnapshotInfo>),
     Settings(Settings),
@@ -389,6 +420,7 @@ mod tests {
             }],
             warnings: vec![Warning::ReviewCompatibility {
                 category: Category::Worlds,
+                entry: None,
             }],
         };
         round_trip(Event::PlanReady(plan.clone()));
@@ -553,5 +585,54 @@ mod tests {
             dependency: "p".into(),
         });
         round_trip(FailureKind::UndoConflict);
+    }
+
+    #[test]
+    fn v06_compatibility() {
+        let old_warning: Event =
+            serde_json::from_str(r#"{"warning":{"review_compatibility":{"category":"worlds"}}}"#)
+                .unwrap();
+        assert_eq!(
+            old_warning,
+            Event::Warning(Warning::ReviewCompatibility {
+                category: Category::Worlds,
+                entry: None,
+            })
+        );
+        round_trip(old_warning);
+        round_trip(Event::Warning(Warning::ReviewCompatibility {
+            category: Category::ModConfigs,
+            entry: Some("sodium-options.json".into()),
+        }));
+        round_trip(EngineCommand::ListMinecraftVersions);
+        round_trip(Event::MinecraftVersions(vec![
+            MinecraftVersionInfo {
+                version: McVersion {
+                    release: "26.4".into(),
+                    data_version: Some(5136),
+                },
+                kind: VersionKind::Release,
+            },
+            MinecraftVersionInfo {
+                version: McVersion {
+                    release: "26.4.1-rc-1".into(),
+                    data_version: None,
+                },
+                kind: VersionKind::Snapshot,
+            },
+        ]));
+        let default_kind: MinecraftVersionInfo =
+            serde_json::from_str(r#"{"version":{"release":"1.21.4","data_version":4189}}"#)
+                .unwrap();
+        assert_eq!(default_kind.kind, VersionKind::Release);
+        round_trip(EngineCommand::Detect {
+            instance: "prism".into(),
+        });
+        round_trip(Event::Detected(vec![DetectedCategory {
+            category: Category::Worlds,
+            entries: 2,
+            files: 14,
+            bytes: 4096,
+        }]));
     }
 }
