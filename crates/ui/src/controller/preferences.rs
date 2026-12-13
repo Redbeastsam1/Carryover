@@ -16,15 +16,6 @@ pub(super) enum Choice {
     Dark,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-struct LegacyField;
-
-impl<'de> Deserialize<'de> for LegacyField {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        serde::de::IgnoredAny::deserialize(deserializer).map(|_| Self)
-    }
-}
-
 // Keep common paths readable and use Serde's native OsString representation
 // for non-Unicode paths. Never replace invalid bytes with display characters.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +35,6 @@ impl FolderPath {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Folder {
     id: InstanceId,
     path: FolderPath,
@@ -54,13 +44,10 @@ struct Folder {
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Preferences {
     #[serde(default)]
     new_parent: Option<FolderPath>,
     theme: Choice,
-    #[serde(default, skip_serializing)]
-    data_source: LegacyField,
     manual_folders: Vec<Folder>,
     confirmations: HashMap<InstanceId, (Loader, McVersion)>,
     accepted_modrinth_hash_notice: bool,
@@ -97,7 +84,6 @@ impl Preferences {
                 None => FolderPath::Native(p.as_os_str().to_owned()),
             }),
             theme: state.theme,
-            data_source: LegacyField,
             manual_folders: state
                 .manual_instances
                 .iter()
@@ -339,6 +325,34 @@ mod tests {
         assert!(store.save(updated).unwrap());
         let saved_json = fs::read_to_string(&path).unwrap();
         assert!(!saved_json.contains("data_source"));
+    }
+
+    #[test]
+    fn unknown_fields_from_newer_settings_files_load_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let newer = serde_json::json!({
+            "theme": "Dark",
+            "future_flag": true,
+            "migration_presets": [{ "name": "default" }],
+            "manual_folders": [{
+                "id": "game-1",
+                "path": dir.path().to_str().unwrap(),
+                "name": "Pack",
+                "loader": "fabric",
+                "version": { "release": "1.21.1", "data_version": 3955 },
+                "extra_folder_meta": "v2"
+            }],
+            "confirmations": {},
+            "accepted_modrinth_hash_notice": true,
+        });
+        fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
+        let (store, notice) = Store::open(path);
+        assert!(notice.is_none());
+        assert_eq!(store.saved.theme, Choice::Dark);
+        assert!(store.saved.accepted_modrinth_hash_notice);
+        assert_eq!(store.saved.manual_folders.len(), 1);
+        assert_eq!(store.saved.manual_folders[0].name, "Pack");
     }
 
     #[cfg(unix)]
