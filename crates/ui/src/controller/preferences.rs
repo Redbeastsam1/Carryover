@@ -51,6 +51,10 @@ struct Preferences {
     manual_folders: Vec<Folder>,
     confirmations: HashMap<InstanceId, (Loader, McVersion)>,
     accepted_modrinth_hash_notice: bool,
+    #[serde(default)]
+    dismissed_snapshot_notices: HashSet<String>,
+    #[serde(default)]
+    unclean_snapshot_id: Option<String>,
 }
 
 impl Preferences {
@@ -100,6 +104,8 @@ impl Preferences {
                 .collect(),
             confirmations: state.confirmed_overrides.clone(),
             accepted_modrinth_hash_notice: state.modrinth_hash_notice_accepted,
+            dismissed_snapshot_notices: state.dismissed_snapshot_notices.clone(),
+            unclean_snapshot_id: state.unclean_snapshot_id.clone(),
         }
     }
 }
@@ -173,6 +179,8 @@ impl WorkerState {
             self.theme = saved.theme;
             self.confirmed_overrides = saved.confirmations.clone();
             self.modrinth_hash_notice_accepted = saved.accepted_modrinth_hash_notice;
+            self.dismissed_snapshot_notices = saved.dismissed_snapshot_notices.clone();
+            self.unclean_snapshot_id = saved.unclean_snapshot_id.clone();
             self.manual_instances = saved
                 .manual_folders
                 .iter()
@@ -196,6 +204,7 @@ impl WorkerState {
             ));
         }
         self.handle_command(super::ControllerCommand::LoadInstances);
+        self.handle_command(super::ControllerCommand::RefreshSnapshots);
     }
 
     pub(super) fn save_preferences(&mut self) {
@@ -229,6 +238,10 @@ impl WorkerState {
         self.confirmed_overrides.clear();
         self.removed_instance_ids.clear();
         self.modrinth_hash_notice_accepted = false;
+        self.dismissed_snapshot_notices.clear();
+        self.unclean_snapshot_id = None;
+        self.startup_notice_snapshot_id = None;
+        self.emit_startup_notice();
         self.include_snapshots = false;
         self.migrate_source_id = None;
         self.migrate_prefill_mods_only = false;
@@ -243,6 +256,7 @@ impl WorkerState {
             "Settings reset. Your Minecraft files and backups are unchanged.",
         ));
         self.handle_command(super::ControllerCommand::LoadInstances);
+        self.handle_command(super::ControllerCommand::RefreshSnapshots);
     }
 }
 

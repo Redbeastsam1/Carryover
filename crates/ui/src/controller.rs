@@ -126,6 +126,7 @@ pub enum UiUpdate {
     Progress(RunView),
     Result(Box<ReportView>),
     ScreenChanged(Screen),
+    StartupNotice(bool),
     Error(Option<String>),
     ErrorDetails(Option<String>),
     Instances(InstancesView),
@@ -157,6 +158,7 @@ pub enum ControllerCommand {
     DeleteBackup(String, bool, bool),
     Navigate(Screen),
     DismissError,
+    DismissStartupNotice,
     SaveErrorDetails(String),
     LoadInstances,
     CancelInstancesLoad,
@@ -240,6 +242,9 @@ struct WorkerState {
     protected: Option<String>,
     snapshots: Vec<SnapshotInfo>,
     snapshot_paths: HashMap<String, String>,
+    dismissed_snapshot_notices: HashSet<String>,
+    unclean_snapshot_id: Option<String>,
+    startup_notice_snapshot_id: Option<String>,
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
@@ -322,6 +327,9 @@ impl WorkerState {
             protected: None,
             snapshots: Vec::new(),
             snapshot_paths: HashMap::new(),
+            dismissed_snapshot_notices: HashSet::new(),
+            unclean_snapshot_id: None,
+            startup_notice_snapshot_id: None,
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
@@ -1504,6 +1512,13 @@ impl WorkerState {
                 self.errors.pop();
                 self.dispatch_current_error();
             }
+            ControllerCommand::DismissStartupNotice => {
+                if let Some(id) = self.startup_notice_snapshot_id.take() {
+                    self.dismissed_snapshot_notices.insert(id);
+                    self.emit_startup_notice();
+                    self.save_preferences();
+                }
+            }
             ControllerCommand::SaveErrorDetails(details) => {
                 let redacted = crate::errors::redact_home(&details);
                 let sink = Arc::clone(&self.sink);
@@ -1799,6 +1814,9 @@ impl WorkerState {
         }
         if self.listing == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
             self.listing = None;
+            if matches!(event, Event::Completed) {
+                self.update_startup_notice();
+            }
             let snapshots = self.snapshots.clone();
             let instances = self.instances.clone();
             let new_parent = self.new_parent.clone();
@@ -1826,6 +1844,13 @@ impl WorkerState {
             }
             match &event {
                 Event::Completed => {
+                    let has_failures = self.report.as_ref().is_some_and(|r| !r.failed.is_empty());
+                    self.unclean_snapshot_id = if has_failures {
+                        self.report.as_ref().and_then(|r| r.snapshot_id.clone())
+                    } else {
+                        None
+                    };
+                    self.save_preferences();
                     let message = match &self.report {
                         Some(r) if !r.failed.is_empty() => {
                             "Finished with issues. Review the details below."
@@ -1838,6 +1863,12 @@ impl WorkerState {
                 Event::Error(err) => {
                     if err.to_string().contains("cancelled") {
                         self.run.cancelled = true;
+                    }
+                    if let Some(snapshot_id) =
+                        self.report.as_ref().and_then(|r| r.snapshot_id.clone())
+                    {
+                        self.unclean_snapshot_id = Some(snapshot_id);
+                        self.save_preferences();
                     }
                     let friendly = if self.run.game_running {
                         crate::errors::FriendlyError {
@@ -2061,6 +2092,10 @@ impl WorkerState {
             ));
         }
         if self.executing == Some(op_id) {
+            if let Some(snapshot_id) = self.report.as_ref().and_then(|r| r.snapshot_id.clone()) {
+                self.unclean_snapshot_id = Some(snapshot_id);
+                self.save_preferences();
+            }
             if self.run.cancelled {
                 self.finish_run(
                     "Cancellation requested. Check Backups for any files already copied.",
@@ -2101,6 +2136,25 @@ impl WorkerState {
             });
             self.emit_migrate_detect();
         }
+    }
+
+    pub(super) fn emit_startup_notice(&self) {
+        self.sink.dispatch(UiUpdate::StartupNotice(
+            self.startup_notice_snapshot_id.is_some(),
+        ));
+    }
+
+    fn update_startup_notice(&mut self) {
+        let latest = self
+            .snapshots
+            .iter()
+            .max_by_key(|s| (s.created_at_unix_secs, s.id.as_str()));
+        self.startup_notice_snapshot_id = latest.and_then(|s| {
+            let unclean = s.failed_count > 0
+                || (s.can_undo && self.unclean_snapshot_id.as_deref() == Some(s.id.as_str()));
+            (unclean && !self.dismissed_snapshot_notices.contains(&s.id)).then(|| s.id.clone())
+        });
+        self.emit_startup_notice();
     }
 
     fn dispatch_current_error(&self) {
@@ -5294,5 +5348,119 @@ mod tests {
         });
         assert!(!ui.get_reset_open());
         assert!(!fired.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn startup_notice_surfaces_for_unclean_snapshot_and_persists_dismissal_per_id() {
+        struct StartupStubEngine {
+            snapshots: Mutex<Vec<SnapshotInfo>>,
+        }
+
+        impl Engine for StartupStubEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                let (tx, rx) = mpsc::channel(8);
+                if matches!(command, EngineCommand::ListSnapshots) {
+                    let _ = tx.try_send(Event::Snapshots(self.snapshots.lock().unwrap().clone()));
+                }
+                let _ = tx.try_send(Event::Completed);
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prefs_path = tmp.path().join("settings.json");
+
+        // Case 1: Most recent snapshot has failed_count > 0 -> shows banner, dismiss persists per ID.
+        let engine = Arc::new(StartupStubEngine {
+            snapshots: Mutex::new(vec![
+                SnapshotInfo {
+                    id: "snap-old-clean".into(),
+                    name: "dst".into(),
+                    created_at_unix_secs: 100,
+                    completed_count: 2,
+                    failed_count: 0,
+                    backup_bytes: 100,
+                    written_bytes: 100,
+                    can_undo: false,
+                },
+                SnapshotInfo {
+                    id: "snap-failed".into(),
+                    name: "dst".into(),
+                    created_at_unix_secs: 200,
+                    completed_count: 1,
+                    failed_count: 1,
+                    backup_bytes: 100,
+                    written_bytes: 100,
+                    can_undo: false,
+                },
+            ]),
+        });
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut rx) = test_state(engine.clone(), sink.clone(), Arc::new(Vec::new));
+        state.initialize(Some(prefs_path.clone()));
+        drain_all(&mut state, &mut rx).await;
+
+        assert_eq!(
+            state.startup_notice_snapshot_id.as_deref(),
+            Some("snap-failed")
+        );
+        assert!(sink
+            .take()
+            .into_iter()
+            .rev()
+            .any(|u| matches!(u, UiUpdate::StartupNotice(true))));
+
+        state.handle_command(ControllerCommand::DismissStartupNotice);
+        assert!(state.startup_notice_snapshot_id.is_none());
+        assert!(state.dismissed_snapshot_notices.contains("snap-failed"));
+        assert!(sink
+            .take()
+            .iter()
+            .any(|u| matches!(u, UiUpdate::StartupNotice(false))));
+
+        // Simulate app restart with same settings.json and same failed snapshot: stays dismissed.
+        let sink2 = Arc::new(RecordingSink::new());
+        let (mut state2, mut rx2) = test_state(engine.clone(), sink2.clone(), Arc::new(Vec::new));
+        state2.initialize(Some(prefs_path.clone()));
+        drain_all(&mut state2, &mut rx2).await;
+        assert!(state2.startup_notice_snapshot_id.is_none());
+        assert!(!sink2
+            .take()
+            .iter()
+            .any(|u| matches!(u, UiUpdate::StartupNotice(true))));
+
+        // Case 2: New cancelled/errored run sets unclean_snapshot_id + can_undo == true -> notice returns.
+        state2.report = Some(Report {
+            completed: vec!["a".into()],
+            failed: vec![],
+            snapshot_id: Some("snap-cancelled".into()),
+            resolved_destinations: Default::default(),
+        });
+        state2.unclean_snapshot_id = Some("snap-cancelled".into());
+        state2.save_preferences();
+
+        engine.snapshots.lock().unwrap().push(SnapshotInfo {
+            id: "snap-cancelled".into(),
+            name: "dst".into(),
+            created_at_unix_secs: 300,
+            completed_count: 1,
+            failed_count: 0,
+            backup_bytes: 100,
+            written_bytes: 100,
+            can_undo: true,
+        });
+
+        let sink3 = Arc::new(RecordingSink::new());
+        let (mut state3, mut rx3) = test_state(engine, sink3.clone(), Arc::new(Vec::new));
+        state3.initialize(Some(prefs_path));
+        drain_all(&mut state3, &mut rx3).await;
+        assert_eq!(
+            state3.startup_notice_snapshot_id.as_deref(),
+            Some("snap-cancelled")
+        );
+        assert!(sink3
+            .take()
+            .iter()
+            .any(|u| matches!(u, UiUpdate::StartupNotice(true))));
     }
 }

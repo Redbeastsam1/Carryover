@@ -152,6 +152,7 @@ export component HomeScreen inherits Rectangle {
     in property <string> load-error;
     in property <string> load-error-details;
     in property <string> current-instance-name;
+    in property <bool> startup-notice;
 
     callback refresh-instances();
     callback cancel-instances-load();
@@ -159,6 +160,8 @@ export component HomeScreen inherits Rectangle {
     callback add-folder();
     callback remove-instance(string);
     callback open-metadata-confirm(string);
+    callback open-backups();
+    callback dismiss-startup-notice();
     callback save-error-details(string);
 
     background: transparent;
@@ -191,6 +194,39 @@ export component HomeScreen inherits Rectangle {
                 primary: false;
                 enabled: !root.loading;
                 clicked => { root.refresh-instances(); }
+            }
+        }
+
+        if root.startup-notice: Rectangle {
+            border-radius: Metrics.radius-sm;
+            border-width: 1px;
+            border-color: Theme.warning;
+            background: Theme.warning-soft;
+
+            HorizontalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-md;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Your last change didn't finish cleanly. Review it in Backups.";
+                    color: Theme.warning;
+                    font-size: Metrics.font-body;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                AppButton {
+                    text: "Open Backups";
+                    primary: true;
+                    clicked => { root.open-backups(); }
+                }
+
+                AppButton {
+                    text: "Dismiss";
+                    primary: false;
+                    clicked => { root.dismiss-startup-notice(); }
+                }
             }
         }
 

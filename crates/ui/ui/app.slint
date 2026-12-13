@@ -127,6 +127,7 @@ export component MainWindow inherits Window {
     in property <string> current-instance-id;
     in property <string> current-instance-name;
     in property <string> current-instance-meta;
+    in property <bool> startup-notice;
 
     // Mods screen state
     in property <[string]> target-versions;
@@ -161,6 +162,7 @@ export component MainWindow inherits Window {
 
     callback navigate(Screen);
     callback dismiss-error();
+    callback dismiss-startup-notice();
     callback save-error-details(string);
     callback refresh-instances();
     callback cancel-instances-load();
@@ -342,12 +344,15 @@ export component MainWindow inherits Window {
                     load-error: root.instances-error;
                     load-error-details: root.instances-error-details;
                     current-instance-name: root.current-instance-name;
+                    startup-notice: root.startup-notice;
                     refresh-instances => { root.refresh-instances(); }
                     cancel-instances-load => { root.cancel-instances-load(); }
                     select-instance(id) => { root.select-instance(id); }
                     add-folder => { root.begin-add-folder(); }
                     remove-instance(id) => { root.remove-instance(id); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
+                    open-backups => { root.navigate(Screen.backups); }
+                    dismiss-startup-notice => { root.dismiss-startup-notice(); }
                     save-error-details(text) => { root.save-error-details(text); }
                 }
 

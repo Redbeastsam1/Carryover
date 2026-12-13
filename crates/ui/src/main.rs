@@ -33,6 +33,7 @@ impl UiSink for SlintUiSink {
             UiUpdate::Theme(index) => ui.global::<Theme>().set_choice(index),
             UiUpdate::Notice(message) => ui.set_settings_notice(message.into()),
             UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
+            UiUpdate::StartupNotice(show) => ui.set_startup_notice(show),
             UiUpdate::Error(message) => {
                 ui.set_error_message(message.unwrap_or_default().into());
             }
@@ -196,6 +197,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_dismiss_error(move || {
             controller.send(ControllerCommand::DismissError);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_dismiss_startup_notice(move || {
+            controller.send(ControllerCommand::DismissStartupNotice);
         });
     }
 
