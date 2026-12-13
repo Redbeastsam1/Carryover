@@ -79,12 +79,14 @@ export component MainWindow inherits Window {
     callback refresh-snapshots();
     in property <ReportView> result;
     private property <string> undo-id;
+    private property <string> undo-path;
     in property <bool> recoverable;
     in property <string> protected-id;
     private property <string> delete-id;
+    private property <string> delete-path;
     private property <bool> irreversible;
-    callback delete-backup(string,bool);
-    callback undo(string,bool);
+    callback delete-backup(string, bool, bool);
+    callback undo(string, bool);
     in property <RunView> run-view;
     in-out property <bool> confirm-cancel;
     callback cancel-run();
@@ -99,9 +101,10 @@ export component MainWindow inherits Window {
     in property <string> review-confirm-summary;
     in property <string> review-size;
     in property <string> review-route;
+    in property <int> review-revision;
     callback toggle-action(string);
     callback edit-migration();
-    in-out property <bool> confirm-run; in property <string> run-path; callback execute-plan(bool,bool);
+    in-out property <bool> confirm-run; in property <string> run-path; callback execute-plan(bool, bool, int);
     callback toggle-category(int);
     callback select-migrate-source(int);
     callback retry-detect();
@@ -418,9 +421,10 @@ export component MainWindow inherits Window {
                     inplace-mods: root.review-inplace-mods;
                     confirm-summary: root.review-confirm-summary;
                     busy: root.planning || root.executing;
+                    revision: root.review-revision;
                     toggle-action(id) => { root.toggle-action(id); }
                     edit-migration => { root.edit-migration(); }
-                    confirming <=> root.confirm-run; run-path: root.run-path; execute-plan(keep-going, closed) => { root.execute-plan(keep-going,closed); }
+                    confirming <=> root.confirm-run; run-path: root.run-path; execute-plan(keep-going, closed, rev) => { root.execute-plan(keep-going, closed, rev); }
                 }
 
                 if root.current-screen == Screen.progress && root.executing: ProgressScreen {
@@ -437,7 +441,7 @@ export component MainWindow inherits Window {
                     height: 100%;
                     result: root.result;
                     allow-undo: root.recoverable && !root.listing && !root.planning;
-                    request-undo(id) => { root.undo-id = id; }
+                    request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
                     backups => { root.navigate(Screen.backups); }
                 }
 
@@ -447,9 +451,9 @@ export component MainWindow inherits Window {
                     loading: root.listing;
                     busy: root.executing || root.planning;
                     go-to-home => { root.navigate(Screen.home); }
-                    request-delete(id) => { root.irreversible = root.protected-id == id; root.delete-id = id; }
+                    request-delete(id, path) => { root.irreversible = root.protected-id == id; root.delete-id = id; root.delete-path = path; }
                     refresh => { root.refresh-snapshots(); }
-                    request-undo(id) => { root.undo-id = id; }
+                    request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
                     width: 100%;
                     height: 100%;
                 }
@@ -680,18 +684,21 @@ export component MainWindow inherits Window {
     }
 
     if root.delete-id != "": ConfirmOverlay {
+        require-closed: true;
+        path-label: root.delete-path;
         title: root.irreversible ? "Permanently delete this backup?" : "Delete backup?";
         message: root.irreversible ? "Deleting " + root.delete-id + " is irreversible. You will lose the ability to undo its remaining changes." : "Remove snapshot " + root.delete-id + "? Backups that still protect changes will be kept.";
         accept-label: root.irreversible ? "Delete permanently" : "Delete backup";
-        dismissed => { root.delete-id = ""; }
-        accepted => { root.delete-backup(root.delete-id,root.irreversible); root.delete-id = ""; }
+        dismissed => { root.delete-id = ""; root.delete-path = ""; }
+        accepted(closed) => { root.delete-backup(root.delete-id, root.irreversible, closed); root.delete-id = ""; root.delete-path = ""; }
     }
     if root.undo-id != "": ConfirmOverlay {
         require-closed: true;
+        path-label: root.undo-path;
         title: "Undo migration?";
         message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched.";
         accept-label: "Undo";
-        dismissed => { root.undo-id = ""; }
-        accepted(closed) => { root.undo(root.undo-id,closed); root.undo-id = ""; }
+        dismissed => { root.undo-id = ""; root.undo-path = ""; }
+        accepted(closed) => { root.undo(root.undo-id, closed); root.undo-id = ""; root.undo-path = ""; }
     }
 }

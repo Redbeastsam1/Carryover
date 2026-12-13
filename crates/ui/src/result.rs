@@ -11,6 +11,7 @@ pub fn build(run: &Run, report: Option<&Report>, message: &str) -> ReportView {
         duplicate: run.mod_update
             && (run.cancelled || report.is_some_and(|r| !r.failed.is_empty())),
         undo: run.undo,
+        destination_path: run.destination_path.clone().into(),
         outcome: message.into(),
         ..Default::default()
     };
@@ -88,7 +89,7 @@ mod tests {
         let view = build(&run, Some(&report), "");
         assert_eq!(view.renamed, "report.txt saved as report (2).txt");
         assert!(view.conflicts.is_empty());
-        let view = build(&Run::restore("backup"), Some(&report), "");
+        let view = build(&Run::restore("backup", String::new()), Some(&report), "");
         assert!(view.conflicts.contains("options.txt"));
         assert!(!view.failures.contains("options.txt"));
         assert!(view.failures.contains("damaged backup"));

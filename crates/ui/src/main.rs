@@ -348,8 +348,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         undo_worker.send(ControllerCommand::Undo(id.to_string(), closed))
     });
     let delete = controller.clone();
-    window.on_delete_backup(move |id, force| {
-        delete.send(ControllerCommand::DeleteBackup(id.to_string(), force))
+    window.on_delete_backup(move |id, force, closed| {
+        delete.send(ControllerCommand::DeleteBackup(id.to_string(), force, closed))
     });
     let picker = controller.clone();
     window.on_choose_parent(move || picker.send(ControllerCommand::ChooseParent));

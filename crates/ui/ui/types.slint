@@ -94,6 +94,7 @@ export struct ReportView {
     undo: bool,
     received: bool,
     snapshot: string,
+    destination-path: string,
     outcome: string,
     completed: int,
     failed: int,
@@ -106,6 +107,7 @@ export struct ReportView {
 export struct SnapshotRow {
     id: string,
     destination: string,
+    path: string,
     date: string,
     counts: string,
     sizes: string,

@@ -9,6 +9,7 @@ use std::{collections::HashSet, path::Path, sync::Arc};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Review {
+    pub revision: i32,
     pub actions: Vec<ReviewAction>,
     pub warnings: Vec<ReviewWarning>,
     pub route: String,
@@ -361,6 +362,7 @@ pub fn build(
         summary
     };
     Review {
+        revision: 0,
         root: String::new(),
         actions,
         warnings,
@@ -378,6 +380,7 @@ pub fn apply(ui: &MainWindow, view: Option<Box<Review>>) {
     ui.set_confirm_run(false);
     ui.set_reviewing(view.is_some());
     if let Some(v) = view {
+        ui.set_review_revision(v.revision);
         ui.set_review_actions(ModelRc::new(VecModel::from(v.actions)));
         ui.set_review_warnings(ModelRc::new(VecModel::from(v.warnings)));
         ui.set_run_path(v.root.into());
@@ -396,8 +399,8 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
     ui.on_toggle_action(move |id| c.send(ControllerCommand::ToggleAction(id.to_string())));
     let c = controller.clone();
     ui.on_edit_migration(move || c.send(ControllerCommand::EditMigration));
-    ui.on_execute_plan(move |keep_going, closed| {
-        controller.send(ControllerCommand::Execute(keep_going, closed))
+    ui.on_execute_plan(move |keep_going, closed, revision| {
+        controller.send(ControllerCommand::Execute(keep_going, closed, revision))
     });
 }
 

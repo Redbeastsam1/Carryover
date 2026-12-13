@@ -68,7 +68,8 @@ async fn capture_demo() {
             categories,
         ));
         drain_all(&mut state, &mut rx).await;
-        state.handle_command(ControllerCommand::Execute(true, true));
+        let rev = state.review_revision;
+        state.handle_command(ControllerCommand::Execute(true, true, rev));
         // The current-thread runtime pauses at this event while Slint renders both themes.
         if policy == 0 {
             while state.run.view().percent < 55 {
@@ -275,7 +276,7 @@ async fn capture_phase0() {
     let (exec_tx, exec_rx) = mpsc::channel(8);
     let exec_id = state.next_op_id;
     state.next_op_id += 1;
-    state.run = Run::migration(&plan);
+    state.run = Run::migration(&plan, review::path(&inst.root));
     state.run_engine = Some(shot_engine);
     state.executing = Some(exec_id);
     state.active_receivers.insert(
@@ -844,7 +845,8 @@ async fn capture_phase2b() {
     ui.set_confirm_run(false);
 
     // 4. Progress screen Cancel dialog during world copy
-    state.handle_command(ControllerCommand::Execute(false, true));
+    let rev = state.review_revision;
+    state.handle_command(ControllerCommand::Execute(false, true, rev));
     if let Some(op_id) = state.executing {
         let pending: Vec<Event> = state
             .active_receivers

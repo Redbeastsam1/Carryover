@@ -283,6 +283,7 @@ export component EmptyStateCard inherits SurfaceCard {
 export component ConfirmOverlay inherits Rectangle {
     in property <string> title;
     in property <string> message;
+    in property <string> path-label;
     in property <string> accept-label;
     in property <string> dismiss-label: "Cancel";
     in property <bool> require-closed; callback accepted(bool);
@@ -290,7 +291,7 @@ export component ConfirmOverlay inherits Rectangle {
     background: #00000077;
     TouchArea {}
     SurfaceCard {
-        width: 440px;
+        width: 460px;
         height: body.preferred-height;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
@@ -299,12 +300,34 @@ export component ConfirmOverlay inherits Rectangle {
             spacing: Metrics.space-lg;
             Text { text: root.title; color: Theme.text; font-size: Metrics.font-section-title; font-weight: Metrics.weight-semibold; }
             Text { text: root.message; color: Theme.text; font-size: Metrics.font-body; wrap: word-wrap; }
+            if root.path-label != "": Rectangle {
+                border-radius: Metrics.radius-sm;
+                border-width: 1px;
+                border-color: Theme.border;
+                background: Theme.surface-alt;
+                VerticalLayout {
+                    padding: Metrics.space-md;
+                    spacing: Metrics.space-xs;
+                    Text {
+                        text: "Path";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-caption;
+                        font-weight: Metrics.weight-semibold;
+                    }
+                    Text {
+                        text: root.path-label;
+                        color: Theme.text;
+                        font-size: Metrics.font-body;
+                        wrap: char-wrap;
+                    }
+                }
+            }
             closed := CheckBox { visible: root.require-closed; text: "I have closed Minecraft"; }
             HorizontalLayout {
                 alignment: end;
                 spacing: Metrics.space-sm;
                 AppButton { text: root.dismiss-label; clicked => { root.dismissed(); } }
-                AppButton { text: root.accept-label; primary: true; enabled: !root.require-closed || closed.checked; clicked => { root.accepted(closed.checked); } }
+                AppButton { text: root.accept-label; primary: true; enabled: !root.require-closed || (root.path-label != "" && closed.checked); clicked => { root.accepted(closed.checked); } }
             }
         }
     }

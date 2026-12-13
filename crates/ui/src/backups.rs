@@ -1,6 +1,6 @@
 use crate::{review, SnapshotRow};
 use carryover_types::{Instance, SnapshotInfo};
-use std::process::Command;
+use std::{collections::HashMap, path::Path, process::Command};
 
 // Format on a blocking worker using the host's time zone (including historical DST).
 // Only numeric timestamps are passed, never snapshot names or paths.
@@ -32,10 +32,36 @@ fn local_time(seconds: u64) -> String {
         .unwrap_or_else(|| format!("Unix time {seconds}"))
 }
 
-pub fn rows(snapshots: Vec<SnapshotInfo>, instances: &[Instance]) -> Vec<SnapshotRow> {
+pub fn snapshot_path(
+    s: &SnapshotInfo,
+    instances: &[Instance],
+    new_parent: Option<&Path>,
+    known_paths: &HashMap<String, String>,
+) -> String {
+    if let Some(inst) = instances.iter().find(|i| i.id == s.name) {
+        return review::path(&inst.root);
+    }
+    if let Some(path) = known_paths.get(&s.id) {
+        if !path.is_empty() {
+            return path.clone();
+        }
+    }
+    if let Some(parent) = new_parent {
+        return review::path(parent);
+    }
+    s.name.clone()
+}
+
+pub fn rows(
+    snapshots: Vec<SnapshotInfo>,
+    instances: &[Instance],
+    new_parent: Option<&Path>,
+    known_paths: &HashMap<String, String>,
+) -> Vec<SnapshotRow> {
     snapshots
         .into_iter()
         .map(|s| {
+            let path = snapshot_path(&s, instances, new_parent, known_paths);
             let destination = instances
                 .iter()
                 .find(|i| i.id == s.name)
@@ -44,6 +70,7 @@ pub fn rows(snapshots: Vec<SnapshotInfo>, instances: &[Instance]) -> Vec<Snapsho
             SnapshotRow {
                 id: s.id.into(),
                 destination: destination.into(),
+                path: path.into(),
                 date: local_time(s.created_at_unix_secs).into(),
                 counts: format!(
                     "{} completed · {} failed",

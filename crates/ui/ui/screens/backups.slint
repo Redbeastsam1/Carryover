@@ -10,7 +10,7 @@ export component BackupsScreen inherits Rectangle {
     in property <bool> busy;
     callback go-to-home();
     callback refresh();
-    callback request-undo(string); callback request-delete(string);
+    callback request-undo(string, string); callback request-delete(string, string);
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
@@ -59,7 +59,7 @@ export component BackupsScreen inherits Rectangle {
                             AppButton {
                                 text: "Undo";
                                 enabled: row.can-undo && !root.busy;
-                                clicked => { root.request-undo(row.id); }
+                                clicked => { root.request-undo(row.id, row.path); }
                                 if !row.can-undo: Tooltip {
                                     SurfaceCard {
                                         HorizontalLayout {
@@ -69,7 +69,7 @@ export component BackupsScreen inherits Rectangle {
                                     }
                                 }
                             }
-                            AppButton { text: "Delete backup"; enabled: !root.busy; clicked => { root.request-delete(row.id); } }
+                            AppButton { text: "Delete backup"; enabled: !root.busy; clicked => { root.request-delete(row.id, row.path); } }
                         }
                     }
                 }

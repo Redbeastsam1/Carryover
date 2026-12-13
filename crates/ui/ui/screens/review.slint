@@ -142,10 +142,15 @@ export component ReviewScreen inherits Rectangle {
     in property <bool> inplace-mods;
     in property <string> confirm-summary;
     in property <bool> busy;
+    in property <int> revision;
     callback toggle-action(string);
     callback edit-migration();
-    in property <string> run-path; callback execute-plan(bool,bool);
+    in property <string> run-path; callback execute-plan(bool, bool, int);
     in-out property <bool> confirming: false;
+    private property <int> gate-revision: -1;
+    changed actions => {
+        root.confirming = false;
+    }
 
     VerticalLayout {
         padding: Metrics.space-xl;
@@ -217,8 +222,11 @@ export component ReviewScreen inherits Rectangle {
                 AppButton {
                     text: root.inplace-mods ? "Run updates" : "Run migration";
                     primary: true;
-                    enabled: root.count > 0 && !root.busy;
-                    clicked => { root.confirming = true; }
+                    enabled: root.count > 0 && !root.busy && root.run-path != "";
+                    clicked => {
+                        root.gate-revision = root.revision;
+                        root.confirming = true;
+                    }
                 }
             }
         }
@@ -276,17 +284,17 @@ export component ReviewScreen inherits Rectangle {
                         }
                     }
                 }
-                closed := CheckBox { visible: root.run-path != ""; text: "I have closed Minecraft"; }
+                closed := CheckBox { text: "I have closed Minecraft"; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: Metrics.space-sm;
                     AppButton { text: "Cancel"; clicked => { root.confirming = false; } }
                     AppButton {
-                        text: "Continue"; enabled: root.run-path == "" || closed.checked;
+                        text: "Continue"; enabled: root.run-path != "" && closed.checked;
                         primary: true;
                         clicked => {
                             root.confirming = false;
-                            root.execute-plan(keep-going.checked,closed.checked);
+                            root.execute-plan(keep-going.checked, closed.checked, root.gate-revision);
                         }
                     }
                 }

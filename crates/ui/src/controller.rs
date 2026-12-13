@@ -146,11 +146,11 @@ pub enum ControllerCommand {
     Plan(MigrationDraft, Vec<Category>),
     EditMigration,
     ToggleAction(String),
-    Execute(bool, bool),
+    Execute(bool, bool, i32),
     RefreshSnapshots,
     CancelRun,
     Undo(String, bool),
-    DeleteBackup(String, bool),
+    DeleteBackup(String, bool, bool),
     Navigate(Screen),
     DismissError,
     LoadInstances,
@@ -224,6 +224,7 @@ struct WorkerState {
     planning: Option<OpId>,
     requested: Option<carryover_types::PlanRequest>,
     plan: Option<Plan>,
+    review_revision: i32,
     review_mods: Vec<ModInfo>,
     plan_warnings: Vec<Warning>,
     executing: Option<OpId>,
@@ -233,6 +234,7 @@ struct WorkerState {
     listing: Option<OpId>,
     protected: Option<String>,
     snapshots: Vec<SnapshotInfo>,
+    snapshot_paths: HashMap<String, String>,
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
@@ -304,6 +306,7 @@ impl WorkerState {
             planning: None,
             requested: None,
             plan: None,
+            review_revision: 0,
             review_mods: vec![],
             plan_warnings: Vec::new(),
             executing: None,
@@ -313,6 +316,7 @@ impl WorkerState {
             listing: None,
             protected: None,
             snapshots: Vec::new(),
+            snapshot_paths: HashMap::new(),
             next_op_id: 1,
             round_robin: 0,
             current_screen: Screen::Home,
@@ -1185,6 +1189,7 @@ impl WorkerState {
         let view = self.plan.as_ref().map(|p| {
             let mut view =
                 review::build(p, &self.plan_warnings, &self.instances, &self.review_mods);
+            view.revision = self.review_revision;
             if let Some(path) = self.real_path(p) {
                 view.root = review::path(&path)
             }
@@ -1282,6 +1287,7 @@ impl WorkerState {
             ControllerCommand::ToggleAction(id) => {
                 if let Some(plan) = self.plan.as_mut() {
                     review::toggle(plan, &id);
+                    self.review_revision += 1;
                     self.emit_review();
                 }
             }
@@ -1291,12 +1297,20 @@ impl WorkerState {
                 self.snapshots.clear();
                 self.sink.dispatch(UiUpdate::Listing(id));
             }
-            ControllerCommand::DeleteBackup(id, force) => {
-                if self.executing.is_some()
-                    || self.planning.is_some()
-                    || !self.snapshots.iter().any(|s| s.id == id)
-                    || (force && self.protected.as_ref() != Some(&id))
-                {
+            ControllerCommand::DeleteBackup(id, force, closed) => {
+                if !closed || self.executing.is_some() || self.planning.is_some() || id.is_empty() {
+                    return;
+                }
+                let Some(snap) = self.snapshots.iter().find(|s| s.id == id) else {
+                    return;
+                };
+                let resolved_path = crate::backups::snapshot_path(
+                    snap,
+                    &self.instances,
+                    self.new_parent.as_deref(),
+                    &self.snapshot_paths,
+                );
+                if resolved_path.is_empty() || (force && self.protected.as_ref() != Some(&id)) {
                     return;
                 }
                 self.clear_protection();
@@ -1312,16 +1326,20 @@ impl WorkerState {
                 if !closed || self.executing.is_some() || self.planning.is_some() || id.is_empty() {
                     return;
                 }
-                let allowed = self
-                    .snapshots
-                    .iter()
-                    .find(|s| s.id == id)
-                    .is_some_and(|s| s.can_undo);
-                if !allowed {
+                let Some(snap) = self.snapshots.iter().find(|s| s.id == id && s.can_undo) else {
+                    return;
+                };
+                let dest_path = crate::backups::snapshot_path(
+                    snap,
+                    &self.instances,
+                    self.new_parent.as_deref(),
+                    &self.snapshot_paths,
+                );
+                if dest_path.is_empty() {
                     return;
                 }
                 self.report = None;
-                self.run = Run::restore(&id);
+                self.run = Run::restore(&id, dest_path);
                 self.executing =
                     Some(self.submit(OpKind::Execute, EngineCommand::Undo { snapshot_id: id }));
                 self.sink.dispatch(UiUpdate::Executing(true));
@@ -1334,12 +1352,13 @@ impl WorkerState {
                     self.show_progress();
                 }
             }
-            ControllerCommand::Execute(continue_on_error, closed) => {
+            ControllerCommand::Execute(continue_on_error, closed, gate_revision) => {
                 #[cfg(test)]
                 let require_real_path = !self.preserve_test_engine;
                 #[cfg(not(test))]
                 let require_real_path = true;
                 if !closed
+                    || gate_revision != self.review_revision
                     || (require_real_path
                         && !self
                             .plan
@@ -1363,7 +1382,11 @@ impl WorkerState {
                     return;
                 }
                 if let Some(plan) = self.plan.take() {
-                    self.run = Run::migration(&plan);
+                    let dest_path = self
+                        .real_path(&plan)
+                        .map(|p| review::path(&p))
+                        .unwrap_or_default();
+                    self.run = Run::migration(&plan, dest_path);
                     self.report = None;
                     self.executing = Some(self.submit(
                         OpKind::Execute,
@@ -1737,9 +1760,16 @@ impl WorkerState {
             self.listing = None;
             let snapshots = self.snapshots.clone();
             let instances = self.instances.clone();
+            let new_parent = self.new_parent.clone();
+            let snapshot_paths = self.snapshot_paths.clone();
             let sink = Arc::clone(&self.sink);
             tokio::task::spawn_blocking(move || {
-                let rows = crate::backups::rows(snapshots, &instances);
+                let rows = crate::backups::rows(
+                    snapshots,
+                    &instances,
+                    new_parent.as_deref(),
+                    &snapshot_paths,
+                );
                 sink.dispatch(UiUpdate::Snapshots(op_id, rows));
             });
         }
@@ -1792,6 +1822,12 @@ impl WorkerState {
             Event::Snapshots(rows) if self.listing == Some(op_id) => self.snapshots = rows,
             Event::Report(report) if self.executing == Some(op_id) => {
                 // A report is not terminal. Both Completed and Error may follow it.
+                if let Some(snapshot_id) = &report.snapshot_id {
+                    if !self.run.destination_path.is_empty() {
+                        self.snapshot_paths
+                            .insert(snapshot_id.clone(), self.run.destination_path.clone());
+                    }
+                }
                 self.report = Some(report);
             }
             Event::Warning(w) if self.planning == Some(op_id) => {
@@ -1814,6 +1850,7 @@ impl WorkerState {
                     return;
                 }
                 self.plan = Some(plan);
+                self.review_revision += 1;
                 self.emit_review();
             }
             Event::Instances(rows) => {
@@ -2639,8 +2676,9 @@ mod tests {
             review::build(&expected, &[], &state.instances, &[]).replacements,
             2
         );
-        state.handle_command(ControllerCommand::Execute(true, true));
-        state.handle_command(ControllerCommand::Execute(false, true));
+        let rev = state.review_revision;
+        state.handle_command(ControllerCommand::Execute(true, true, rev));
+        state.handle_command(ControllerCommand::Execute(false, true, rev));
         state.handle_command(ControllerCommand::Navigate(Screen::Home));
         assert!(state.plan.is_none());
         assert_eq!(state.active_receivers.len(), 1);
@@ -3660,7 +3698,8 @@ mod tests {
         );
 
         // Execute requires closed == true in MyFolders mode.
-        state.handle_command(ControllerCommand::Execute(false, false));
+        let rev = state.review_revision;
+        state.handle_command(ControllerCommand::Execute(false, false, rev));
         assert!(state.executing.is_none());
 
         // Inject a controlled Execute stream so we can verify EngineCommand::Cancel + Report + duplicate notice.
@@ -3669,7 +3708,7 @@ mod tests {
         state.next_op_id += 1;
         state.run_engine = Some(stub.clone());
         let plan = state.plan.take().unwrap();
-        state.run = Run::migration(&plan);
+        state.run = Run::migration(&plan, review::path(&inst.root));
         state.report = None;
         state.executing = Some(exec_id);
         state.active_receivers.insert(
@@ -3742,9 +3781,16 @@ mod tests {
         assert!(state.run.undo);
         drain_all(&mut state, &mut disc_rx).await;
 
-        // DeleteBackup with force=false hits protection and marks snapshot protected; force=true removes it.
+        // DeleteBackup requires closed == true; with force=false hits protection and marks snapshot protected; force=true removes it.
         sink.take();
-        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), false));
+        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), false, false));
+        assert!(!stub
+            .cmds
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, EngineCommand::DeleteSnapshot { .. })));
+        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), false, true));
         drain_all(&mut state, &mut disc_rx).await;
         assert_eq!(state.protected.as_deref(), Some("snap-real"));
         assert!(sink
@@ -3752,7 +3798,9 @@ mod tests {
             .iter()
             .any(|u| matches!(u, UiUpdate::Protected(id) if id == "snap-real")));
 
-        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), true));
+        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), true, false));
+        assert!(!state.snapshots.is_empty());
+        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), true, true));
         drain_all(&mut state, &mut disc_rx).await;
         assert!(state.snapshots.is_empty());
     }
@@ -4514,7 +4562,8 @@ mod tests {
             .contains("Old files are backed up first and can be restored with Undo."));
 
         // Gate check: Execute is ignored if closed == false.
-        state.handle_command(ControllerCommand::Execute(false, false));
+        let rev = state.review_revision;
+        state.handle_command(ControllerCommand::Execute(false, false, rev));
         assert!(state.executing.is_none());
 
         // Including Mods requires Modrinth consent + non-Vanilla source loader.
@@ -4534,6 +4583,477 @@ mod tests {
         assert!(sink.take().iter().any(|u| matches!(
             u,
             UiUpdate::Error(Some(msg)) if msg.contains("Modrinth hash notice")
+        )));
+    }
+
+    #[tokio::test]
+    async fn audit_execute_requires_safety_gate_retains_plan_and_invalidates_on_toggle() {
+        use carryover_types::{Action, ActionKind, ConflictPolicy, Destination, PlanRequest};
+
+        struct AuditExecEngine {
+            issued: Plan,
+            submitted: Mutex<Vec<EngineCommand>>,
+        }
+
+        impl Engine for AuditExecEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                self.submitted.lock().unwrap().push(command.clone());
+                let (tx, rx) = mpsc::channel(8);
+                match command {
+                    EngineCommand::Plan(_) => {
+                        let _ = tx.try_send(Event::PlanReady(self.issued.clone()));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::Execute { plan, .. } => {
+                        let _ = tx.try_send(Event::Started {
+                            operation_id: "op-exec".into(),
+                            total_actions: plan.actions.len() as u64,
+                            total_bytes: 2048,
+                        });
+                        let _ = tx.try_send(Event::Report(Report {
+                            completed: vec![],
+                            failed: vec![],
+                            snapshot_id: Some("snap-1".into()),
+                            resolved_destinations: Default::default(),
+                        }));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    _ => {
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                }
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("src");
+        let dst_dir = tmp.path().join("dst");
+        std::fs::create_dir_all(src_dir.join("mods")).unwrap();
+        std::fs::create_dir_all(dst_dir.join("mods")).unwrap();
+        let src = Instance {
+            id: "src".into(),
+            name: "Src".into(),
+            root: src_dir,
+            launcher: Launcher::Folder,
+            loader: Loader::Vanilla,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            },
+        };
+        let dst = Instance {
+            id: "dst".into(),
+            name: "Dst".into(),
+            root: dst_dir.clone(),
+            launcher: Launcher::Folder,
+            loader: Loader::Vanilla,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            },
+        };
+        let issued = Plan {
+            fingerprint: "engine-retained-fp".into(),
+            request: PlanRequest {
+                from: "src".into(),
+                to: Destination::Existing("dst".into()),
+                target_version: Some(McVersion {
+                    release: "1.21.4".into(),
+                    data_version: Some(4189),
+                }),
+                conflict_policy: ConflictPolicy::Overwrite,
+                include: vec![Category::Options, Category::Servers],
+                mod_selection: None,
+            },
+            actions: vec![
+                Action {
+                    id: "Options:options.txt".into(),
+                    kind: ActionKind::Copy,
+                    source: "options.txt".into(),
+                    destination: "options.txt".into(),
+                    category: Category::Options,
+                    size_bytes: 1024,
+                    selected: true,
+                },
+                Action {
+                    id: "Servers:servers.dat".into(),
+                    kind: ActionKind::Copy,
+                    source: "servers.dat".into(),
+                    destination: "servers.dat".into(),
+                    category: Category::Servers,
+                    size_bytes: 1024,
+                    selected: true,
+                },
+            ],
+            warnings: vec![Warning::ReviewCompatibility {
+                category: Category::Options,
+                entry: Some("options.txt".into()),
+            }],
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let disc = vec![src, dst];
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(RealEngine::new(Vec::new()).unwrap()),
+            sink.clone(),
+            Arc::new(move || disc.clone()),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let engine = Arc::new(AuditExecEngine {
+            issued: issued.clone(),
+            submitted: Mutex::new(Vec::new()),
+        });
+        state.swap_engine(engine.clone());
+
+        sink.take();
+        state.handle_command(ControllerCommand::Plan(
+            MigrationDraft {
+                source: "src".into(),
+                destination: "dst".into(),
+                target: "1.21.4".into(),
+                policy: 0,
+                ..Default::default()
+            },
+            vec![Category::Options, Category::Servers],
+        ));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let initial_review = sink
+            .take()
+            .into_iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Review(Some(v)) => Some(v),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(initial_review.root, review::path(&dst_dir));
+
+        // Verify Slint UI resets confirm_run when selection changes after opening the gate.
+        let ui = crate::MainWindow::new().unwrap();
+        review::apply(&ui, Some(initial_review.clone()));
+        assert_eq!(ui.get_run_path(), review::path(&dst_dir));
+        ui.set_confirm_run(true);
+
+        // User had opened gate at revision_before_toggle, then toggled an action:
+        let stale_rev = state.review_revision;
+        state.handle_command(ControllerCommand::ToggleAction(
+            "Servers:servers.dat".into(),
+        ));
+        let toggled_review = sink
+            .take()
+            .into_iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Review(Some(v)) => Some(v),
+                _ => None,
+            })
+            .unwrap();
+        review::apply(&ui, Some(toggled_review));
+        assert!(!ui.get_confirm_run());
+
+        // 1. Stale gate revision rejected even if closed == true.
+        state.handle_command(ControllerCommand::Execute(false, true, stale_rev));
+        assert!(state.executing.is_none());
+
+        // 2. Unticked checkbox rejected even with fresh revision.
+        let current_rev = state.review_revision;
+        state.handle_command(ControllerCommand::Execute(false, false, current_rev));
+        assert!(state.executing.is_none());
+
+        // 3. Missing destination path (e.g. removed from instances) rejected.
+        let saved_instances = state.instances.clone();
+        state.instances.clear();
+        state.handle_command(ControllerCommand::Execute(false, true, current_rev));
+        assert!(state.executing.is_none());
+        state.instances = saved_instances;
+
+        // 4. Completing safety gate executes the retained engine-issued plan verbatim (only selected updated).
+        state.handle_command(ControllerCommand::Execute(false, true, current_rev));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let executed_plan = engine
+            .submitted
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|cmd| match cmd {
+                EngineCommand::Execute { plan, .. } => Some(plan.clone()),
+                _ => None,
+            })
+            .expect("EngineCommand::Execute must be submitted after completing gate");
+        assert_eq!(executed_plan.fingerprint, issued.fingerprint);
+        assert_eq!(executed_plan.request, issued.request);
+        assert_eq!(executed_plan.warnings, issued.warnings);
+        assert_eq!(executed_plan.actions.len(), issued.actions.len());
+        assert_eq!(executed_plan.actions[0], issued.actions[0]);
+        assert_eq!(executed_plan.actions[1].id, issued.actions[1].id);
+        assert!(!executed_plan.actions[1].selected);
+    }
+
+    #[tokio::test]
+    async fn audit_undo_requires_safety_gate_and_snapshot_path() {
+        struct AuditUndoEngine {
+            submitted: Mutex<Vec<EngineCommand>>,
+        }
+
+        impl Engine for AuditUndoEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                self.submitted.lock().unwrap().push(command.clone());
+                let (tx, rx) = mpsc::channel(8);
+                match command {
+                    EngineCommand::ListSnapshots => {
+                        let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
+                            id: "snap-audit".into(),
+                            name: "dst".into(),
+                            created_at_unix_secs: 1_700_000_000,
+                            completed_count: 1,
+                            failed_count: 0,
+                            backup_bytes: 128,
+                            written_bytes: 128,
+                            can_undo: true,
+                        }]));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::Undo { snapshot_id } => {
+                        let _ = tx.try_send(Event::Started {
+                            operation_id: "op-undo".into(),
+                            total_actions: 1,
+                            total_bytes: 128,
+                        });
+                        let _ = tx.try_send(Event::Report(Report {
+                            completed: vec!["a".into()],
+                            failed: vec![],
+                            snapshot_id: Some(snapshot_id),
+                            resolved_destinations: Default::default(),
+                        }));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    _ => {
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                }
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dst_dir = tmp.path().join("dst");
+        std::fs::create_dir_all(dst_dir.join("mods")).unwrap();
+        let dst = Instance {
+            id: "dst".into(),
+            name: "Dst".into(),
+            root: dst_dir.clone(),
+            launcher: Launcher::Folder,
+            loader: Loader::Vanilla,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: None,
+            },
+        };
+        let sink = Arc::new(RecordingSink::new());
+        let disc = vec![dst];
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(RealEngine::new(Vec::new()).unwrap()),
+            sink.clone(),
+            Arc::new(move || disc.clone()),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let engine = Arc::new(AuditUndoEngine {
+            submitted: Mutex::new(Vec::new()),
+        });
+        state.swap_engine(engine.clone());
+        sink.take();
+        state.handle_command(ControllerCommand::RefreshSnapshots);
+        drain_all(&mut state, &mut disc_rx).await;
+        // Spawn blocking backups::rows resolves the exact path onto SnapshotRow.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        while let Ok(u) = disc_rx.try_recv() {
+            let _ = u;
+        }
+        let rows = sink
+            .take()
+            .into_iter()
+            .find_map(|u| match u {
+                UiUpdate::Snapshots(_, rows) => Some(rows),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(rows[0].path, review::path(&dst_dir));
+
+        // 1. Unticked safety gate rejected.
+        state.handle_command(ControllerCommand::Undo("snap-audit".into(), false));
+        assert!(state.executing.is_none());
+
+        // 2. Empty snapshot path rejected.
+        state.snapshots[0].name.clear();
+        state.instances.clear();
+        state.handle_command(ControllerCommand::Undo("snap-audit".into(), true));
+        assert!(state.executing.is_none());
+
+        // 3. Unknown snapshot or can_undo == false rejected.
+        state.snapshots[0].name = "dst".into();
+        state.snapshots[0].can_undo = false;
+        state.handle_command(ControllerCommand::Undo("snap-audit".into(), true));
+        assert!(state.executing.is_none());
+        state.handle_command(ControllerCommand::Undo("missing".into(), true));
+        assert!(state.executing.is_none());
+
+        // 4. Ticked gate + valid snapshot submits Undo.
+        state.snapshots[0].can_undo = true;
+        state.handle_command(ControllerCommand::Undo("snap-audit".into(), true));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert!(engine
+            .submitted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, EngineCommand::Undo { snapshot_id } if snapshot_id == "snap-audit")));
+    }
+
+    #[tokio::test]
+    async fn audit_delete_snapshot_requires_safety_gate_and_force_confirmation() {
+        struct AuditDeleteEngine {
+            submitted: Mutex<Vec<EngineCommand>>,
+        }
+
+        impl Engine for AuditDeleteEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                self.submitted.lock().unwrap().push(command.clone());
+                let (tx, rx) = mpsc::channel(8);
+                match command {
+                    EngineCommand::ListSnapshots => {
+                        let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
+                            id: "snap-del".into(),
+                            name: "dst".into(),
+                            created_at_unix_secs: 1_700_000_000,
+                            completed_count: 1,
+                            failed_count: 0,
+                            backup_bytes: 128,
+                            written_bytes: 128,
+                            can_undo: true,
+                        }]));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::DeleteSnapshot { force: false, .. } => {
+                        let _ = tx.try_send(Event::Error(EngineError::Failed(
+                            "snapshot has outstanding changes".into(),
+                        )));
+                    }
+                    EngineCommand::DeleteSnapshot { force: true, .. } => {
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    _ => {
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                }
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dst_dir = tmp.path().join("dst");
+        std::fs::create_dir_all(dst_dir.join("mods")).unwrap();
+        let dst = Instance {
+            id: "dst".into(),
+            name: "Dst".into(),
+            root: dst_dir,
+            launcher: Launcher::Folder,
+            loader: Loader::Vanilla,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: None,
+            },
+        };
+        let sink = Arc::new(RecordingSink::new());
+        let disc = vec![dst];
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(RealEngine::new(Vec::new()).unwrap()),
+            sink,
+            Arc::new(move || disc.clone()),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let engine = Arc::new(AuditDeleteEngine {
+            submitted: Mutex::new(Vec::new()),
+        });
+        state.swap_engine(engine.clone());
+        state.handle_command(ControllerCommand::RefreshSnapshots);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        // 1. Unticked gate rejected.
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-del".into(),
+            false,
+            false,
+        ));
+        assert!(!engine
+            .submitted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, EngineCommand::DeleteSnapshot { .. })));
+
+        // 2. Force delete rejected before protection flag is earned.
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-del".into(),
+            true,
+            true,
+        ));
+        assert!(!engine
+            .submitted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, EngineCommand::DeleteSnapshot { .. })));
+
+        // 3. Unknown snapshot rejected.
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "missing".into(),
+            false,
+            true,
+        ));
+        assert!(!engine
+            .submitted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, EngineCommand::DeleteSnapshot { .. })));
+
+        // 4. First delete with closed=true hits protection; unticked force=true is still rejected; ticked force=true deletes.
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-del".into(),
+            false,
+            true,
+        ));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(state.protected.as_deref(), Some("snap-del"));
+
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-del".into(),
+            true,
+            false,
+        ));
+        assert!(!engine.submitted.lock().unwrap().iter().any(|c| matches!(
+            c,
+            EngineCommand::DeleteSnapshot { force: true, .. }
+        )));
+
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-del".into(),
+            true,
+            true,
+        ));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert!(engine.submitted.lock().unwrap().iter().any(|c| matches!(
+            c,
+            EngineCommand::DeleteSnapshot { snapshot_id, force: true } if snapshot_id == "snap-del"
         )));
     }
 }
