@@ -194,6 +194,7 @@ struct WorkerState {
     active_receivers: HashMap<OpId, ActiveOperation>,
     planning: Option<OpId>,
     plan: Option<Plan>,
+    review_mods: Vec<ModInfo>,
     plan_warnings: Vec<Warning>,
     executing: Option<OpId>,
     run_engine: Option<Arc<dyn Engine>>,
@@ -256,6 +257,7 @@ impl WorkerState {
             active_receivers: HashMap::new(),
             planning: None,
             plan: None,
+            review_mods: vec![],
             plan_warnings: Vec::new(),
             executing: None,
             run_engine: None,
@@ -968,15 +970,20 @@ impl WorkerState {
     }
 
     fn emit_review(&self) {
-        let view = self
-            .plan
-            .as_ref()
-            .map(|p| Box::new(review::build(p, &self.plan_warnings, &self.instances)));
+        let view = self.plan.as_ref().map(|p| {
+            Box::new(review::build(
+                p,
+                &self.plan_warnings,
+                &self.instances,
+                &self.review_mods,
+            ))
+        });
         self.sink.dispatch(UiUpdate::Review(view));
     }
 
     fn clear_review(&mut self) {
         self.plan = None;
+        self.review_mods.clear();
         self.plan_warnings.clear();
         self.emit_review();
     }
@@ -1027,12 +1034,8 @@ impl WorkerState {
                 }
             }
             ControllerCommand::ToggleAction(id) => {
-                if let Some(action) = self.plan.as_mut().and_then(|p| {
-                    p.actions
-                        .iter_mut()
-                        .find(|a| a.id == id && a.kind != ActionKind::Skip)
-                }) {
-                    action.selected = !action.selected;
+                if let Some(plan) = self.plan.as_mut() {
+                    review::toggle(plan, &id);
                     self.emit_review();
                 }
             }
@@ -1079,6 +1082,10 @@ impl WorkerState {
                     || self.planning.is_some()
                     || self.executing.is_some()
                 {
+                    return;
+                }
+                if self.plan.as_ref().is_some_and(|p| !review::valid(p)) {
+                    self.report_error(EngineError::Failed(review::UNSAFE.into()));
                     return;
                 }
                 if !self.plan.as_ref().is_some_and(|p| {
@@ -1305,6 +1312,7 @@ impl WorkerState {
             ControllerCommand::UpdateSelected => {
                 if self.planning.is_none() && self.executing.is_none() && self.plan.is_none() {
                     if let Some(request) = self.update_request() {
+                        self.review_mods = self.mods.clone();
                         self.plan_warnings.clear();
                         self.planning =
                             Some(self.submit(OpKind::Plan, EngineCommand::Plan(request)));
@@ -1385,6 +1393,11 @@ impl WorkerState {
                 if self.current_screen == Screen::Mods && self.data_source == DataSource::MyFolders
                 {
                     self.handle_command(ControllerCommand::Navigate(Screen::Migrate));
+                }
+                if !review::valid(&plan) {
+                    self.clear_review();
+                    self.report_error(EngineError::Failed(review::UNSAFE.into()));
+                    return;
                 }
                 self.plan = Some(plan);
                 self.emit_review();
@@ -2113,7 +2126,7 @@ mod tests {
         assert_eq!(expected.warnings.len(), 4);
         let mut streamed = state.plan_warnings.clone();
         streamed.extend([Warning::GameRunning, Warning::GameRunning]);
-        let view = review::build(&expected, &streamed, &state.instances);
+        let view = review::build(&expected, &streamed, &state.instances, &[]);
         assert_eq!(view.warnings.len(), 5);
         assert_eq!(view.warnings.iter().filter(|w| w.urgent).count(), 2);
         assert_eq!((view.count, view.replacements), (3, 2));
@@ -2126,12 +2139,12 @@ mod tests {
         ));
         expected.actions[1].selected = false;
         assert_eq!(state.plan.as_ref(), Some(&expected));
-        let view = review::build(&expected, &[], &state.instances);
+        let view = review::build(&expected, &[], &state.instances, &[]);
         assert_eq!((view.count, view.replacements), (2, 1));
         expected.actions[1].kind = ActionKind::Delete;
         expected.actions[1].selected = true;
         assert_eq!(
-            review::build(&expected, &[], &state.instances).replacements,
+            review::build(&expected, &[], &state.instances, &[]).replacements,
             2
         );
         state.handle_command(ControllerCommand::Execute(true));
@@ -2151,7 +2164,7 @@ mod tests {
             action_id: "world".into(),
             relative_path: "saves/link".into(),
         };
-        let view = review::build(&expected, &[link], &state.instances);
+        let view = review::build(&expected, &[link], &state.instances, &[]);
         let warning = view.warnings.last().unwrap();
         assert!(!warning.urgent);
         assert_eq!(

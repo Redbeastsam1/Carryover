@@ -61,6 +61,7 @@ export component MainWindow inherits Window {
     in property <[string]> sources;
     in property <[string]> destinations;
     in property <[CategoryItem]> categories;
+    in property <bool> includes-mods;
     in property <int> category-count;
     in property <bool> real-planning-available;
     in property <bool> planning;
@@ -352,6 +353,7 @@ export component MainWindow inherits Window {
                     sources: root.sources;
                     destinations: root.destinations;
                     categories: root.categories;
+                    includes-mods: root.includes-mods;
                     category-count: root.category-count;
                     busy: root.planning;
                     executing: root.executing;

@@ -14,6 +14,7 @@ export component MigrateScreen inherits Rectangle {
     in property <[string]> sources;
     in property <[string]> destinations;
     in property <[CategoryItem]> categories;
+    in property <bool> includes-mods;
     in property <int> category-count;
     in property <bool> available;
     in property <bool> busy;
@@ -106,7 +107,7 @@ export component MigrateScreen inherits Rectangle {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "If a file already exists"; }
-                        policy := ComboBox { model: ["Overwrite", "Skip", "Keep both"]; current-index: 2; height: Metrics.button-height; }
+                        policy := ComboBox { model: root.includes-mods ? ["Overwrite", "Skip"] : ["Overwrite", "Skip", "Keep both"]; current-index: 0; height: Metrics.button-height; }
                     }
                 }
             }

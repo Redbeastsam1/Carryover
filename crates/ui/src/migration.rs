@@ -92,6 +92,12 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
         if let Some(mut item) = model.row_data(index as usize) {
             item.checked = !item.checked;
             model.set_row_data(index as usize, item);
+            ui.set_includes_mods(
+                model
+                    .iter()
+                    .zip(CATEGORIES.iter())
+                    .any(|(item, c)| item.checked && c.0 == Category::Mods),
+            );
             ui.set_category_count(model.iter().filter(|i| i.checked).count() as i32);
         }
     });
@@ -163,6 +169,9 @@ pub fn request(
         }
         Destination::Existing(dest.id.clone())
     };
+    if draft.policy == 2 && include.contains(&Category::Mods) {
+        return Err(EngineError::InvalidPlan);
+    }
     Ok(PlanRequest {
         from: from.id.clone(),
         to,

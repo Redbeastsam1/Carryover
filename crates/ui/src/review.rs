@@ -87,7 +87,81 @@ fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
     }
 }
 
-pub fn build(plan: &Plan, stream: &[Warning], instances: &[Instance]) -> Review {
+pub const UNSAFE: &str = "This update plan can't be reviewed safely";
+
+pub fn inplace(plan: &Plan) -> bool {
+    matches!(&plan.request.to,Destination::Existing(id) if id==&plan.request.from)
+        && plan.request.include == [Category::Mods]
+}
+
+pub fn valid(plan: &Plan) -> bool {
+    let mut ids = HashSet::new();
+    if plan
+        .actions
+        .iter()
+        .any(|a| !ids.insert(&a.id) || (a.kind == ActionKind::Skip && a.selected))
+    {
+        return false;
+    }
+    let mut actions = plan.actions.iter();
+    while let Some(a) = actions.next() {
+        if a.kind == ActionKind::Delete {
+            return false;
+        }
+        if !inplace(plan) {
+            continue;
+        }
+        if a.category != Category::Mods {
+            return false;
+        }
+        match a.kind {
+            ActionKind::Skip => continue,
+            ActionKind::Download { .. }
+                if a.source.file_name().is_some() && a.destination.file_name().is_some() => {}
+            _ => return false,
+        }
+        if a.source.as_os_str() != a.destination.as_os_str()
+            && !actions.next().is_some_and(|d| {
+                d.kind == ActionKind::Delete
+                    && d.category == Category::Mods
+                    && d.source.as_os_str().is_empty()
+                    && d.destination.as_os_str() == a.source.as_os_str()
+                    && d.selected == a.selected
+            })
+        {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn toggle(plan: &mut Plan, id: &str) {
+    if !valid(plan) {
+        return;
+    }
+    if let Some(i) = plan
+        .actions
+        .iter()
+        .position(|a| a.id == id && !matches!(a.kind, ActionKind::Skip | ActionKind::Delete))
+    {
+        let checked = !plan.actions[i].selected;
+        plan.actions[i].selected = checked;
+        if let Some(d) = plan
+            .actions
+            .get_mut(i + 1)
+            .filter(|d| d.kind == ActionKind::Delete)
+        {
+            d.selected = checked
+        }
+    }
+}
+
+pub fn build(
+    plan: &Plan,
+    stream: &[Warning],
+    instances: &[Instance],
+    mods: &[carryover_types::ModInfo],
+) -> Review {
     let name = |id: &str| {
         instances
             .iter()
@@ -119,6 +193,31 @@ pub fn build(plan: &Plan, stream: &[Warning], instances: &[Instance]) -> Review 
         .filter(|c| groups.insert(*c))
     {
         for (index, a) in plan.actions.iter().filter(|a| a.category == c).enumerate() {
+            if inplace(plan) && a.kind == ActionKind::Delete {
+                continue;
+            }
+            let title = if let ActionKind::Download {
+                project_id,
+                version_id,
+                ..
+            } = &a.kind
+            {
+                mods.iter().find_map(|m| match &m.status {
+                    carryover_types::UpdateStatus::Available {
+                        version,
+                        version_id: id,
+                        ..
+                    } if id == version_id
+                        && m.project_id.as_ref() == Some(project_id)
+                        && a.source.file_name() == Some(m.file_name.as_ref()) =>
+                    {
+                        Some(format!("{} {} → {}", m.name, m.installed, version))
+                    }
+                    _ => None,
+                })
+            } else {
+                None
+            };
             let kind = match a.kind {
                 ActionKind::Copy => "Copy",
                 ActionKind::Overwrite => "Overwrite",
@@ -129,14 +228,17 @@ pub fn build(plan: &Plan, stream: &[Warning], instances: &[Instance]) -> Review 
                 ActionKind::Delete => "Delete",
                 ActionKind::WriteFile { .. } => "WriteFile",
             };
-            let replaces = matches!(a.kind, ActionKind::Overwrite | ActionKind::Delete);
+            let replaces = (inplace(plan) && matches!(a.kind, ActionKind::Download { .. }))
+                || matches!(a.kind, ActionKind::Overwrite | ActionKind::Delete);
             if a.selected {
                 count += 1;
                 bytes += u128::from(a.size_bytes);
                 replacements += i32::from(replaces);
             }
             actions.push(ReviewAction {
-                group: if index == 0 {
+                group: if let Some(title) = title {
+                    title.into()
+                } else if index == 0 {
                     category(c).into()
                 } else {
                     Default::default()
