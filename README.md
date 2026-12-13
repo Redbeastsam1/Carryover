@@ -1,8 +1,10 @@
 # Carryover
 
 A Rust 2021 workspace for a Minecraft mod updater and data migration app.
-Use `real-mods` for read-only checks of installed jars against Modrinth.
-RealEngine can plan and apply mod updates, list snapshots and undo changes.
+Use `carryover mods` for read-only checks of installed jars against Modrinth
+and `carryover versions` for cached Mojang release/snapshot listing.
+RealEngine can plan and apply mod updates, detect categories, list snapshots
+and undo changes.
 Real plans can combine worlds, servers, options, mod configs, resource packs,
 shader packs, screenshots and mods in one snapshot. In-place updates remain
 mods-only. See the [Stage 3 handoff](STAGE-3.md) for rules and limits and the
@@ -18,28 +20,28 @@ pkg-config and libfontconfig1-dev. The Slint window requires a desktop session.
 cargo build --workspace
 cargo test --workspace
 cargo run -p carryover-cli -- instances
-cargo run -p carryover-cli -- mods prism
-cargo run -p carryover-cli -- plan --from prism --to vanilla --include worlds,options,xaero
-cargo run -p carryover-cli -- run
+cargo run -p carryover-cli -- versions
+cargo run -p carryover-cli -- mods <instance-id>
+cargo run -p carryover-cli -- plan --from <source-id> --to <target-id> --include worlds,options
+cargo run -p carryover-cli -- run --plan '<json>'
 cargo run -p ui
 ```
 
-For a live check, supply the game directory containing `mods/`. The client
-sends hashes and loader/version filters to Modrinth. Files stay local.
+For a live check of a specific folder, supply the game directory containing `mods/`.
+The client sends hashes and loader/version filters to Modrinth. Files stay local.
 Omit `--target` to check against `--mc`.
 
 ```sh
-cargo run -p carryover-cli -- real-mods --path "/path/to/game" --loader fabric --mc 1.20.1 --target 1.21.1
+cargo run -p carryover-cli -- mods --path "/path/to/game" --loader fabric --mc 1.20.1 --target 1.21.1
 ```
 
-The mock CLI accepts instance IDs prism, vanilla and folder. Categories use snake_case:
+The CLI runs all commands (`instances`, `versions`, `mods`, `plan`, `run`) against
+`RealEngine` (`launchers::discover()`). Categories use snake_case:
 worlds, servers, options, mod_configs, resource_packs, shader_packs, xaero,
 litematica, schematics, screenshots and mods. The CLI package is carryover-cli and the
-binary remains carryover. CLI planning selects an existing instance, its
-version and the Overwrite conflict policy. Bare run simulates a built-in demo.
-For a custom simulation, capture stdout, review the JSON and set selected
-to false on unwanted actions. Supply the entire edited JSON as one argument
-to `carryover run --plan '<json>'`. Warnings go to stderr.
+binary remains carryover. For execution, capture `plan` stdout, review the JSON
+and set `selected` to false on unwanted actions. Supply the entire edited JSON as
+one argument to `carryover run --plan '<json>'`. Warnings go to stderr.
 
 ## Architecture
 
@@ -47,7 +49,8 @@ to `carryover run --plan '<json>'`. Warnings go to stderr.
   thiserror for typed errors. It has no I/O. Paths stay as std PathBuf.
   JSON supports Unicode including Windows paths. Unrepresentable native
   names fail serialization instead of being silently changed.
-- engine exposes Engine, RealEngine and MockEngine. Tokio drives asynchronous commands
+- engine exposes `Engine` and `RealEngine`, with `MockEngine` gated behind the
+  opt-in `mock` Cargo feature (off by default). Tokio drives asynchronous commands
   and bounded event queues. Tracing supplies optional diagnostics.
 - ui uses Slint with winit and software rendering. A worker owns the runtime
   and posts results to Slint through a weak handle. cli uses clap for argument
@@ -135,11 +138,27 @@ Use a fresh ListSnapshots request after the worker releases the store lock.
 A process crash cannot deliver events. The [recovery rules](STAGE-1.md#manifest-recovery)
 explain which changes undo can recover.
 
-## Shared contract v0.5
+## Shared contract v0.6
 
-[carryover-types 0.5.0](crates/types/src/lib.rs) changes the JSON format.
-Regenerate earlier plans. The foundation handoff describes the original v0.1 API.
-The following capabilities are
+[carryover-types 0.6.0](crates/types/src/lib.rs) preserves v0.5 JSON compatibility
+with serde defaults and adds:
+
+- `EngineCommand::ListMinecraftVersions` returns `Event::MinecraftVersions(Vec<MinecraftVersionInfo>)`
+  (`McVersion` plus `VersionKind::Release` / `VersionKind::Snapshot`). `RealEngine`
+  fetches Mojang's official `version_manifest_v2.json` from `piston-meta.mojang.com`
+  (HTTPS only, no redirects, 30s timeout, 16 MiB cap), caches it on disk with a
+  24-hour TTL, works offline from cache, and falls back to known instance versions.
+  Verified `DataVersion`s come from the curated release table and the user's own
+  `saves/*/level.dat` (`Data.Version.Name -> DataVersion`); unverified releases remain `None`.
+- `EngineCommand::Detect { instance }` returns `Event::Detected(Vec<DetectedCategory>)`
+  with per-category `entries`, `files` and `bytes` counts; categories with nothing
+  found are omitted.
+- `Warning::ReviewCompatibility` gains `entry: Option<String>` (serde default `None`)
+  identifying the world folder name, config path relative to `config/`, option file,
+  or mod archive name. Per-entry warnings are capped at `50` per category, with one
+  category-level `entry: None` warning emitted for any remaining entries.
+
+The foundation handoff describes the original v0.1 API. The following capabilities are
 available through the engine API even when there is no CLI or UI control.
 
 - Construct `MockEngine::default()` once per session. Clones share settings.

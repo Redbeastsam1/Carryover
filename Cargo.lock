@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "carryover-types"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2864,6 +2864,7 @@ dependencies = [
  "fastnbt",
  "flate2",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
@@ -3723,10 +3724,13 @@ name = "providers"
 version = "0.1.0"
 dependencies = [
  "carryover-types",
+ "directories",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
