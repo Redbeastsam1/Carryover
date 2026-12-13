@@ -211,6 +211,9 @@ pub struct PlanRequest {
     /// Applies only to Category::Mods. None means all, Some([]) means none.
     #[serde(default)]
     pub mod_selection: Option<Vec<ModSelection>>,
+    /// Applies only to Category::Xaero. Maps `Multiplayer_<old>` folder keys to `Multiplayer_<new>`.
+    #[serde(default)]
+    pub server_remap: BTreeMap<String, String>,
     pub from: InstanceId,
     pub to: Destination,
     pub target_version: Option<McVersion>,
@@ -403,6 +406,7 @@ mod tests {
             fingerprint: "fixture".into(),
             request: PlanRequest {
                 mod_selection: None,
+                server_remap: BTreeMap::new(),
                 from: "a".into(),
                 to: Destination::Existing("b".into()),
                 target_version: None,
@@ -449,6 +453,7 @@ mod tests {
                 file_name: "地図.jar".into(),
                 project_id: "maps".into(),
             }]),
+            server_remap: BTreeMap::new(),
             from: "prism".into(),
             to: Destination::NewInstance {
                 name: "建築".into(),
@@ -634,5 +639,30 @@ mod tests {
             files: 14,
             bytes: 4096,
         }]));
+    }
+
+    #[test]
+    fn v07_compatibility() {
+        let v06_request: PlanRequest = serde_json::from_str(
+            r#"{"from":"a","to":{"existing":"b"},"target_version":null,"conflict_policy":"overwrite","include":["xaero"]}"#,
+        )
+        .unwrap();
+        assert!(v06_request.server_remap.is_empty());
+        assert_eq!(v06_request.mod_selection, None);
+        round_trip(v06_request);
+
+        let with_remap = EngineCommand::Plan(PlanRequest {
+            mod_selection: None,
+            server_remap: BTreeMap::from([(
+                "Multiplayer_old.example.com_25565".into(),
+                "Multiplayer_new.example.com_25565".into(),
+            )]),
+            from: "prism".into(),
+            to: Destination::Existing("vanilla".into()),
+            target_version: None,
+            conflict_policy: ConflictPolicy::KeepBoth,
+            include: vec![Category::Xaero],
+        });
+        round_trip(with_remap);
     }
 }
