@@ -188,3 +188,43 @@ async fn bounded_retry_and_errors() {
         assert!(pair[1].2 - pair[0].2 >= Duration::from_secs(1 << i));
     }
 }
+
+struct Cdn(std::sync::atomic::AtomicUsize);
+impl Http for Cdn {
+    async fn post(&self, _: &str, _: &str, _: &Value) -> Result<Response, EngineError> {
+        panic!("unexpected metadata lookup")
+    }
+    async fn get(&self, url: &str, agent: &str) -> Result<DownloadResponse, EngineError> {
+        assert!(agent.contains("Carryover/"));
+        let call = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if url.ends_with("timeout") {
+            std::future::pending::<()>().await
+        }
+        Ok(DownloadResponse {
+            status: if call == 0 { 429 } else { 200 },
+            remaining: None,
+            reset_seconds: None,
+            retry_after: Some(3),
+            length: Some(1),
+            body: DownloadBody::Chunks(vec![Ok(vec![7])]),
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn download_rate_gate_and_timeout() {
+    let c = ModrinthClient::new(Cdn(0.into()));
+    let start = Instant::now();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    c.download("https://cdn.modrinth.com/file", tx)
+        .await
+        .unwrap();
+    assert_eq!(rx.recv().await, Some(vec![7]));
+    assert!(start.elapsed() >= Duration::from_secs(3));
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    assert!(c
+        .download("https://cdn.modrinth.com/timeout", tx)
+        .await
+        .is_err());
+    assert!(start.elapsed() >= Duration::from_secs(33));
+}

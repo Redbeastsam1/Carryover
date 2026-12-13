@@ -393,3 +393,48 @@ async fn cancel_during_download_keeps_the_old_file_and_reports() {
     f.undo(r.clone()).await;
     assert_eq!(tree(&f.path("source/mods")), before);
 }
+
+#[tokio::test]
+async fn existing_target_obeys_policy_and_undo_preserves_external_edits() {
+    for policy in [
+        ConflictPolicy::Skip,
+        ConflictPolicy::Overwrite,
+        ConflictPolicy::KeepBoth,
+    ] {
+        let f = Fixture::new("good", &["a"]);
+        let old = f.path("target/mods/a-next.jar");
+        fs::write(&old, b"unrelated").unwrap();
+        let mut req = f.request("target");
+        req.conflict_policy = policy;
+        let p = f.plan(req).await;
+        assert!(p
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::DestinationExists { .. })));
+        let r = f.run(p, false).await;
+        assert!(r.failed.is_empty());
+        if policy == ConflictPolicy::Skip {
+            assert!(r.completed.is_empty());
+            assert_eq!(fs::read(old).unwrap(), b"unrelated");
+            continue;
+        }
+        let resolved = f
+            .path("target")
+            .join(&r.resolved_destinations[&r.completed[0]]);
+        assert_eq!(fs::read(&resolved).unwrap(), DATA);
+        if policy == ConflictPolicy::KeepBoth {
+            assert_ne!(resolved, old);
+            assert_eq!(fs::read(&old).unwrap(), b"unrelated");
+        }
+        fs::write(&resolved, b"edited").unwrap();
+        let events = f
+            .events(EngineCommand::Undo {
+                snapshot_id: r.snapshot_id.unwrap(),
+            })
+            .await;
+        assert!(
+            matches!(events.as_slice(),[..,Event::Report(r),Event::Error(_)] if r.failed[0].kind==FailureKind::UndoConflict)
+        );
+        assert_eq!(fs::read(resolved).unwrap(), b"edited");
+    }
+}
