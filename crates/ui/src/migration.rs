@@ -496,6 +496,59 @@ pub fn request(
 mod tests {
     use super::*;
 
+    fn mapping(old: &str, new: &str) -> RemapRow {
+        RemapRow {
+            old_key: old.into(),
+            new_key: new.into(),
+            error: Default::default(),
+        }
+    }
+
+    #[test]
+    fn remap_requires_portable_multiplayer_keys_on_both_sides() {
+        let old = "Multiplayer_old.example";
+        let new = "Multiplayer_new.example";
+        let at_limit = format!("Multiplayer_{}", "x".repeat(243));
+        let over_limit = format!("{at_limit}x");
+        for invalid in [
+            "",
+            "Singleplayer_world",
+            "Multiplayer_",
+            "CON",
+            "LPT1",
+            "Multiplayer_a/b",
+            r"Multiplayer_a\b",
+            "Multiplayer_a..b",
+            "Multiplayer_a.",
+            "Multiplayer_a ",
+            "Multiplayer_a:b",
+            "Multiplayer_a／b",
+            "Multiplayer_a\u{7}",
+            &over_limit,
+        ] {
+            assert!(
+                remap_request(&[mapping(old, invalid)]).is_err(),
+                "{invalid:?}"
+            );
+            assert!(
+                remap_request(&[mapping(invalid, new)]).is_err(),
+                "{invalid:?}"
+            );
+        }
+        assert!(remap_request(&[mapping(old, &at_limit)]).is_ok());
+        let duplicate_target = remap_errors(&[
+            mapping(old, "Multiplayer_Ｆoo"),
+            mapping("Multiplayer_other", "Multiplayer_foo"),
+        ]);
+        assert!(duplicate_target[0].is_empty());
+        assert!(duplicate_target[1].contains("already used"));
+        assert!(
+            remap_errors(&[mapping(old, new), mapping(old, "Multiplayer_other")])[1]
+                .contains("old key")
+        );
+        assert!(remap_request(&[]).unwrap().is_empty());
+    }
+
     #[test]
     fn prefill_mods_ticks_only_mods_category() {
         let mut items = default_category_items();
@@ -560,6 +613,20 @@ mod tests {
         assert!(!servers.enabled);
         assert!(!servers.checked);
         assert_eq!(servers.details, "Nothing found in this instance");
+
+        for (title, details) in [
+            ("Xaero’s maps", "2 entries · 10 files · 50.0 KB"),
+            ("Litematica", "1 entry · 1 file · 1.0 KB"),
+            ("Schematics", "1 entry · 1 file · 1.0 KB"),
+        ] {
+            let found = items.iter().find(|i| i.title == title).unwrap();
+            assert!(found.found && found.enabled && found.checked);
+            assert_eq!(found.details, details);
+            let (empty, _, _, _) = category_items_from_detected(&[], &items, false);
+            let missing = empty.iter().find(|i| i.title == title).unwrap();
+            assert!(!missing.found && !missing.enabled && !missing.checked);
+            assert_eq!(missing.details, "Nothing found in this instance");
+        }
 
         let mods = items.iter().find(|i| i.title == "Mods").unwrap();
         assert!(mods.found);
@@ -633,6 +700,46 @@ mod tests {
             &[],
         )
         .unwrap();
+        let xaero_only = vec![Category::Xaero];
+        let unchanged = request(
+            draft.clone(),
+            xaero_only.clone(),
+            &instances,
+            &versions,
+            &[],
+        )
+        .unwrap();
+        assert!(unchanged.server_remap.is_empty());
+        let remapped = [mapping(
+            "Multiplayer_old.example",
+            "Multiplayer_new.example",
+        )];
+        assert_eq!(
+            request(
+                draft.clone(),
+                xaero_only.clone(),
+                &instances,
+                &versions,
+                &remapped
+            )
+            .unwrap()
+            .server_remap,
+            [(
+                "Multiplayer_old.example".to_owned(),
+                "Multiplayer_new.example".to_owned()
+            )]
+            .into()
+        );
+        assert!(request(
+            draft.clone(),
+            vec![Category::Options],
+            &instances,
+            &versions,
+            &remapped
+        )
+        .is_err());
+        let invalid = [mapping("Multiplayer_old.example", "")];
+        assert!(request(draft.clone(), xaero_only, &instances, &versions, &invalid).is_err());
         assert_eq!(req.conflict_policy, ConflictPolicy::KeepBoth);
         assert_eq!(
             req.target_version.as_ref().and_then(|v| v.data_version),

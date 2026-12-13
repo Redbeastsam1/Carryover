@@ -11,7 +11,7 @@ The Task 1 read-only audit started at `f001aee` on `feat/ui`. The tag `antigravi
 | Phase 2a | Migrate runs `Detect` for the selected source and displays category counts and sizes, with loading and failure states. |
 | Phase 2b | Combined supported Stage 3 categories, existing and new destinations, richer review with per-entry warnings, config badges, world sizes and safety copy. |
 | Phase 2c | Tagged commits `8f11483`, `b872763`, `0c5ea46`, `4c2d0c0` and `f001aee` add write guards, friendly errors and details export, dialog keyboard handling, the startup snapshot notice and portability fixes. The follow-up audit below records the remaining gaps. |
-| Task 4 | Xaero, Litematica, Schematics and the Xaero server remap editor are deferred until the backend merge is confirmed. |
+| Task 4 | Migrate shows Detect results for Xaero, Litematica and Schematics. Xaero remaps use the same portable key rules as the backend. Review shows per-file schematic warnings, the capped warning summary and category-specific notes. |
 
 ## Architecture
 
@@ -36,7 +36,7 @@ All three command submissions are in `WorkerState::handle_command` in [controlle
 
 | Additional safety rule | Coverage |
 | --- | --- |
-| Only Mods can run in place, at the current Minecraft version. Ticked update selection uses installed filename and project ID. Mods exclude KeepBoth. Deferred categories are blocked. | `phase0_real_mod_update_flow_gates_execution_pairs_delete_and_cancels_cleanly`, `mods_update_allows_same_version_and_blocks_cross_version_with_migrate_prefill`, migration test `request_allows_combined_stage3_categories_and_blocks_keep_both_with_mods`, `phase2_real_stage3_planning_and_execution_across_combined_categories`. |
+| Only Mods can run in place, at the current Minecraft version. Ticked update selection uses installed filename and project ID. Mods exclude KeepBoth. | `phase0_real_mod_update_flow_gates_execution_pairs_delete_and_cancels_cleanly`, `mods_update_allows_same_version_and_blocks_cross_version_with_migrate_prefill`, migration test `request_allows_combined_stage3_categories_and_blocks_keep_both_with_mods`, `phase2_real_stage3_planning_and_execution_across_combined_categories`. |
 | Keep in-place action IDs opaque. Validate adjacency, exact path spelling and matched selection for changed filenames. Reject unsafe plans and ignore a direct toggle of a Delete. | `phase0_real_mod_update_flow_gates_execution_pairs_delete_and_cancels_cleanly`, `phase0_unsafe_update_plan_and_gamerunning_and_new_parent_are_handled`. Cross-instance handling differs as noted below. |
 | Gate hash checks on informed consent and confirmed loader/version. Keep missing folders out of engine discovery and remove folder links without touching their data. | `real_mode_gates_first_check_with_hash_notice_and_formats_unknown_and_file_errors`, `unresolved_loader_or_version_blocks_update_check_until_confirmed`, `settings_restart_keeps_missing_folder_out_of_discovery_until_it_returns`, `add_folder_validates_mods_subfolder_and_remove_keeps_disk_untouched`. |
 | New instances require a configured existing parent. Prism uses the child `.minecraft` game folder. | `phase0_unsafe_update_plan_and_gamerunning_and_new_parent_are_handled`. |
@@ -72,7 +72,7 @@ shot_dir="$(mktemp -d)"
 CARRYOVER_SHOTS="$shot_dir" cargo test -p ui capture_phase2c -- --ignored
 ```
 
-In [screenshots.rs](src/controller/tests/screenshots.rs), `capture_phase0` covers Mods and its write flow, `capture_phase1` covers empty screens, `capture_phase2a` covers Detect states, `capture_phase2b` covers Migrate review and Progress, and `capture_phase2c` covers the Home notice, Report details and Undo and Delete dialogs. `capture_demo` is the older mock Progress, Report and Backups capture. The Task 1 handoff makes no screen changes.
+In [screenshots.rs](src/controller/tests/screenshots.rs), `capture_phase0` covers Mods and its write flow, `capture_phase1` covers empty screens, `capture_phase2a` covers Detect states, `capture_phase2b` covers Migrate review and Progress, and `capture_phase2c` covers the Home notice, Report details and Undo and Delete dialogs. `capture_phase4` covers the Xaero remap editor, its inline validation and the schematic review in both themes. `capture_demo` is the older mock Progress, Report and Backups capture. The Task 1 handoff makes no screen changes.
 
 Task 1 verification on Linux passed `cargo build -p ui` and the full workspace
 format, Clippy and test command above. The UI suite reported 40 passed and six

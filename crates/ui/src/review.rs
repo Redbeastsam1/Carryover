@@ -431,6 +431,41 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn review_lists_capped_schematic_entries_once_with_overflow() {
+        use carryover_types::{ConflictPolicy, PlanRequest};
+        let warnings: Vec<_> = (1..=50)
+            .map(|i| Warning::ReviewCompatibility {
+                category: Category::Schematics,
+                entry: Some(format!("build-{i:02}.litematic")),
+            })
+            .chain([Warning::ReviewCompatibility {
+                category: Category::Schematics,
+                entry: None,
+            }])
+            .collect();
+        let plan = Plan {
+            fingerprint: "test".into(),
+            request: PlanRequest {
+                from: "source".into(),
+                to: Destination::Existing("destination".into()),
+                include: vec![Category::Schematics, Category::Xaero],
+                target_version: None,
+                mod_selection: None,
+                conflict_policy: ConflictPolicy::Overwrite,
+                server_remap: Default::default(),
+            },
+            actions: Vec::new(),
+            warnings: warnings.clone(),
+        };
+        let view = build(&plan, &warnings, &[], &[]);
+        assert!(view.has_schematics && view.has_xaero);
+        assert_eq!(view.warnings.len(), 51);
+        assert!(view.warnings[0].text.contains("build-01.litematic"));
+        assert!(view.warnings[49].text.contains("build-50.litematic"));
+        assert!(view.warnings[50].text.contains("and others"));
+    }
+
+    #[test]
     fn review_details_warnings_config_badges_world_sizes_and_cross_instance_retire_pairs() {
         let mut plan = Plan {
             fingerprint: "fp-stage3".into(),

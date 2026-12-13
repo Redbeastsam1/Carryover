@@ -1029,3 +1029,127 @@ async fn capture_phase2c() {
 
     ui.hide().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "Requires a Wayland session and Spectacle"]
+async fn capture_phase4() {
+    use carryover_types::{Action, ConflictPolicy, Destination, PlanRequest};
+    use slint::Model;
+
+    let ui = MainWindow::new().unwrap();
+    ui.show().unwrap();
+    let sink = Arc::new(SlintUiSink {
+        window: ui.as_weak(),
+    });
+    let (mut state, mut rx) =
+        test_state_mock(Arc::new(MockEngine::default()), sink, Arc::new(Vec::new));
+    state.handle_command(ControllerCommand::LoadInstances);
+    drain_all(&mut state, &mut rx).await;
+
+    let categories = [Category::Xaero, Category::Litematica, Category::Schematics];
+    let old_key = "Multiplayer_old.example";
+    let new_key = "Multiplayer_new.example";
+    let valid_row = crate::RemapRow {
+        old_key: old_key.into(),
+        new_key: new_key.into(),
+        ..Default::default()
+    };
+    slint::Timer::single_shot(Duration::from_millis(350), || {
+        slint::quit_event_loop().unwrap()
+    });
+    slint::run_event_loop_until_quit().unwrap();
+    ui.set_current_screen(Screen::Migrate);
+    ui.set_migrate_dest_index(1);
+    migration::apply_detect(
+        &ui,
+        MigrateDetectView {
+            source_index: Some(0),
+            loading: false,
+            error: None,
+            error_details: None,
+            categories: categories
+                .iter()
+                .enumerate()
+                .map(|(i, category)| DetectedCategory {
+                    category: *category,
+                    entries: 2 + i as u64,
+                    files: 12 + i as u64,
+                    bytes: 3_100_000 + i as u64 * 800_000,
+                })
+                .collect(),
+            mods_only_default: false,
+        },
+    );
+    migration::set_remap_rows(&ui, vec![valid_row.clone()]);
+    assert!(!ui.get_remap_invalid());
+    capture(&ui, "task4-xaero-remap");
+    migration::set_remap_rows(
+        &ui,
+        vec![crate::RemapRow {
+            new_key: "Multiplayer_new/extra".into(),
+            ..valid_row
+        }],
+    );
+    assert!(ui.get_remap_invalid());
+    assert!(!ui.get_remap_rows().row_data(0).unwrap().error.is_empty());
+    capture(&ui, "task4-xaero-invalid-remap");
+
+    let action_paths = [
+        (
+            Category::Xaero,
+            "XaeroWorldMap/Multiplayer_old.example",
+            "XaeroWorldMap/Multiplayer_new.example",
+        ),
+        (
+            Category::Litematica,
+            "config/litematica.json",
+            "config/litematica.json",
+        ),
+        (
+            Category::Schematics,
+            "schematics/Observatory.litematic",
+            "schematics/Observatory.litematic",
+        ),
+    ];
+    let plan = Plan {
+        fingerprint: "fixture".into(),
+        request: PlanRequest {
+            from: state.instances[0].id.clone(),
+            to: Destination::Existing(state.instances[1].id.clone()),
+            include: categories.to_vec(),
+            conflict_policy: ConflictPolicy::Overwrite,
+            target_version: None,
+            mod_selection: None,
+            server_remap: [(old_key.into(), new_key.into())].into(),
+        },
+        actions: action_paths
+            .into_iter()
+            .enumerate()
+            .map(|(i, (category, source, destination))| Action {
+                id: format!("fixture-{i}"),
+                kind: ActionKind::Copy,
+                category,
+                source: source.into(),
+                destination: destination.into(),
+                size_bytes: 230_000,
+                selected: true,
+            })
+            .collect(),
+        warnings: vec![
+            Warning::ReviewCompatibility {
+                category: Category::Schematics,
+                entry: Some("Observatory.litematic".into()),
+            },
+            Warning::ReviewCompatibility {
+                category: Category::Schematics,
+                entry: Some("Station.schem".into()),
+            },
+        ],
+    };
+    let mut view = review::build(&plan, &[], &state.instances, &[]);
+    let temporary = tempfile::tempdir().unwrap();
+    view.root = review::path(temporary.path());
+    review::apply(&ui, Some(Box::new(view)));
+    capture(&ui, "task4-review");
+    ui.hide().unwrap();
+}
