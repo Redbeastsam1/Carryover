@@ -135,7 +135,7 @@ impl Store {
                 manifest
                     .records
                     .iter()
-                    .any(|r| r.state.needs_undo() && r.restorable(&dst, &snap).is_ok())
+                    .any(|r| r.state.needs_undo() && r.metadata_restorable(&dst, &snap).is_ok())
             });
             summaries.push(SnapshotInfo {
                 id,
@@ -316,5 +316,91 @@ impl Store {
             }
         }
         retry_io(Path::new(id), || dir.remove_dir_all(id)).map_err(failure)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    struct Noop;
+    impl Events for Noop {
+        fn emit(&self, _: Event) {}
+        fn cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    fn inst(id: &str, root: PathBuf) -> Instance {
+        Instance {
+            id: id.into(),
+            name: id.into(),
+            root,
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            },
+        }
+    }
+
+    #[test]
+    fn list_checks_metadata_only_while_undo_verifies_hashes() {
+        let root = tempdir().unwrap();
+        let src = root.path().join("src");
+        let dst = root.path().join("dst");
+        let store_path = root.path().join("store");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("a"), b"hello").unwrap();
+        let instances = [inst("src", src), inst("dst", dst.clone())];
+        let mut plan = Plan {
+            fingerprint: String::new(),
+            request: PlanRequest {
+                from: "src".into(),
+                to: Destination::Existing("dst".into()),
+                include: vec![Category::ResourcePacks],
+                conflict_policy: ConflictPolicy::Overwrite,
+                target_version: None,
+                mod_selection: None,
+                server_remap: Default::default(),
+            },
+            actions: vec![Action {
+                id: "a".into(),
+                category: Category::ResourcePacks,
+                kind: ActionKind::Copy,
+                source: PathBuf::from("a"),
+                destination: PathBuf::from("a"),
+                size_bytes: 5,
+                selected: true,
+            }],
+            warnings: vec![],
+        };
+        plan.fingerprint = fingerprint(&instances, &plan).unwrap();
+
+        let store = Store::at(store_path);
+        let report = store.execute(&instances, &plan, false, &Noop).unwrap();
+        assert_eq!(report.completed, vec!["a"]);
+        let snapshot_id = report.snapshot_id.as_deref().unwrap();
+
+        // Same-length modification does not read or hash contents during list().
+        fs::write(dst.join("a"), b"world").unwrap();
+        let snaps = store.list(&instances).unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].can_undo);
+
+        // Undo rechecks SHA-256 and refuses to overwrite external edits.
+        let undo_report = store.undo(&instances, snapshot_id, &Noop).unwrap();
+        assert!(undo_report.completed.is_empty());
+        assert_eq!(undo_report.failed.len(), 1);
+        assert_eq!(undo_report.failed[0].kind, FailureKind::UndoConflict);
+        assert_eq!(fs::read(dst.join("a")).unwrap(), b"world");
+
+        // Changing byte length flips metadata can_undo to false.
+        fs::write(dst.join("a"), b"longer!").unwrap();
+        let snaps = store.list(&instances).unwrap();
+        assert!(!snaps[0].can_undo);
     }
 }

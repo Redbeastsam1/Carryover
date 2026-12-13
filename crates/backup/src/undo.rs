@@ -1,6 +1,31 @@
 use super::*;
 
+fn metadata_matches(dir: &Dir, path: &Path, expected: Option<&DigestInfo>) -> io::Result<()> {
+    match (inspect(dir, path)?, expected) {
+        (None, None) => Ok(()),
+        (Some(meta), Some(expected)) if meta.is_file() && meta.len() == expected.bytes => Ok(()),
+        _ => Err(bad("conflict: file changed since execution")),
+    }
+}
+
 impl Record {
+    /// Hint-only check for snapshot listing: verifies types and exact byte sizes
+    /// without opening or hashing file payloads. `restore()` always verifies SHA-256.
+    pub(super) fn metadata_restorable(&self, dst: &Dir, snapshot: &Dir) -> io::Result<()> {
+        if self.directory {
+            if !inspect(dst, &self.destination)?.is_some_and(|m| m.is_dir()) {
+                return Err(bad("directory changed"));
+            }
+            return Ok(());
+        }
+        metadata_matches(dst, &self.destination, self.after.as_ref())?;
+        if let Some(path) = &self.backup_file {
+            metadata_matches(snapshot, path, self.before.as_ref())
+                .map_err(|_| bad("missing or damaged backup"))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn restorable(&self, dst: &Dir, snapshot: &Dir) -> io::Result<()> {
         if self.directory {
             if !inspect(dst, &self.destination)?.is_some_and(|m| m.is_dir()) {
