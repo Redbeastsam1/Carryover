@@ -78,3 +78,10 @@ Task 1 verification on Linux passed `cargo build -p ui` and the full workspace
 format, Clippy and test command above. The UI suite reported 40 passed and six
 ignored screenshot tests. The CLI smoke test completed with a temporary home
 and XDG directories. This documentation-only task did not rerun the captures.
+
+Task 3 verification on Linux passed `cargo build -p ui`, the full workspace
+format, Clippy and test command, and the CLI smoke test with a temporary home.
+The workspace run reported 43 passing UI tests. The opt-in `capture_phase2b`
+and `capture_phase2c` tests also passed and produced 18 screenshots at
+1160 × 700. The Phase 2c set includes the Backups state with an unresolved
+destination and disabled Undo and Delete buttons in both themes.
