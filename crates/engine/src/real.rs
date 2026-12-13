@@ -2,8 +2,9 @@
 use super::{Engine, Operation, Operations};
 use carryover_types::*;
 mod planner;
-use providers::{Http, ModrinthClient, Provider, RustlsHttp};
+use providers::{Http, ModrinthClient, MojangClient, Provider, RustlsHttp};
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -13,6 +14,7 @@ use tokio::sync::mpsc::{self, Receiver};
 pub struct RealEngine<H = RustlsHttp> {
     instances: Arc<[Instance]>,
     client: Arc<ModrinthClient<H>>,
+    mojang: Arc<MojangClient<H>>,
     store: Option<backup::Store>,
     ops: Operations,
 }
@@ -21,7 +23,7 @@ impl RealEngine {
     /// Each root must be the game directory containing the mods subdirectory.
     /// Use a Tokio runtime with I/O and time enabled.
     pub fn new(instances: Vec<Instance>) -> Result<Self, EngineError> {
-        Ok(Self::with_http(instances, RustlsHttp::new()?))
+        Ok(Self::from_parts(instances, RustlsHttp::new()?))
     }
 }
 
@@ -51,6 +53,29 @@ impl<H: Http> RealEngine<H> {
         self
     }
 
+    /// Override the Mojang version manifest cache location (for isolated tests).
+    pub fn with_version_cache(mut self, path: Option<PathBuf>) -> Self {
+        let mut next = MojangClient::new(self.client.http().clone()).with_cache_path(path);
+        // Preserve test-safe explicit cache paths cleanly.
+        let _ = &mut next;
+        self.mojang = Arc::new(next);
+        self
+    }
+
+    /// Override the Mojang version manifest cache TTL (for isolated tests).
+    pub fn with_version_cache_ttl(
+        mut self,
+        path: Option<PathBuf>,
+        ttl: std::time::Duration,
+    ) -> Self {
+        self.mojang = Arc::new(
+            MojangClient::new(self.client.http().clone())
+                .with_cache_path(path)
+                .with_ttl(ttl),
+        );
+        self
+    }
+
     /// Read-only helper for hand-built plans. Use a blocking worker on UI paths.
     pub fn fingerprint(&self, plan: &carryover_types::Plan) -> Result<String, EngineError> {
         backup::fingerprint(&self.instances, plan)
@@ -62,15 +87,32 @@ impl<H: Http> RealEngine<H> {
         &self,
         command: EngineCommand,
     ) -> Result<(Event, Vec<PathBuf>), EngineError> {
-        handle(&self.instances, &self.client, command).await
+        handle(&self.instances, &self.client, &self.mojang, command).await
     }
 
     pub fn with_http(instances: Vec<Instance>, http: H) -> Self {
+        let client = Arc::new(ModrinthClient::new(http));
+        let mojang = Arc::new(MojangClient::new(client.http().clone()).with_cache_path(None));
         Self {
             store: None,
             ops: Operations::default(),
             instances: instances.into(),
-            client: Arc::new(ModrinthClient::new(http)),
+            client,
+            mojang,
+        }
+    }
+}
+
+impl RealEngine {
+    fn from_parts(instances: Vec<Instance>, http: RustlsHttp) -> Self {
+        let client = Arc::new(ModrinthClient::new(http));
+        let mojang = Arc::new(MojangClient::new(client.http().clone()));
+        Self {
+            store: None,
+            ops: Operations::default(),
+            instances: instances.into(),
+            client,
+            mojang,
         }
     }
 }
@@ -239,11 +281,12 @@ impl<H: Http> Engine for RealEngine<H> {
             return rx;
         }
         let client = self.client.clone();
+        let mojang = self.mojang.clone();
         tokio::spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                response = handle(&instances, &client, command) => response,
+                response = handle(&instances, &client, &mojang, command) => response,
             };
             let terminal = match result {
                 Ok((event, _)) => {
@@ -270,6 +313,7 @@ impl<H: Http> Engine for RealEngine<H> {
 async fn handle<H: Http>(
     instances: &[Instance],
     client: &ModrinthClient<H>,
+    mojang: &MojangClient<H>,
     command: EngineCommand,
 ) -> Result<(Event, Vec<PathBuf>), EngineError> {
     let (id, target) = match command {
@@ -284,6 +328,55 @@ async fn handle<H: Http>(
                 ),
                 vec![],
             ))
+        }
+        EngineCommand::ListMinecraftVersions => {
+            let list = instances.to_vec();
+            let world_data = tokio::task::spawn_blocking(move || {
+                migrators::worlds::collect_world_data_versions(&list)
+            })
+            .await
+            .map_err(|e| EngineError::Failed(format!("world version scan failed: {e}")))?;
+            let versions = match mojang.fetch_versions().await {
+                Ok(manifest) => providers::resolve_versions(&manifest, &world_data),
+                Err(error) => {
+                    let mut seen = HashSet::new();
+                    let fallback: Vec<MinecraftVersionInfo> = instances
+                        .iter()
+                        .filter(|i| {
+                            i.id != backup::NEW_PARENT
+                                && !i.version.release.is_empty()
+                                && i.version.release != "unknown"
+                        })
+                        .filter(|i| seen.insert(i.version.release.clone()))
+                        .map(|i| MinecraftVersionInfo {
+                            version: McVersion {
+                                release: i.version.release.clone(),
+                                data_version: i.version.data_version.or_else(|| {
+                                    providers::lookup_data_version(&i.version.release, &world_data)
+                                }),
+                            },
+                            kind: VersionKind::Release,
+                        })
+                        .collect();
+                    if fallback.is_empty() {
+                        return Err(error);
+                    }
+                    tracing::warn!(%error, "falling back to known instance versions");
+                    fallback
+                }
+            };
+            return Ok((Event::MinecraftVersions(versions), vec![]));
+        }
+        EngineCommand::Detect { instance } => {
+            let inst = instances
+                .iter()
+                .find(|item| item.id == instance && instance != backup::NEW_PARENT)
+                .cloned()
+                .ok_or(EngineError::UnknownInstance(instance))?;
+            let detected = tokio::task::spawn_blocking(move || migrators::detect_all(&inst))
+                .await
+                .map_err(|e| EngineError::Failed(format!("detect task: {e}")))??;
+            return Ok((Event::Detected(detected), vec![]));
         }
         EngineCommand::Mods { instance } => (instance, None),
         EngineCommand::CheckModUpdates {

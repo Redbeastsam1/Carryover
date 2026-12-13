@@ -281,13 +281,19 @@ fn plan(request: PlanRequest) -> Result<Plan, EngineError> {
                         }
                     }
                     _ => {
-                        warnings.push(Warning::ReviewCompatibility { category });
+                        warnings.push(Warning::ReviewCompatibility {
+                            category,
+                            entry: None,
+                        });
                         ActionKind::Skip
                     }
                 }
             }
             Category::Mods | Category::ModConfigs => {
-                warnings.push(Warning::ReviewCompatibility { category });
+                warnings.push(Warning::ReviewCompatibility {
+                    category,
+                    entry: None,
+                });
                 ActionKind::Skip
             }
             _ => ActionKind::Copy,
@@ -400,6 +406,47 @@ async fn process(
         }
         ListSnapshots if engine.snapshot.load(SeqCst) == 2 => Event::Snapshots(vec![]),
         Instances => Event::Instances(instances()),
+        ListMinecraftVersions => Event::MinecraftVersions(
+            [
+                ("26.4", Some(5136)),
+                ("1.21.4", Some(4189)),
+                ("1.21.1", Some(3955)),
+                ("1.21", Some(3953)),
+                ("1.20.1", Some(3465)),
+            ]
+            .into_iter()
+            .map(|(release, data_version)| MinecraftVersionInfo {
+                version: McVersion {
+                    release: release.into(),
+                    data_version,
+                },
+                kind: VersionKind::Release,
+            })
+            .collect(),
+        ),
+        Detect { instance } => {
+            let _ = lookup(&instance)?;
+            Event::Detected(vec![
+                DetectedCategory {
+                    category: Category::Worlds,
+                    entries: 1,
+                    files: 1,
+                    bytes: 81_000_000,
+                },
+                DetectedCategory {
+                    category: Category::Options,
+                    entries: 1,
+                    files: 1,
+                    bytes: 4_200,
+                },
+                DetectedCategory {
+                    category: Category::Mods,
+                    entries: 3,
+                    files: 3,
+                    bytes: 940_000,
+                },
+            ])
+        }
         Mods { instance } => Event::Mods(mods(&lookup(&instance)?, None)),
         CheckModUpdates {
             instance,

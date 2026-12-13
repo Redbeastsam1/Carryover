@@ -1,5 +1,7 @@
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+pub const MAX_COMPATIBILITY_WARNINGS_PER_CATEGORY: usize = 50;
 
 fn failed(e: impl std::fmt::Display) -> EngineError {
     EngineError::Failed(e.to_string())
@@ -172,6 +174,7 @@ pub(super) async fn plan<H: Http>(
                 _ => {
                     plan.warnings.push(Warning::ReviewCompatibility {
                         category: Category::Mods,
+                        entry: Some(row.file_name.clone()),
                     });
                     plan.actions.push(action);
                     continue;
@@ -238,7 +241,17 @@ pub(super) async fn plan<H: Http>(
                 });
             }
         }
+        let mut target = target;
+        if target.version.data_version.is_none()
+            && !target.version.release.is_empty()
+            && target.version.release != "unknown"
+        {
+            let world_data = migrators::worlds::collect_world_data_versions(&instances);
+            target.version.data_version =
+                providers::lookup_data_version(&target.version.release, &world_data);
+        }
         append_categories(&mut plan, &source, &target, &owners)?;
+        plan.warnings = cap_compatibility_warnings(plan.warnings);
         plan.fingerprint = backup::fingerprint(&instances, &plan)?;
         // Reject a source that changed while the batch requests were in flight.
         // Execute independently rechecks the fingerprint made above.
@@ -273,7 +286,6 @@ fn append_categories(
     let skipped = owners.iter().any(|(_, id)| !selected.contains(id));
     for migrator in migrators::REGISTRY.iter().filter(|m| includes(m.id())) {
         let mut fragment = migrator.plan(source, target, &plan.request)?;
-        let mut warned = false;
         for mut a in fragment.actions {
             let original_id = a.id.clone();
             if a.category == Category::ModConfigs
@@ -315,11 +327,17 @@ fn append_categories(
                         _ => {}
                     }
                 }
-                if !warned {
+                if a.kind != ActionKind::Skip {
+                    let entry = a
+                        .source
+                        .strip_prefix("config")
+                        .unwrap_or(&a.source)
+                        .to_str()
+                        .map(str::to_owned);
                     plan.warnings.push(Warning::ReviewCompatibility {
                         category: Category::ModConfigs,
+                        entry,
                     });
-                    warned = true;
                 }
             }
             if original_id != a.id {
@@ -336,6 +354,35 @@ fn append_categories(
         plan.warnings.extend(fragment.warnings);
     }
     Ok(())
+}
+
+/// Keep at most `MAX_COMPATIBILITY_WARNINGS_PER_CATEGORY` per-entry compatibility
+/// warnings per category, collapsing any excess into one category-level warning (`entry: None`).
+fn cap_compatibility_warnings(warnings: Vec<Warning>) -> Vec<Warning> {
+    let mut counts: HashMap<Category, usize> = HashMap::new();
+    let mut overflowed: HashSet<Category> = HashSet::new();
+    let mut out = Vec::with_capacity(warnings.len());
+    for warning in warnings {
+        if let Warning::ReviewCompatibility {
+            category,
+            entry: Some(_),
+        } = &warning
+        {
+            let count = counts.entry(*category).or_insert(0);
+            if *count < MAX_COMPATIBILITY_WARNINGS_PER_CATEGORY {
+                *count += 1;
+                out.push(warning);
+            } else if overflowed.insert(*category) {
+                out.push(Warning::ReviewCompatibility {
+                    category: *category,
+                    entry: None,
+                });
+            }
+        } else {
+            out.push(warning);
+        }
+    }
+    out
 }
 fn shader_setting(path: &Path) -> bool {
     path == Path::new("config/iris.properties") || path == Path::new("config/oculus.properties")

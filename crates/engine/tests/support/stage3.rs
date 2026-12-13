@@ -111,7 +111,8 @@ async fn every_category_in_one_snapshot() {
         .iter()
         .any(|w| matches!(w,Warning::Downgrade{from,..} if from.data_version==Some(3900))));
     assert!(p.warnings.contains(&Warning::ReviewCompatibility {
-        category: ModConfigs
+        category: ModConfigs,
+        entry: Some("a.toml".into()),
     }));
     assert_eq!(
         p.actions
@@ -156,7 +157,10 @@ async fn unreadable_world_and_long_names_in_new_instance() {
     let p = f.plan(req).await;
     assert_eq!(
         p.warnings,
-        [Warning::ReviewCompatibility { category: Worlds }]
+        [Warning::ReviewCompatibility {
+            category: Worlds,
+            entry: Some("old".into()),
+        }]
     );
     assert!(!f.path("new/fresh").exists());
     let r = f.run(p, false).await;
