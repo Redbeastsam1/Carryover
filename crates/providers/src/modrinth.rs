@@ -306,21 +306,6 @@ impl<H: Http> ModrinthClient<H> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_secondary_file_is_never_offered_as_an_update() {
-        let mut v:Version=serde_json::from_value(json!({"id":"v","project_id":"p","version_number":"1","files":[
-            {"primary":false,"filename":"sources.jar","url":"https://example.invalid","hashes":{"sha512":"a".repeat(128)}}
-        ]})).unwrap();
-        assert_eq!(v.available(), UpdateStatus::Unknown);
-        v.files[0].primary = true;
-        v.files[0].hashes.sha512.clear();
-        assert_eq!(v.available(), UpdateStatus::Unknown);
-    }
-}
-
 pub const MAX_JAR_BYTES: u64 = 256 * 1024 * 1024;
 pub enum DownloadBody {
     Network(reqwest::Response),
@@ -377,7 +362,7 @@ impl<H: Http> ModrinthClient<H> {
     pub async fn download(
         &self,
         url: &str,
-        mut write: impl FnMut(&[u8]) -> std::io::Result<()>,
+        chunks_tx: tokio::sync::mpsc::Sender<Vec<u8>>,
     ) -> Result<(), EngineError> {
         validate_url(url)?;
         let mut next = self.next.lock().await;
@@ -406,18 +391,21 @@ impl<H: Http> ModrinthClient<H> {
                 if received > MAX_JAR_BYTES {
                     return Err(failure("download too large"));
                 }
-                write(bytes).map_err(failure)
+                Ok(())
             };
             tokio::time::timeout(Duration::from_secs(30), async {
                 match response.body {
                     DownloadBody::Network(mut r) => {
                         while let Some(bytes) = r.chunk().await.map_err(failure)? {
                             accept(&bytes)?;
+                            chunks_tx.send(bytes.to_vec()).await.map_err(failure)?;
                         }
                     }
                     DownloadBody::Chunks(chunks) => {
                         for chunk in chunks {
-                            accept(&chunk?)?;
+                            let chunk = chunk?;
+                            accept(&chunk)?;
+                            chunks_tx.send(chunk).await.map_err(failure)?;
                         }
                     }
                 }
@@ -431,5 +419,20 @@ impl<H: Http> ModrinthClient<H> {
             return Ok(());
         }
         Err(failure("rate limited after four attempts"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_secondary_file_is_never_offered_as_an_update() {
+        let mut v:Version=serde_json::from_value(json!({"id":"v","project_id":"p","version_number":"1","files":[
+            {"primary":false,"filename":"sources.jar","url":"https://example.invalid","hashes":{"sha512":"a".repeat(128)}}
+        ]})).unwrap();
+        assert_eq!(v.available(), UpdateStatus::Unknown);
+        v.files[0].primary = true;
+        v.files[0].hashes.sha512.clear();
+        assert_eq!(v.available(), UpdateStatus::Unknown);
     }
 }

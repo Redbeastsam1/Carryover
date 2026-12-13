@@ -1,8 +1,7 @@
 //! Backend for explicitly registered game roots.
 use super::{Engine, Operation, Operations};
-use carryover_types::{
-    EngineCommand, EngineError, Event, Instance, McVersion, ModInfo, UpdateStatus,
-};
+use carryover_types::*;
+mod planner;
 use providers::{Http, ModrinthClient, Provider, RustlsHttp};
 use std::cell::Cell;
 use std::{
@@ -27,6 +26,25 @@ impl RealEngine {
 }
 
 impl<H: Http> RealEngine<H> {
+    /// Grant permission to create new game directories under an existing,
+    /// dedicated parent. Use the same registration again for undo.
+    pub fn with_new_instance_parent(mut self, parent: PathBuf) -> Self {
+        let mut all = self.instances.to_vec();
+        all.push(Instance {
+            id: backup::NEW_PARENT.into(),
+            name: String::new(),
+            root: parent,
+            launcher: Launcher::Folder,
+            loader: Loader::Unknown,
+            version: McVersion {
+                release: String::new(),
+                data_version: None,
+            },
+        });
+        self.instances = all.into();
+        self
+    }
+
     /// Override the trusted app-data store. Use only isolated paths in tests.
     pub fn with_snapshot_store(mut self, store: backup::Store) -> Self {
         self.store = Some(store);
@@ -57,7 +75,8 @@ impl<H: Http> RealEngine<H> {
     }
 }
 
-struct Sink {
+struct Sink<H> {
+    client: Arc<ModrinthClient<H>>,
     tx: mpsc::Sender<Event>,
     op: Operation,
     started: Cell<bool>,
@@ -65,7 +84,29 @@ struct Sink {
     last: Cell<u64>,
     undo: bool,
 }
-impl backup::Events for Sink {
+impl<H: Http> backup::Events for Sink<H> {
+    fn download(
+        &self,
+        url: &str,
+        write: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        // Bound network buffering and keep file writes and blocking event
+        // delivery outside the async runtime.
+        let (tx, mut rx) = mpsc::channel(2);
+        let client = self.client.clone();
+        let url = url.to_owned();
+        let task = tokio::spawn(async move { client.download(&url, tx).await });
+        while let Some(chunk) = rx.blocking_recv() {
+            if let Err(error) = write(&chunk) {
+                task.abort();
+                return Err(error);
+            }
+        }
+        tokio::runtime::Handle::current()
+            .block_on(task)
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)
+    }
     fn start(&self, actions: u64, bytes: u64) {
         if !self.started.replace(true) {
             let _ = self.tx.blocking_send(self.op.start(actions, bytes));
@@ -110,7 +151,7 @@ fn disk_command(
     store: Option<backup::Store>,
     instances: &[Instance],
     command: EngineCommand,
-    sink: &Sink,
+    sink: &Sink<impl Http>,
 ) -> Result<Event, EngineError> {
     let store = match store {
         Some(store) => store,
@@ -150,6 +191,7 @@ impl<H: Http> Engine for RealEngine<H> {
                 | EngineCommand::ListSnapshots
         ) {
             let op = self.ops.register();
+            let client = self.client.clone();
             let store = self.store.clone();
             tokio::task::spawn_blocking(move || {
                 let stream = matches!(
@@ -157,6 +199,7 @@ impl<H: Http> Engine for RealEngine<H> {
                     EngineCommand::Execute { .. } | EngineCommand::Undo { .. }
                 );
                 let sink = Sink {
+                    client,
                     tx,
                     op,
                     started: Cell::default(),
@@ -197,6 +240,13 @@ impl<H: Http> Engine for RealEngine<H> {
             };
             let terminal = match result {
                 Ok((event, _)) => {
+                    if let Event::PlanReady(p) = &event {
+                        for warning in &p.warnings {
+                            if tx.send(Event::Warning(warning.clone())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
                     if tx.send(event).await.is_err() {
                         return;
                     }
@@ -216,12 +266,29 @@ async fn handle<H: Http>(
     command: EngineCommand,
 ) -> Result<(Event, Vec<PathBuf>), EngineError> {
     let (id, target) = match command {
-        EngineCommand::Instances => return Ok((Event::Instances(instances.to_vec()), vec![])),
+        EngineCommand::Instances => {
+            return Ok((
+                Event::Instances(
+                    instances
+                        .iter()
+                        .filter(|i| i.id != backup::NEW_PARENT)
+                        .cloned()
+                        .collect(),
+                ),
+                vec![],
+            ))
+        }
         EngineCommand::Mods { instance } => (instance, None),
         EngineCommand::CheckModUpdates {
             instance,
             target_version,
         } => (instance, Some(target_version)),
+        EngineCommand::Plan(request) if request.include == [Category::Mods] => {
+            return Ok((
+                Event::PlanReady(planner::plan(instances, client, request).await?),
+                vec![],
+            ))
+        }
         EngineCommand::Plan(_) => {
             return Err(EngineError::Failed(
                 "real folder planning is not implemented yet".into(),
@@ -235,7 +302,7 @@ async fn handle<H: Http>(
     };
     let instance = instances
         .iter()
-        .find(|item| item.id == id)
+        .find(|item| item.id == id && id != backup::NEW_PARENT)
         .ok_or(EngineError::UnknownInstance(id))?;
     check(instance, client, target).await
 }
