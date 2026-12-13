@@ -272,13 +272,15 @@ fn append_categories(
         .collect();
     let skipped = owners.iter().any(|(_, id)| !selected.contains(id));
     for migrator in migrators::REGISTRY.iter().filter(|m| includes(m.id())) {
-        let fragment = migrator.plan(source, target, &plan.request)?;
+        let mut fragment = migrator.plan(source, target, &plan.request)?;
         let mut warned = false;
         for mut a in fragment.actions {
+            let original_id = a.id.clone();
             if a.category == Category::ModConfigs
                 && includes(Category::ShaderPacks)
                 && shader_setting(&a.source)
             {
+                fragment.warnings.retain(|w|!matches!(w,Warning::DestinationExists{action_id} if action_id==&original_id));
                 continue;
             }
             if a.category == Category::ModConfigs || shader_setting(&a.source) {
@@ -318,6 +320,15 @@ fn append_categories(
                         category: Category::ModConfigs,
                     });
                     warned = true;
+                }
+            }
+            if original_id != a.id {
+                for warning in &mut fragment.warnings {
+                    if let Warning::DestinationExists { action_id } = warning {
+                        if *action_id == original_id {
+                            action_id.clone_from(&a.id);
+                        }
+                    }
                 }
             }
             plan.actions.push(a);
