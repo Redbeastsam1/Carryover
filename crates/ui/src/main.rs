@@ -1,5 +1,6 @@
 mod backups;
 mod controller;
+mod errors;
 mod migration;
 mod result;
 mod review;
@@ -34,6 +35,9 @@ impl UiSink for SlintUiSink {
             UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
             UiUpdate::Error(message) => {
                 ui.set_error_message(message.unwrap_or_default().into());
+            }
+            UiUpdate::ErrorDetails(details) => {
+                ui.set_error_details(details.unwrap_or_default().into());
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
             UiUpdate::Review(view) => review::apply(&ui, view),
@@ -117,6 +121,7 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
     ui.set_instances(ModelRc::new(VecModel::from(items)));
     ui.set_instances_loading(view.loading);
     ui.set_instances_error(view.error.unwrap_or_default().into());
+    ui.set_instances_error_details(view.error_details.unwrap_or_default().into());
     ui.set_has_current_instance(view.has_current);
     ui.set_current_instance_name(view.current_name.into());
     ui.set_current_instance_meta(view.current_meta.into());
@@ -162,6 +167,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_mods(ModelRc::new(VecModel::from(rows)));
     ui.set_mods_loading(view.loading);
     ui.set_mods_error(view.error.unwrap_or_default().into());
+    ui.set_mods_error_details(view.error_details.unwrap_or_default().into());
     ui.set_mods_file_errors_summary(view.file_errors_summary.into());
     ui.set_mods_summary_line(view.summary_line.into());
     ui.set_mods_hash_notice_open(view.hash_notice_open);
@@ -190,6 +196,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_dismiss_error(move || {
             controller.send(ControllerCommand::DismissError);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_save_error_details(move |details| {
+            controller.send(ControllerCommand::SaveErrorDetails(details.to_string()));
         });
     }
 

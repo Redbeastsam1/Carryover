@@ -50,32 +50,77 @@ export component AppButton inherits Rectangle {
 
 export component StatusBanner inherits Rectangle {
     in property <string> message;
+    in property <string> details;
     in property <bool> is-error: true;
     in property <bool> dismissible: true;
     callback dismissed;
+    callback save-details(string);
+
+    private property <bool> expanded: false;
+    changed message => {
+        root.expanded = false;
+    }
 
     border-radius: Metrics.radius-sm;
     border-width: 1px;
     border-color: root.is-error ? Theme.danger : Theme.warning;
     background: root.is-error ? Theme.danger-soft : Theme.warning-soft;
 
-    HorizontalLayout {
+    VerticalLayout {
         padding: Metrics.space-md;
-        spacing: Metrics.space-md;
+        spacing: Metrics.space-sm;
 
-        Text {
-            horizontal-stretch: 1;
-            text: root.message;
-            color: root.is-error ? Theme.danger : Theme.warning;
-            font-size: Metrics.font-body;
-            vertical-alignment: center;
-            wrap: word-wrap;
+        HorizontalLayout {
+            spacing: Metrics.space-md;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.message;
+                color: root.is-error ? Theme.danger : Theme.warning;
+                font-size: Metrics.font-body;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            if root.details != "": AppButton {
+                text: root.expanded ? "Hide details" : "Show details";
+                primary: false;
+                clicked => { root.expanded = !root.expanded; }
+            }
+
+            if root.dismissible: AppButton {
+                text: "Dismiss";
+                primary: false;
+                clicked => { root.dismissed(); }
+            }
         }
 
-        if root.dismissible: AppButton {
-            text: "Dismiss";
-            primary: false;
-            clicked => { root.dismissed(); }
+        if root.expanded && root.details != "": Rectangle {
+            border-radius: Metrics.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+
+                Text {
+                    text: root.details;
+                    color: Theme.text;
+                    font-size: Metrics.font-caption;
+                    wrap: char-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    AppButton {
+                        text: "Save details to file";
+                        primary: false;
+                        clicked => { root.save-details(root.details); }
+                    }
+                }
+            }
         }
     }
 }
@@ -188,8 +233,15 @@ export component LoadingStateCard inherits SurfaceCard {
 export component ErrorStateCard inherits Rectangle {
     in property <string> title;
     in property <string> message;
+    in property <string> details;
     in property <string> action-label: "Retry";
     callback action-clicked;
+    callback save-details(string);
+
+    private property <bool> expanded: false;
+    changed message => {
+        root.expanded = false;
+    }
 
     vertical-stretch: 1;
     border-radius: Metrics.radius-md;
@@ -218,13 +270,49 @@ export component ErrorStateCard inherits Rectangle {
             wrap: word-wrap;
         }
 
-        if root.action-label != "": HorizontalLayout {
+        if root.action-label != "" || root.details != "": HorizontalLayout {
             alignment: center;
+            spacing: Metrics.space-sm;
 
-            AppButton {
+            if root.action-label != "": AppButton {
                 text: root.action-label;
                 primary: true;
                 clicked => { root.action-clicked(); }
+            }
+
+            if root.details != "": AppButton {
+                text: root.expanded ? "Hide details" : "Show details";
+                primary: false;
+                clicked => { root.expanded = !root.expanded; }
+            }
+        }
+
+        if root.expanded && root.details != "": Rectangle {
+            max-width: 680px;
+            border-radius: Metrics.radius-sm;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: Theme.surface;
+
+            VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-sm;
+
+                Text {
+                    text: root.details;
+                    color: Theme.text;
+                    font-size: Metrics.font-caption;
+                    wrap: char-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    AppButton {
+                        text: "Save details to file";
+                        primary: false;
+                        clicked => { root.save-details(root.details); }
+                    }
+                }
             }
         }
     }

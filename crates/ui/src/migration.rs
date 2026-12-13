@@ -204,6 +204,7 @@ pub fn apply_detect(ui: &MainWindow, view: MigrateDetectView) {
     }
     ui.set_migrate_detect_loading(view.loading);
     ui.set_migrate_detect_error(view.error.clone().unwrap_or_default().into());
+    ui.set_migrate_detect_error_details(view.error_details.clone().unwrap_or_default().into());
     if view.loading || view.error.is_some() {
         return;
     }

@@ -52,6 +52,7 @@ export component MainWindow inherits Window {
 
     in-out property <Screen> current-screen: Screen.home;
     in property <string> error-message;
+    in property <string> error-details;
     in-out property <string> settings-notice;
     private property <bool> reset-open;
     callback set-theme(int);
@@ -65,6 +66,7 @@ export component MainWindow inherits Window {
     in property <int> migrate-found-count;
     in property <bool> migrate-detect-loading;
     in property <string> migrate-detect-error;
+    in property <string> migrate-detect-error-details;
     in-out property <int> migrate-source-index: 0;
     in-out property <int> migrate-dest-index: 0;
     in-out property <string> migrate-target-version;
@@ -114,6 +116,7 @@ export component MainWindow inherits Window {
     in property <[InstanceItem]> instances;
     in property <bool> instances-loading;
     in property <string> instances-error;
+    in property <string> instances-error-details;
     in property <bool> has-current-instance;
     in property <bool> current-instance-unresolved;
     in property <string> current-instance-id;
@@ -128,6 +131,7 @@ export component MainWindow inherits Window {
     in property <[ModRow]> mods;
     in property <bool> mods-loading;
     in property <string> mods-error;
+    in property <string> mods-error-details;
     in property <string> mods-file-errors-summary;
     in property <string> mods-summary-line;
     in property <bool> mods-hash-notice-open;
@@ -152,6 +156,7 @@ export component MainWindow inherits Window {
 
     callback navigate(Screen);
     callback dismiss-error();
+    callback save-error-details(string);
     callback refresh-instances();
     callback cancel-instances-load();
     callback select-instance(string);
@@ -311,9 +316,11 @@ export component MainWindow inherits Window {
 
                     StatusBanner {
                         message: root.error-message;
+                        details: root.error-details;
                         is-error: true;
                         dismissible: true;
                         dismissed => { root.dismiss-error(); }
+                        save-details(text) => { root.save-error-details(text); }
                     }
                 }
             }
@@ -328,6 +335,7 @@ export component MainWindow inherits Window {
                     instances: root.instances;
                     loading: root.instances-loading;
                     load-error: root.instances-error;
+                    load-error-details: root.instances-error-details;
                     current-instance-name: root.current-instance-name;
                     refresh-instances => { root.refresh-instances(); }
                     cancel-instances-load => { root.cancel-instances-load(); }
@@ -335,6 +343,7 @@ export component MainWindow inherits Window {
                     add-folder => { root.begin-add-folder(); }
                     remove-instance(id) => { root.remove-instance(id); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
+                    save-error-details(text) => { root.save-error-details(text); }
                 }
 
                 if root.current-screen == Screen.mods: ModsScreen {
@@ -353,6 +362,7 @@ export component MainWindow inherits Window {
                     mods: root.mods;
                     loading: root.mods-loading;
                     load-error: root.mods-error;
+                    load-error-details: root.mods-error-details;
                     file-errors-summary: root.mods-file-errors-summary;
                     mods-summary-line: root.mods-summary-line;
                     hash-notice-open: root.mods-hash-notice-open;
@@ -375,6 +385,7 @@ export component MainWindow inherits Window {
                     update-selected => {root.update-selected();}
                     migrate-mods => { root.migrate-mods(); }
                     toggle-mod(id) => { root.toggle-mod(id); }
+                    save-error-details(text) => { root.save-error-details(text); }
                 }
 
                 MigrateScreen {
@@ -396,6 +407,7 @@ export component MainWindow inherits Window {
                     found-count: root.migrate-found-count;
                     detect-loading: root.migrate-detect-loading;
                     detect-error: root.migrate-detect-error;
+                    detect-error-details: root.migrate-detect-error-details;
                     busy: root.planning;
                     executing: root.executing;
                     toggle-category(i) => { root.toggle-category(i); }
@@ -404,6 +416,7 @@ export component MainWindow inherits Window {
                     toggle-include-snapshots(include) => { root.toggle-include-snapshots(include); }
                     create-plan(draft) => { root.create-plan(draft); }
                     go-to-home => { root.navigate(Screen.home); }
+                    save-error-details(text) => { root.save-error-details(text); }
                     width: 100%;
                     height: 100%;
                 }
@@ -443,6 +456,7 @@ export component MainWindow inherits Window {
                     allow-undo: root.recoverable && !root.listing && !root.planning;
                     request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
                     backups => { root.navigate(Screen.backups); }
+                    save-details(text) => { root.save-error-details(text); }
                 }
 
                 if root.current-screen == Screen.backups: BackupsScreen {

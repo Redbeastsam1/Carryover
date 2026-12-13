@@ -31,12 +31,18 @@ export component ReportScreen inherits Rectangle {
     in property <bool> allow-undo;
     callback request-undo(string, string);
     callback backups();
+    callback save-details(string);
+    private property <bool> show-details: false;
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
             title: root.result.undo ? "Undo report" : "Migration report";
             subtitle: root.result.outcome;
+            if root.result.details != "": AppButton {
+                text: root.show-details ? "Hide details" : "Show details";
+                clicked => { root.show-details = !root.show-details; }
+            }
             AppButton { text: "View backups"; clicked => { root.backups(); } }
         }
         if root.result.duplicate: ResultSection {
@@ -87,6 +93,32 @@ export component ReportScreen inherits Rectangle {
                     title: "Renamed files";
                     ink: Theme.accent-text;
                     lines: root.result.renamed;
+                }
+                if root.show-details && root.result.details != "": SurfaceCard {
+                    VerticalLayout {
+                        padding: Metrics.space-lg;
+                        spacing: Metrics.space-sm;
+                        HorizontalLayout {
+                            Text {
+                                text: "Technical details";
+                                color: Theme.text;
+                                font-weight: Metrics.weight-semibold;
+                                font-size: Metrics.font-section-title;
+                                horizontal-stretch: 1;
+                            }
+                            AppButton {
+                                text: "Save details to file";
+                                clicked => { root.save-details(root.result.details); }
+                            }
+                        }
+                        Text {
+                            text: root.result.details;
+                            line-height-factor: 1.4;
+                            color: Theme.text-muted;
+                            font-size: Metrics.font-caption;
+                            wrap: char-wrap;
+                        }
+                    }
                 }
                 if root.result.completed-list != "": ResultSection {
                     title: "Completed actions";

@@ -7,6 +7,12 @@ fn basename(path: &Path) -> String {
 }
 
 pub fn build(run: &Run, report: Option<&Report>, message: &str) -> ReportView {
+    let mut raw_details = Vec::new();
+    if let Some(outcome_details) = &run.outcome_details {
+        if !outcome_details.is_empty() {
+            raw_details.push(outcome_details.clone());
+        }
+    }
     let mut view = ReportView {
         duplicate: run.mod_update
             && (run.cancelled || report.is_some_and(|r| !r.failed.is_empty())),
@@ -16,6 +22,7 @@ pub fn build(run: &Run, report: Option<&Report>, message: &str) -> ReportView {
         ..Default::default()
     };
     let Some(report) = report else {
+        view.details = raw_details.join("\n").into();
         return view;
     };
     view.received = true;
@@ -33,15 +40,17 @@ pub fn build(run: &Run, report: Option<&Report>, message: &str) -> ReportView {
     let mut conflicts = Vec::new();
     let mut failures = Vec::new();
     for f in &report.failed {
-        let line = format!("{} — {}", label(&f.action_id), f.reason);
+        let (friendly_line, raw_line) = crate::errors::map_failed_action(f, &label(&f.action_id));
+        raw_details.push(raw_line);
         if run.undo && f.kind == carryover_types::FailureKind::UndoConflict {
-            conflicts.push(line);
+            conflicts.push(friendly_line);
         } else {
-            failures.push(line);
+            failures.push(friendly_line);
         }
     }
     view.failures = failures.join("\n").into();
     view.conflicts = conflicts.join("\n").into();
+    view.details = raw_details.join("\n").into();
     if !run.undo {
         let mut renamed = Vec::new();
         for (id, dest) in &report.resolved_destinations {
@@ -90,9 +99,12 @@ mod tests {
         assert_eq!(view.renamed, "report.txt saved as report (2).txt");
         assert!(view.conflicts.is_empty());
         let view = build(&Run::restore("backup", String::new()), Some(&report), "");
-        assert!(view.conflicts.contains("options.txt"));
-        assert!(!view.failures.contains("options.txt"));
-        assert!(view.failures.contains("damaged backup"));
+        assert!(view.conflicts.contains("changed after the backup"));
+        assert!(!view.conflicts.contains("conflict: file changed"));
+        assert!(!view.failures.contains("changed after the backup"));
+        assert!(view.failures.contains("missing or damaged"));
+        assert!(view.details.contains("conflict: file changed since execution"));
+        assert!(view.details.contains("missing or damaged backup"));
         assert_eq!((view.completed, view.failed), (1, 2));
     }
 }

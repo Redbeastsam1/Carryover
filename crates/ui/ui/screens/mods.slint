@@ -238,6 +238,7 @@ export component ModsScreen inherits Rectangle {
     in property <[ModRow]> mods;
     in property <bool> loading;
     in property <string> load-error;
+    in property <string> load-error-details;
     in property <string> file-errors-summary;
     in property <string> mods-summary-line;
     in property <bool> hash-notice-open;
@@ -261,6 +262,7 @@ export component ModsScreen inherits Rectangle {
     callback update-selected();
     callback migrate-mods();
     callback toggle-mod(string);
+    callback save-error-details(string);
 
     background: transparent;
 
@@ -420,8 +422,10 @@ export component ModsScreen inherits Rectangle {
         if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error != "": ErrorStateCard {
             title: "Mod update check failed";
             message: root.load-error;
+            details: root.load-error-details;
             action-label: "Retry";
             action-clicked => { root.refresh-mods(); }
+            save-details(text) => { root.save-error-details(text); }
         }
 
         if root.has-current-instance && !root.current-instance-unresolved && !root.hash-notice-open && !root.loading && root.load-error == "" && root.mods.length == 0: EmptyStateCard {

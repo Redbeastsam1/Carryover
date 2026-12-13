@@ -59,6 +59,7 @@ pub struct InstancesView {
     pub items: Vec<InstanceView>,
     pub loading: bool,
     pub error: Option<String>,
+    pub error_details: Option<String>,
     pub has_current: bool,
     pub current_name: String,
     pub current_meta: String,
@@ -91,6 +92,7 @@ pub struct ModsView {
     pub has_alternatives: bool,
     pub loading: bool,
     pub error: Option<String>,
+    pub error_details: Option<String>,
     pub file_errors_summary: String,
     pub summary_line: String,
     pub hash_notice_open: bool,
@@ -105,6 +107,7 @@ pub struct MigrateDetectView {
     pub source_index: Option<i32>,
     pub loading: bool,
     pub error: Option<String>,
+    pub error_details: Option<String>,
     pub categories: Vec<DetectedCategory>,
     pub mods_only_default: bool,
 }
@@ -124,6 +127,7 @@ pub enum UiUpdate {
     Result(Box<ReportView>),
     ScreenChanged(Screen),
     Error(Option<String>),
+    ErrorDetails(Option<String>),
     Instances(InstancesView),
     Mods(ModsView),
     MigratePrefill {
@@ -153,6 +157,7 @@ pub enum ControllerCommand {
     DeleteBackup(String, bool, bool),
     Navigate(Screen),
     DismissError,
+    SaveErrorDetails(String),
     LoadInstances,
     CancelInstancesLoad,
     SelectInstance(InstanceId),
@@ -238,7 +243,7 @@ struct WorkerState {
     next_op_id: OpId,
     round_robin: usize,
     current_screen: Screen,
-    errors: Vec<String>,
+    errors: Vec<crate::errors::FriendlyError>,
     theme: preferences::Choice,
     store: Option<preferences::Store>,
 
@@ -255,7 +260,7 @@ struct WorkerState {
     latest_discovery_op: Option<OpId>,
     instances: Vec<Instance>,
     instances_loading: bool,
-    instances_error: Option<String>,
+    instances_error: Option<crate::errors::FriendlyError>,
     latest_instances_op: Option<OpId>,
     current_instance_id: Option<InstanceId>,
 
@@ -268,7 +273,7 @@ struct WorkerState {
     mods: Vec<ModInfo>,
     checked_mods: HashSet<String>,
     mods_loading: bool,
-    mods_error: Option<String>,
+    mods_error: Option<crate::errors::FriendlyError>,
     file_errors_dismissed: bool,
     latest_mods_op: Option<OpId>,
     mods_loaded_for: Option<(InstanceId, McVersion)>,
@@ -279,7 +284,7 @@ struct WorkerState {
     migrate_prefill_mods_only: bool,
     detected_categories: Vec<DetectedCategory>,
     detect_loading: bool,
-    detect_error: Option<String>,
+    detect_error: Option<crate::errors::FriendlyError>,
     latest_detect_op: Option<OpId>,
     detect_loaded_for: Option<InstanceId>,
 }
@@ -468,16 +473,17 @@ impl WorkerState {
                     }
                     Err(err) => {
                         self.instances_loading = false;
-                        self.instances_error = Some(err.to_string());
+                        self.instances_error = Some(crate::errors::map_engine_error(&err));
                         self.report_error(err);
                         self.emit_instances();
                     }
                 }
             }
             Err(message) => {
+                let err = EngineError::Failed(message);
                 self.instances_loading = false;
-                self.instances_error = Some(message.clone());
-                self.report_error(EngineError::Failed(message));
+                self.instances_error = Some(crate::errors::map_engine_error(&err));
+                self.report_error(err);
                 self.emit_instances();
             }
         }
@@ -537,7 +543,8 @@ impl WorkerState {
         InstancesView {
             items,
             loading: self.instances_loading,
-            error: self.instances_error.clone(),
+            error: self.instances_error.as_ref().map(|e| e.summary.clone()),
+            error_details: self.instances_error.as_ref().map(|e| e.details.clone()),
             has_current,
             current_name,
             current_meta,
@@ -667,7 +674,8 @@ impl WorkerState {
             has_alternatives: rows.iter().any(|row| !row.alternatives.trim().is_empty()),
             rows,
             loading: self.mods_loading,
-            error: self.mods_error.clone(),
+            error: self.mods_error.as_ref().map(|e| e.summary.clone()),
+            error_details: self.mods_error.as_ref().map(|e| e.details.clone()),
             file_errors_summary,
             summary_line,
             hash_notice_open: self.hash_notice_open,
@@ -700,7 +708,8 @@ impl WorkerState {
             .dispatch(UiUpdate::MigrateDetect(MigrateDetectView {
                 source_index: self.current_migrate_source_index(),
                 loading: self.detect_loading,
-                error: self.detect_error.clone(),
+                error: self.detect_error.as_ref().map(|e| e.summary.clone()),
+                error_details: self.detect_error.as_ref().map(|e| e.details.clone()),
                 categories: self.detected_categories.clone(),
                 mods_only_default: self.migrate_prefill_mods_only,
             }));
@@ -1493,8 +1502,40 @@ impl WorkerState {
             ControllerCommand::ResetSettings => self.reset_preferences(),
             ControllerCommand::DismissError => {
                 self.errors.pop();
-                self.sink
-                    .dispatch(UiUpdate::Error(self.errors.last().cloned()));
+                self.dispatch_current_error();
+            }
+            ControllerCommand::SaveErrorDetails(details) => {
+                let redacted = crate::errors::redact_home(&details);
+                let sink = Arc::clone(&self.sink);
+                tokio::spawn(async move {
+                    let Some(handle) = rfd::AsyncFileDialog::new()
+                        .set_title("Save error details")
+                        .set_file_name("carryover-error-details.txt")
+                        .save_file()
+                        .await
+                    else {
+                        return;
+                    };
+                    let path = handle.path().to_path_buf();
+                    match tokio::task::spawn_blocking(move || std::fs::write(&path, redacted)).await
+                    {
+                        Ok(Ok(())) => sink.dispatch(UiUpdate::Notice("Error details saved.")),
+                        Ok(Err(err)) => {
+                            let details = crate::errors::redact_home(&err.to_string());
+                            sink.dispatch(UiUpdate::Error(Some(
+                                "Could not save error details.".into(),
+                            )));
+                            sink.dispatch(UiUpdate::ErrorDetails(Some(details)));
+                        }
+                        Err(err) => {
+                            let details = crate::errors::redact_home(&err.to_string());
+                            sink.dispatch(UiUpdate::Error(Some(
+                                "Could not save error details.".into(),
+                            )));
+                            sink.dispatch(UiUpdate::ErrorDetails(Some(details)));
+                        }
+                    }
+                });
             }
             ControllerCommand::LoadInstances => {
                 #[cfg(test)]
@@ -1798,15 +1839,17 @@ impl WorkerState {
                     if err.to_string().contains("cancelled") {
                         self.run.cancelled = true;
                     }
-                    let message = if self.run.game_running {
-                        format!(
-                            "Minecraft looks like it's running. Close it and try again. {}",
-                            err
-                        )
+                    let friendly = if self.run.game_running {
+                        crate::errors::FriendlyError {
+                            summary: "Minecraft looks like it's running. Close it and try again."
+                                .into(),
+                            details: crate::errors::redact_home(&err.to_string()),
+                        }
                     } else {
-                        err.to_string()
+                        crate::errors::map_engine_error(err)
                     };
-                    self.finish_run(&message);
+                    self.run.outcome_details = Some(friendly.details);
+                    self.finish_run(&friendly.summary);
                 }
                 _ => {}
             }
@@ -1970,24 +2013,24 @@ impl WorkerState {
             }
             Event::Error(err) => {
                 self.active_receivers.remove(&op_id);
-                let message = err.to_string();
+                let friendly = crate::errors::map_engine_error(&err);
                 self.report_error(err);
                 if self.latest_instances_op == Some(op_id) {
                     self.latest_instances_op = None;
                     self.instances_loading = false;
-                    self.instances_error = Some(message.clone());
+                    self.instances_error = Some(friendly.clone());
                     self.emit_instances();
                 }
                 if self.latest_mods_op == Some(op_id) {
                     self.latest_mods_op = None;
                     self.mods_loading = false;
-                    self.mods_error = Some(message.clone());
+                    self.mods_error = Some(friendly.clone());
                     self.emit_mods();
                 }
                 if self.latest_detect_op == Some(op_id) {
                     self.latest_detect_op = None;
                     self.detect_loading = false;
-                    self.detect_error = Some(message);
+                    self.detect_error = Some(friendly);
                     self.detected_categories.clear();
                     self.detect_loaded_for = None;
                     self.emit_migrate_detect();
@@ -2052,24 +2095,28 @@ impl WorkerState {
         if self.latest_detect_op == Some(op_id) {
             self.latest_detect_op = None;
             self.detect_loading = false;
-            self.detect_error = Some("Instance inspection stopped unexpectedly.".into());
+            self.detect_error = Some(crate::errors::FriendlyError {
+                summary: "Instance inspection stopped unexpectedly.".into(),
+                details: "The background inspection task closed before completing.".into(),
+            });
             self.emit_migrate_detect();
         }
     }
 
+    fn dispatch_current_error(&self) {
+        let last = self.errors.last();
+        self.sink
+            .dispatch(UiUpdate::Error(last.map(|e| e.summary.clone())));
+        self.sink.dispatch(UiUpdate::ErrorDetails(last.and_then(|e| {
+            (!e.details.is_empty() && e.details != e.summary).then(|| e.details.clone())
+        })));
+    }
+
     fn report_error(&mut self, err: EngineError) {
         // Dismissing a newer error reveals any earlier, still-unacknowledged error.
-        let message = err.to_string();
-        self.errors.push(
-            if message.contains("outstanding changes") || message.contains("snapshot still active")
-            {
-                format!("This backup still protects changes that may be undone. {message}")
-            } else {
-                message
-            },
-        );
-        self.sink
-            .dispatch(UiUpdate::Error(self.errors.last().cloned()));
+        let friendly = crate::errors::map_engine_error(&err);
+        self.errors.push(friendly);
+        self.dispatch_current_error();
     }
 }
 
@@ -2586,7 +2633,8 @@ mod tests {
                 .unwrap();
             assert_eq!(view.snapshot, "snap");
             assert_eq!(view.failed, 1);
-            assert!(view.failures.contains("permission denied"));
+            assert!(view.failures.contains("didn't have permission"));
+            assert!(view.details.contains("permission denied"));
             assert_eq!(
                 updates
                     .iter()
@@ -2594,7 +2642,8 @@ mod tests {
                     .count(),
                 usize::from(error)
             );
-            assert_eq!(view.outcome.contains("verify failed"), error);
+            assert_eq!(view.outcome.contains("Show details"), error);
+            assert_eq!(view.details.contains("verify failed"), error);
         }
     }
 
@@ -2990,7 +3039,13 @@ mod tests {
         assert!(updates.iter().any(|u| {
             matches!(
                 u,
-                UiUpdate::Error(Some(msg)) if msg == "operation failed: simulated scan error"
+                UiUpdate::Error(Some(msg)) if msg.contains("Show details") && !msg.contains("simulated scan error")
+            )
+        }));
+        assert!(updates.iter().any(|u| {
+            matches!(
+                u,
+                UiUpdate::ErrorDetails(Some(details)) if details.contains("simulated scan error")
             )
         }));
         let last = match updates.last().unwrap() {
@@ -2998,10 +3053,14 @@ mod tests {
             other => panic!("unexpected update: {other:?}"),
         };
         assert!(!last.loading);
-        assert_eq!(
-            last.error.as_deref(),
-            Some("operation failed: simulated scan error")
-        );
+        assert!(last
+            .error
+            .as_deref()
+            .is_some_and(|m| m.contains("Show details") && !m.contains("simulated scan error")));
+        assert!(last
+            .error_details
+            .as_deref()
+            .is_some_and(|d| d.contains("simulated scan error")));
     }
 
     #[tokio::test]
@@ -4414,12 +4473,17 @@ mod tests {
         assert!(!state.detect_loading);
         assert!(state
             .detect_error
-            .as_deref()
-            .is_some_and(|e| e.contains("permission denied reading saves")));
+            .as_ref()
+            .is_some_and(|e| e.summary.contains("permission")
+                && e.details.contains("permission denied reading saves")));
         let updates = sink.take();
         assert!(updates.iter().any(|u| matches!(
             u,
-            UiUpdate::Error(Some(msg)) if msg.contains("permission denied reading saves")
+            UiUpdate::Error(Some(msg)) if msg.contains("permission") && !msg.contains("operation failed:")
+        )));
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::ErrorDetails(Some(d)) if d.contains("permission denied reading saves")
         )));
         assert!(updates.iter().any(|u| matches!(
             u,

@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 pub struct Run {
     pub labels: HashMap<String, String>,
     pub destination_path: String,
+    pub outcome_details: Option<String>,
     pub operation: Option<String>,
     total_bytes: u64,
     total_actions: u64,

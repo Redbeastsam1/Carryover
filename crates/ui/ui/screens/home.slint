@@ -150,6 +150,7 @@ export component HomeScreen inherits Rectangle {
     in property <[InstanceItem]> instances;
     in property <bool> loading;
     in property <string> load-error;
+    in property <string> load-error-details;
     in property <string> current-instance-name;
 
     callback refresh-instances();
@@ -158,6 +159,7 @@ export component HomeScreen inherits Rectangle {
     callback add-folder();
     callback remove-instance(string);
     callback open-metadata-confirm(string);
+    callback save-error-details(string);
 
     background: transparent;
 
@@ -206,8 +208,10 @@ export component HomeScreen inherits Rectangle {
         if !root.loading && root.load-error != "": ErrorStateCard {
             title: "Failed to load instances";
             message: root.load-error;
+            details: root.load-error-details;
             action-label: "Retry";
             action-clicked => { root.refresh-instances(); }
+            save-details(text) => { root.save-error-details(text); }
         }
 
         if !root.loading && root.load-error == "" && root.instances.length == 0: EmptyStateCard {

@@ -22,6 +22,7 @@ export component MigrateScreen inherits Rectangle {
     in property <int> found-count;
     in property <bool> detect-loading;
     in property <string> detect-error;
+    in property <string> detect-error-details;
     in property <bool> available;
     in property <bool> busy;
     in property <bool> executing;
@@ -31,6 +32,7 @@ export component MigrateScreen inherits Rectangle {
     callback toggle-include-snapshots(bool);
     callback create-plan(MigrationDraft);
     callback go-to-home();
+    callback save-error-details(string);
 
     in-out property <int> source-index: 0;
     in-out property <int> dest-index: 0;
@@ -191,8 +193,10 @@ export component MigrateScreen inherits Rectangle {
         if root.instances.length > 0 && !root.detect-loading && root.detect-error != "": ErrorStateCard {
             title: "Couldn’t inspect source instance";
             message: root.detect-error;
+            details: root.detect-error-details;
             action-label: "Retry";
             action-clicked => { root.retry-detect(); }
+            save-details(text) => { root.save-error-details(text); }
         }
         if root.instances.length > 0 && !root.detect-loading && root.detect-error == "": SurfaceCard {
             vertical-stretch: 1;
