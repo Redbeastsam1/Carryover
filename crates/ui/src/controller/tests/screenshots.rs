@@ -592,3 +592,273 @@ async fn capture_phase2a() {
 
     ui.hide().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "Requires a Wayland session and Spectacle"]
+async fn capture_phase2b() {
+    use carryover_types::{Action, ActionKind, ProgressUnit, Stage};
+    use std::sync::Mutex;
+
+    struct Phase2bShotEngine {
+        src: Instance,
+        dst: Instance,
+        exec_tx: Mutex<Option<mpsc::Sender<Event>>>,
+    }
+
+    impl Engine for Phase2bShotEngine {
+        fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+            let (tx, rx) = mpsc::channel(16);
+            match command {
+                EngineCommand::ListMinecraftVersions => {
+                    let _ = tx.try_send(Event::MinecraftVersions(vec![
+                        MinecraftVersionInfo {
+                            version: McVersion {
+                                release: "1.21.4".into(),
+                                data_version: Some(4189),
+                            },
+                            kind: VersionKind::Release,
+                        },
+                        MinecraftVersionInfo {
+                            version: McVersion {
+                                release: "1.21.1".into(),
+                                data_version: Some(3955),
+                            },
+                            kind: VersionKind::Release,
+                        },
+                        MinecraftVersionInfo {
+                            version: McVersion {
+                                release: "1.20.1".into(),
+                                data_version: Some(3465),
+                            },
+                            kind: VersionKind::Release,
+                        },
+                    ]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                EngineCommand::Detect { .. } => {
+                    let _ = tx.try_send(Event::Detected(vec![
+                        DetectedCategory {
+                            category: Category::Worlds,
+                            entries: 2,
+                            files: 54,
+                            bytes: 128_400_000,
+                        },
+                        DetectedCategory {
+                            category: Category::Servers,
+                            entries: 1,
+                            files: 1,
+                            bytes: 1_240,
+                        },
+                        DetectedCategory {
+                            category: Category::Options,
+                            entries: 1,
+                            files: 1,
+                            bytes: 4_200,
+                        },
+                        DetectedCategory {
+                            category: Category::ModConfigs,
+                            entries: 3,
+                            files: 4,
+                            bytes: 64_000,
+                        },
+                        DetectedCategory {
+                            category: Category::ResourcePacks,
+                            entries: 1,
+                            files: 1,
+                            bytes: 14_800_000,
+                        },
+                        DetectedCategory {
+                            category: Category::Mods,
+                            entries: 12,
+                            files: 12,
+                            bytes: 16_200_000,
+                        },
+                    ]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                EngineCommand::Plan(request) => {
+                    let warnings = vec![
+                        Warning::Downgrade {
+                            from: self.src.version.clone(),
+                            to: self.dst.version.clone(),
+                        },
+                        Warning::ReviewCompatibility {
+                            category: Category::Worlds,
+                            entry: Some("Survival".into()),
+                        },
+                        Warning::ReviewCompatibility {
+                            category: Category::ModConfigs,
+                            entry: Some("sodium-options.json".into()),
+                        },
+                    ];
+                    for w in &warnings {
+                        let _ = tx.try_send(Event::Warning(w.clone()));
+                    }
+                    let _ = tx.try_send(Event::PlanReady(Plan {
+                        fingerprint: "fp-shot".into(),
+                        request,
+                        actions: vec![
+                            Action {
+                                id: "Worlds:saves/Survival".into(),
+                                kind: ActionKind::Copy,
+                                source: "saves/Survival".into(),
+                                destination: "saves/Survival".into(),
+                                category: Category::Worlds,
+                                size_bytes: 128_400_000,
+                                selected: true,
+                            },
+                            Action {
+                                id: "Options:options.txt".into(),
+                                kind: ActionKind::Overwrite,
+                                source: "options.txt".into(),
+                                destination: "options.txt".into(),
+                                category: Category::Options,
+                                size_bytes: 4_200,
+                                selected: true,
+                            },
+                            Action {
+                                id: "ModConfigs:config/sodium-options.json".into(),
+                                kind: ActionKind::Copy,
+                                source: "config/sodium-options.json".into(),
+                                destination: "config/sodium-options.json".into(),
+                                category: Category::ModConfigs,
+                                size_bytes: 2_048,
+                                selected: true,
+                            },
+                        ],
+                        warnings,
+                    }));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                EngineCommand::Execute { .. } => {
+                    let _ = tx.try_send(Event::Started {
+                        operation_id: "op-shot".into(),
+                        total_actions: 3,
+                        total_bytes: 128_406_248,
+                    });
+                    let _ = tx.try_send(Event::Stage(Stage::Execute));
+                    let _ = tx.try_send(Event::Progress {
+                        action_id: "Worlds:saves/Survival".into(),
+                        done: 64_000_000,
+                        total: 128_400_000,
+                        bytes_done: 64_000_000,
+                        unit: ProgressUnit::Bytes,
+                    });
+                    *self.exec_tx.lock().unwrap() = Some(tx);
+                }
+                _ => {
+                    let _ = tx.try_send(Event::Completed);
+                }
+            }
+            rx
+        }
+    }
+
+    fn flush_ui() {
+        slint::Timer::single_shot(Duration::from_millis(350), || {
+            slint::quit_event_loop().unwrap();
+        });
+        slint::run_event_loop_until_quit().unwrap();
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("Survival-1.21.4");
+    let dst_dir = tmp.path().join("Archive-1.20.1");
+    std::fs::create_dir_all(src_dir.join("mods")).unwrap();
+    std::fs::create_dir_all(dst_dir.join("mods")).unwrap();
+
+    let src = Instance {
+        id: "src".into(),
+        name: "Survival 1.21.4".into(),
+        root: src_dir,
+        launcher: Launcher::Prism,
+        loader: Loader::Fabric,
+        version: McVersion {
+            release: "1.21.4".into(),
+            data_version: Some(4189),
+        },
+    };
+    let dst = Instance {
+        id: "dst".into(),
+        name: "Archive 1.20.1".into(),
+        root: dst_dir,
+        launcher: Launcher::Folder,
+        loader: Loader::Fabric,
+        version: McVersion {
+            release: "1.20.1".into(),
+            data_version: Some(3465),
+        },
+    };
+
+    let ui = MainWindow::new().unwrap();
+    let sink = Arc::new(SlintUiSink {
+        window: ui.as_weak(),
+    });
+    let disc = vec![src.clone(), dst.clone()];
+    let (mut state, mut disc_rx) = test_state(
+        Arc::new(RealEngine::new(Vec::new()).unwrap()),
+        sink,
+        Arc::new(move || disc.clone()),
+    );
+    ui.show().unwrap();
+    flush_ui();
+    state.handle_command(ControllerCommand::LoadInstances);
+    drain_all(&mut state, &mut disc_rx).await;
+
+    let engine = Arc::new(Phase2bShotEngine {
+        src: src.clone(),
+        dst: dst.clone(),
+        exec_tx: Mutex::new(None),
+    });
+    state.swap_engine(engine.clone());
+    state.auto_fetch_versions = true;
+    state.modrinth_hash_notice_accepted = true;
+    state.start_versions_load();
+    drain_all(&mut state, &mut disc_rx).await;
+
+    // 1. Migrate screen with Stage 3 categories detected + ListMinecraftVersions target selector
+    state.handle_command(ControllerCommand::Navigate(Screen::Migrate));
+    drain_all(&mut state, &mut disc_rx).await;
+    flush_ui();
+    ui.set_migrate_dest_index(1);
+    ui.set_migrate_target_version("1.20.1".into());
+    capture(&ui, "phase2b-migrate-ready");
+
+    // 2. Plan review with Downgrade + entry warnings + config badge + prominent world size + footer
+    state.handle_command(ControllerCommand::Plan(
+        MigrationDraft {
+            source: "src".into(),
+            destination: "dst".into(),
+            target: "1.20.1".into(),
+            policy: 0,
+            ..Default::default()
+        },
+        vec![Category::Worlds, Category::Options, Category::ModConfigs],
+    ));
+    drain_all(&mut state, &mut disc_rx).await;
+    capture(&ui, "phase2b-review");
+
+    // 3. Safety gate with destination path, backup/Undo note, and "Make sure Minecraft is closed"
+    ui.set_confirm_run(true);
+    capture(&ui, "phase2b-safety-gate");
+    ui.set_confirm_run(false);
+
+    // 4. Progress screen Cancel dialog during world copy
+    state.handle_command(ControllerCommand::Execute(false, true));
+    if let Some(op_id) = state.executing {
+        let pending: Vec<Event> = state
+            .active_receivers
+            .get_mut(&op_id)
+            .map(|op| std::iter::from_fn(|| op.rx.try_recv().ok()).collect())
+            .unwrap_or_default();
+        for ev in pending {
+            state.handle_event(op_id, ev);
+        }
+    }
+    ui.set_confirm_cancel(true);
+    capture(&ui, "phase2b-progress-cancel");
+    ui.set_confirm_cancel(false);
+    *engine.exec_tx.lock().unwrap() = None;
+
+    ui.hide().unwrap();
+}

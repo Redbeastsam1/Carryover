@@ -41,7 +41,7 @@ export component MigrateScreen inherits Rectangle {
             if root.source-index < 0 || root.source-index >= root.instance-count {
                 root.source-index = 0;
             }
-            if root.dest-index < 0 || root.dest-index > root.instance-count {
+            if root.dest-index < 0 || root.dest-index > root.instance-count || root.dest-index == root.source-index {
                 root.dest-index = root.instance-count > 1 ? (root.source-index == 0 ? 1 : 0) : root.instance-count;
             }
         }

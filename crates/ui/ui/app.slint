@@ -86,6 +86,7 @@ export component MainWindow inherits Window {
     callback delete-backup(string,bool);
     callback undo(string,bool);
     in property <RunView> run-view;
+    in-out property <bool> confirm-cancel;
     callback cancel-run();
     in property <bool> executing;
     in property <bool> reviewing;
@@ -427,6 +428,7 @@ export component MainWindow inherits Window {
                     height: 100%;
                     run: root.run-view;
                     active: root.executing;
+                    confirming <=> root.confirm-cancel;
                     cancel => { root.cancel-run(); }
                 }
 

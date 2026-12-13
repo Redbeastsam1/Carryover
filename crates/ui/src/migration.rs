@@ -419,7 +419,80 @@ mod tests {
             category_items_from_detected(&detected, &[], true);
         assert_eq!(mods_only_checked, 1);
         assert!(mods_only_inc);
-        assert!(!mods_only_items.iter().find(|i| i.title == "Worlds").unwrap().checked);
-        assert!(mods_only_items.iter().find(|i| i.title == "Mods").unwrap().checked);
+        assert!(
+            !mods_only_items
+                .iter()
+                .find(|i| i.title == "Worlds")
+                .unwrap()
+                .checked
+        );
+        assert!(
+            mods_only_items
+                .iter()
+                .find(|i| i.title == "Mods")
+                .unwrap()
+                .checked
+        );
+    }
+
+    #[test]
+    fn request_allows_combined_stage3_categories_and_blocks_keep_both_with_mods() {
+        use carryover_types::Launcher;
+        let instances = vec![
+            Instance {
+                id: "src".into(),
+                name: "Source".into(),
+                root: "/tmp/src".into(),
+                launcher: Launcher::Folder,
+                loader: Loader::Fabric,
+                version: McVersion {
+                    release: "1.21.4".into(),
+                    data_version: Some(4189),
+                },
+            },
+            Instance {
+                id: "dst".into(),
+                name: "Dest".into(),
+                root: "/tmp/dst".into(),
+                launcher: Launcher::Folder,
+                loader: Loader::Fabric,
+                version: McVersion {
+                    release: "1.21.1".into(),
+                    data_version: Some(3955),
+                },
+            },
+        ];
+        let versions = vec![McVersion {
+            release: "1.21.1".into(),
+            data_version: Some(3955),
+        }];
+        let draft = MigrationDraft {
+            source: "src".into(),
+            destination: "dst".into(),
+            target: "1.21.1".into(),
+            policy: 2,
+            ..Default::default()
+        };
+        let req = request(
+            draft.clone(),
+            vec![Category::Worlds, Category::Options, Category::ModConfigs],
+            &instances,
+            &versions,
+        )
+        .unwrap();
+        assert_eq!(req.conflict_policy, ConflictPolicy::KeepBoth);
+        assert_eq!(
+            req.target_version.as_ref().and_then(|v| v.data_version),
+            Some(3955)
+        );
+        assert_eq!(
+            request(
+                draft,
+                vec![Category::Worlds, Category::Mods],
+                &instances,
+                &versions,
+            ),
+            Err(EngineError::InvalidPlan)
+        );
     }
 }

@@ -343,9 +343,8 @@ pub fn build(
         } else {
             selected_categories.join(", ")
         };
-        let mut summary = format!(
-            "Carryover will run {count} {action_noun} ({total_size}) for {cat_summary}."
-        );
+        let mut summary =
+            format!("Carryover will run {count} {action_noun} ({total_size}) for {cat_summary}.");
         if replacements > 0 {
             let replace_noun = if replacements == 1 {
                 "1 existing file will be replaced."
@@ -400,4 +399,144 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
     ui.on_execute_plan(move |keep_going, closed| {
         controller.send(ControllerCommand::Execute(keep_going, closed))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use carryover_types::{Action, ConflictPolicy, McVersion, PlanRequest};
+    use std::path::PathBuf;
+
+    #[test]
+    fn review_details_warnings_config_badges_world_sizes_and_cross_instance_retire_pairs() {
+        let mut plan = Plan {
+            fingerprint: "fp-stage3".into(),
+            request: PlanRequest {
+                from: "src".into(),
+                to: Destination::Existing("dst".into()),
+                target_version: Some(McVersion {
+                    release: "1.20.1".into(),
+                    data_version: Some(3465),
+                }),
+                conflict_policy: ConflictPolicy::Overwrite,
+                include: vec![
+                    Category::Worlds,
+                    Category::ModConfigs,
+                    Category::Options,
+                    Category::Mods,
+                ],
+                mod_selection: None,
+            },
+            actions: vec![
+                Action {
+                    id: "Worlds:saves/Survival".into(),
+                    kind: ActionKind::Copy,
+                    source: "saves/Survival".into(),
+                    destination: "saves/Survival".into(),
+                    category: Category::Worlds,
+                    size_bytes: 120_000_000,
+                    selected: true,
+                },
+                Action {
+                    id: "ModConfigs:config/sodium-options.json".into(),
+                    kind: ActionKind::Overwrite,
+                    source: "config/sodium-options.json".into(),
+                    destination: "config/sodium-options.json".into(),
+                    category: Category::ModConfigs,
+                    size_bytes: 2048,
+                    selected: true,
+                },
+                Action {
+                    id: "Options:options.txt".into(),
+                    kind: ActionKind::Copy,
+                    source: "options.txt".into(),
+                    destination: "options.txt".into(),
+                    category: Category::Options,
+                    size_bytes: 1024,
+                    selected: true,
+                },
+                Action {
+                    id: "mod:sodium-0.5.11.jar".into(),
+                    kind: ActionKind::Copy,
+                    source: "mods/sodium-0.5.11.jar".into(),
+                    destination: "mods/sodium-0.5.11.jar".into(),
+                    category: Category::Mods,
+                    size_bytes: 900_000,
+                    selected: true,
+                },
+                Action {
+                    id: "retire:sodium-0.5.11.jar".into(),
+                    kind: ActionKind::Delete,
+                    source: PathBuf::new(),
+                    destination: "mods/sodium-0.4.0.jar".into(),
+                    category: Category::Mods,
+                    size_bytes: 0,
+                    selected: true,
+                },
+            ],
+            warnings: vec![
+                Warning::Downgrade {
+                    from: McVersion {
+                        release: "1.21.4".into(),
+                        data_version: Some(4189),
+                    },
+                    to: McVersion {
+                        release: "1.20.1".into(),
+                        data_version: Some(3465),
+                    },
+                },
+                Warning::ReviewCompatibility {
+                    category: Category::Worlds,
+                    entry: Some("Survival".into()),
+                },
+                Warning::ReviewCompatibility {
+                    category: Category::ModConfigs,
+                    entry: Some("sodium-options.json".into()),
+                },
+                Warning::ReviewCompatibility {
+                    category: Category::Options,
+                    entry: None,
+                },
+            ],
+        };
+
+        assert!(valid(&plan));
+        let view = build(&plan, &[], &[], &[]);
+        assert!(view.has_worlds);
+        assert!(!view.inplace_mods);
+        assert_eq!(view.actions.len(), 4);
+        assert_eq!(view.count, 4);
+        assert_eq!(view.replacements, 2);
+        assert!(view
+            .confirm_summary
+            .contains("Old files are backed up first and can be restored with Undo."));
+
+        assert!(view.warnings[0].urgent);
+        assert!(view.warnings[0].text.contains("older version"));
+        assert!(view.warnings[0].text.contains("corrupt"));
+        assert!(view.warnings[1].text.contains("Survival"));
+        assert!(view.warnings[2].text.contains("sodium-options.json"));
+        assert!(view.warnings[3].text.contains("Options"));
+
+        assert!(view.actions[0].prominent_size);
+        assert_eq!(view.actions[0].badge_text, "");
+        assert_eq!(view.actions[1].badge_text, "check manually");
+        assert!(view.actions[1].badge_tooltip.contains("mod IDs"));
+        assert!(!view.actions[2].prominent_size);
+        assert!(view.actions[3].replaces);
+
+        // Toggling the cross-instance mod copy toggles its paired Delete together.
+        toggle(&mut plan, "mod:sodium-0.5.11.jar");
+        assert!(!plan.actions[3].selected);
+        assert!(!plan.actions[4].selected);
+
+        // Mismatched or orphaned Delete is rejected as unsafe.
+        let mut orphaned = plan.clone();
+        orphaned.actions[4].selected = true;
+        assert!(!valid(&orphaned));
+
+        let mut wrong_id = plan;
+        wrong_id.actions[4].id = "retire:other.jar".into();
+        assert!(!valid(&wrong_id));
+    }
 }

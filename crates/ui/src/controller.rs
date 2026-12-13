@@ -4389,4 +4389,151 @@ mod tests {
             vec!["pack-a", "pack-b", "pack-b"]
         );
     }
+
+    #[tokio::test]
+    async fn phase2_real_stage3_planning_and_execution_across_combined_categories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_dir = tmp.path().join("src-pack");
+        let dst_dir = tmp.path().join("dst-pack");
+        std::fs::create_dir_all(src_dir.join("saves/Survival")).unwrap();
+        std::fs::write(src_dir.join("saves/Survival/level.dat"), b"invalid-nbt").unwrap();
+        std::fs::write(src_dir.join("options.txt"), b"lang:en_us\n").unwrap();
+        std::fs::write(src_dir.join("servers.dat"), b"servers").unwrap();
+        std::fs::create_dir_all(src_dir.join("config")).unwrap();
+        std::fs::write(src_dir.join("config/sodium-options.json"), b"{}").unwrap();
+        std::fs::create_dir_all(src_dir.join("resourcepacks/Pack")).unwrap();
+        std::fs::write(src_dir.join("resourcepacks/Pack/pack.mcmeta"), b"{}").unwrap();
+        std::fs::create_dir_all(src_dir.join("shaderpacks/Shader")).unwrap();
+        std::fs::write(src_dir.join("shaderpacks/Shader/test.fsh"), b"//").unwrap();
+        std::fs::create_dir_all(src_dir.join("screenshots")).unwrap();
+        std::fs::write(src_dir.join("screenshots/shot.png"), b"png").unwrap();
+        std::fs::create_dir_all(src_dir.join("mods")).unwrap();
+
+        std::fs::create_dir_all(dst_dir.join("mods")).unwrap();
+        std::fs::write(dst_dir.join("options.txt"), b"lang:en_gb\n").unwrap();
+
+        let src = Instance {
+            id: "src".into(),
+            name: "Source".into(),
+            root: src_dir,
+            launcher: Launcher::Folder,
+            loader: Loader::Vanilla,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            },
+        };
+        let dst = Instance {
+            id: "dst".into(),
+            name: "Dest".into(),
+            root: dst_dir.clone(),
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.20.1".into(),
+                data_version: Some(3465),
+            },
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let disc = vec![src.clone(), dst.clone()];
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(RealEngine::new(disc.clone()).unwrap()),
+            sink.clone(),
+            Arc::new(move || disc.clone()),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        // Plan combined Stage 3 non-Mod categories from a Vanilla source into an Existing destination.
+        // No new_parent or Modrinth hash consent is required when Mods is not included.
+        sink.take();
+        state.handle_command(ControllerCommand::Plan(
+            MigrationDraft {
+                source: "src".into(),
+                destination: "dst".into(),
+                target: "1.20.1".into(),
+                policy: 0,
+                ..Default::default()
+            },
+            vec![
+                Category::Worlds,
+                Category::Servers,
+                Category::Options,
+                Category::ModConfigs,
+                Category::ResourcePacks,
+                Category::ShaderPacks,
+                Category::Screenshots,
+            ],
+        ));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let plan = state
+            .plan
+            .as_ref()
+            .expect("real Stage 3 plan should be ready");
+        assert_eq!(plan.request.include.len(), 7);
+        assert!(plan.actions.iter().any(|a| a.category == Category::Worlds));
+        assert!(plan
+            .actions
+            .iter()
+            .any(|a| a.category == Category::ModConfigs));
+        assert!(plan
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::ReviewCompatibility { category: Category::Worlds, entry: Some(name) } if name == "Survival")));
+        assert!(plan
+            .warnings
+            .iter()
+            .any(|w| matches!(w, Warning::ReviewCompatibility { category: Category::ModConfigs, entry: Some(name) } if name == "sodium-options.json")));
+
+        let review = sink
+            .take()
+            .into_iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Review(Some(view)) => Some(view),
+                _ => None,
+            })
+            .expect("review view should be emitted");
+        assert_eq!(review.root, review::path(&dst_dir));
+        assert!(review.has_worlds);
+        assert!(!review.inplace_mods);
+        assert!(review.warnings.iter().any(|w| w.text.contains("Survival")));
+        assert!(review
+            .warnings
+            .iter()
+            .any(|w| w.text.contains("sodium-options.json")));
+        assert!(review
+            .actions
+            .iter()
+            .any(|a| a.badge_text == "check manually" && a.badge_tooltip.contains("mod IDs")));
+        assert!(review.actions.iter().any(|a| a.prominent_size));
+        assert!(review
+            .confirm_summary
+            .contains("Old files are backed up first and can be restored with Undo."));
+
+        // Gate check: Execute is ignored if closed == false.
+        state.handle_command(ControllerCommand::Execute(false, false));
+        assert!(state.executing.is_none());
+
+        // Including Mods requires Modrinth consent + non-Vanilla source loader.
+        state.clear_review();
+        sink.take();
+        state.handle_command(ControllerCommand::Plan(
+            MigrationDraft {
+                source: "src".into(),
+                destination: "dst".into(),
+                target: "1.20.1".into(),
+                policy: 0,
+                ..Default::default()
+            },
+            vec![Category::Worlds, Category::Mods],
+        ));
+        assert!(state.planning.is_none());
+        assert!(sink.take().iter().any(|u| matches!(
+            u,
+            UiUpdate::Error(Some(msg)) if msg.contains("Modrinth hash notice")
+        )));
+    }
 }

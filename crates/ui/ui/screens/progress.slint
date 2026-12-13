@@ -6,8 +6,8 @@ import { RunView } from "../types.slint";
 export component ProgressScreen inherits Rectangle {
     in property <RunView> run;
     in property <bool> active;
+    in-out property <bool> confirming;
     callback cancel();
-    private property <bool> confirming;
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
