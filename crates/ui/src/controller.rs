@@ -166,6 +166,7 @@ pub enum ControllerCommand {
 
 #[derive(Debug, Clone)]
 enum OpKind {
+    Cancel,
     Snapshots,
     Execute,
     Plan,
@@ -193,6 +194,7 @@ struct WorkerState {
     plan: Option<Plan>,
     plan_warnings: Vec<Warning>,
     executing: Option<OpId>,
+    run_engine: Option<Arc<dyn Engine>>,
     run: Run,
     report: Option<Report>,
     listing: Option<OpId>,
@@ -254,6 +256,7 @@ impl WorkerState {
             plan: None,
             plan_warnings: Vec::new(),
             executing: None,
+            run_engine: None,
             run: Run::default(),
             report: None,
             listing: None,
@@ -297,6 +300,9 @@ impl WorkerState {
         let op_id = self.next_op_id;
         self.next_op_id += 1;
         let engine = Arc::clone(&*self.engine.read().unwrap());
+        if matches!(kind, OpKind::Execute) {
+            self.run_engine = Some(engine.clone());
+        }
         let rx = engine.submit(command);
         self.active_receivers
             .insert(op_id, ActiveOperation { kind, rx });
@@ -938,8 +944,30 @@ impl WorkerState {
             .dispatch(UiUpdate::ScreenChanged(Screen::Progress));
     }
 
+    fn send_cancel(&mut self) {
+        if let Some(engine) = &self.run_engine {
+            // Wait for Started if the user cancelled immediately after submission.
+            if let Some(operation_id) = self.run.operation.clone() {
+                let rx = engine.submit(EngineCommand::Cancel { operation_id });
+                self.active_receivers.insert(
+                    self.next_op_id,
+                    ActiveOperation {
+                        kind: OpKind::Cancel,
+                        rx,
+                    },
+                );
+                self.next_op_id += 1;
+            }
+        } else if let Some(op) = self
+            .executing
+            .and_then(|id| self.active_receivers.get_mut(&id))
+        {
+            op.rx.close();
+        }
+    }
     fn finish_run(&mut self, message: &str) {
         self.executing = None;
+        self.run_engine = None;
         let view = result::build(&self.run, self.report.as_ref(), message);
         self.sink.dispatch(UiUpdate::Result(Box::new(view)));
         self.sink.dispatch(UiUpdate::Executing(false));
@@ -996,13 +1024,10 @@ impl WorkerState {
                 self.show_progress();
             }
             ControllerCommand::CancelRun => {
-                // Close only on explicit confirmation. Still drain any queued report and terminal.
-                if let Some(op) = self
-                    .executing
-                    .and_then(|id| self.active_receivers.get_mut(&id))
-                {
+                if self.executing.is_some() && !self.run.cancelled {
                     self.run.cancelled = true;
-                    op.rx.close();
+                    self.send_cancel();
+                    self.show_progress();
                 }
             }
             ControllerCommand::Execute(continue_on_error) => {
@@ -1263,6 +1288,9 @@ impl WorkerState {
         }
         if self.executing == Some(op_id) {
             if self.run.event(&event) {
+                if matches!(event, Event::Started { .. }) && self.run.cancelled {
+                    self.send_cancel();
+                }
                 self.sink.dispatch(UiUpdate::Progress(self.run.view()));
             }
             match &event {

@@ -16,7 +16,7 @@ export component ProgressScreen inherits Rectangle {
             badge-text: "Demo data";
             subtitle: root.active ? "You can visit other screens while this runs." : "Last operation";
             if root.active: AppButton {
-                text: "Cancel";
+                text: root.run.cancelling ? "Stopping…" : "Cancel"; enabled: !root.run.cancelling;
                 clicked => { root.confirming = true; }
             }
         }

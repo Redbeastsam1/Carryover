@@ -57,6 +57,7 @@ impl Run {
 
     pub fn view(&self) -> RunView {
         RunView {
+            cancelling: self.cancelled,
             log: self
                 .entries
                 .iter()
