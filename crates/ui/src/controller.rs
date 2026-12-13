@@ -4190,4 +4190,169 @@ mod tests {
         assert!(!mods_view.has_current_instance);
         assert!(mods_view.target_versions.is_empty());
     }
+
+    #[tokio::test]
+    async fn migrate_detects_categories_on_source_selection_and_handles_loading_and_errors() {
+        struct DetectStubEngine {
+            fail: Mutex<bool>,
+            calls: Mutex<Vec<String>>,
+        }
+
+        impl Engine for DetectStubEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                let (tx, rx) = mpsc::channel(8);
+                if let EngineCommand::Detect { instance } = command {
+                    self.calls.lock().unwrap().push(instance.clone());
+                    if *self.fail.lock().unwrap() {
+                        let _ = tx.try_send(Event::Error(EngineError::Failed(
+                            "permission denied reading saves".into(),
+                        )));
+                    } else {
+                        let detected = if instance == "pack-a" {
+                            vec![
+                                DetectedCategory {
+                                    category: Category::Worlds,
+                                    entries: 2,
+                                    files: 18,
+                                    bytes: 42_000_000,
+                                },
+                                DetectedCategory {
+                                    category: Category::Mods,
+                                    entries: 4,
+                                    files: 4,
+                                    bytes: 3_100_000,
+                                },
+                            ]
+                        } else {
+                            vec![DetectedCategory {
+                                category: Category::Options,
+                                entries: 1,
+                                files: 1,
+                                bytes: 2048,
+                            }]
+                        };
+                        let _ = tx.try_send(Event::Detected(detected));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                } else {
+                    let _ = tx.try_send(Event::Completed);
+                }
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir_a = tmp.path().join("pack-a");
+        let dir_b = tmp.path().join("pack-b");
+        std::fs::create_dir_all(dir_a.join("mods")).unwrap();
+        std::fs::create_dir_all(dir_b.join("mods")).unwrap();
+        let inst_a = Instance {
+            id: "pack-a".into(),
+            name: "Pack A".into(),
+            root: dir_a,
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.21.1".into(),
+                data_version: Some(3955),
+            },
+        };
+        let inst_b = Instance {
+            id: "pack-b".into(),
+            name: "Pack B".into(),
+            root: dir_b,
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            },
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let disc = vec![inst_a.clone(), inst_b.clone()];
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(RealEngine::new(Vec::new()).unwrap()),
+            sink.clone(),
+            Arc::new(move || disc.clone()),
+        );
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let engine = Arc::new(DetectStubEngine {
+            fail: Mutex::new(false),
+            calls: Mutex::new(Vec::new()),
+        });
+        state.swap_engine(engine.clone());
+
+        sink.take();
+        state.handle_command(ControllerCommand::Navigate(Screen::Migrate));
+        assert!(state.detect_loading);
+        assert!(sink.take().iter().any(|u| matches!(
+            u,
+            UiUpdate::MigrateDetect(view) if view.loading && view.error.is_none()
+        )));
+
+        drain_all(&mut state, &mut disc_rx).await;
+        assert!(!state.detect_loading);
+        assert_eq!(state.detect_loaded_for.as_deref(), Some("pack-a"));
+        assert_eq!(state.detected_categories.len(), 2);
+        let done_view = sink
+            .take()
+            .into_iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::MigrateDetect(v) => Some(v),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!done_view.loading);
+        assert!(done_view.error.is_none());
+        assert_eq!(done_view.source_index, Some(0));
+
+        // Phase 2a still refuses real planning for non-Mods categories.
+        state.handle_command(ControllerCommand::Plan(
+            MigrationDraft {
+                source: "pack-a".into(),
+                name: "NewPack".into(),
+                version: "1.21.1".into(),
+                loader: "Fabric".into(),
+                ..Default::default()
+            },
+            vec![Category::Worlds],
+        ));
+        assert!(state.planning.is_none() && state.plan.is_none());
+
+        // Selecting a different source triggers Detect for that instance.
+        *engine.fail.lock().unwrap() = true;
+        sink.take();
+        state.handle_command(ControllerCommand::SelectMigrateSource(1));
+        assert!(state.detect_loading);
+        drain_all(&mut state, &mut disc_rx).await;
+        assert!(!state.detect_loading);
+        assert!(state
+            .detect_error
+            .as_deref()
+            .is_some_and(|e| e.contains("permission denied reading saves")));
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::Error(Some(msg)) if msg.contains("permission denied reading saves")
+        )));
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::MigrateDetect(v) if !v.loading && v.error.is_some()
+        )));
+
+        // Retrying succeeds cleanly.
+        *engine.fail.lock().unwrap() = false;
+        state.handle_command(ControllerCommand::RetryDetect);
+        drain_all(&mut state, &mut disc_rx).await;
+        assert!(state.detect_error.is_none());
+        assert_eq!(state.detect_loaded_for.as_deref(), Some("pack-b"));
+        assert_eq!(
+            *engine.calls.lock().unwrap(),
+            vec!["pack-a", "pack-b", "pack-b"]
+        );
+    }
 }

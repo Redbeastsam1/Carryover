@@ -469,3 +469,126 @@ async fn capture_phase1() {
 
     ui.hide().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "Requires a Wayland session and Spectacle"]
+async fn capture_phase2a() {
+    use std::sync::Mutex;
+
+    struct DetectShotEngine {
+        fail: Mutex<bool>,
+    }
+
+    impl Engine for DetectShotEngine {
+        fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+            let (tx, rx) = mpsc::channel(8);
+            if matches!(command, EngineCommand::Detect { .. }) {
+                if *self.fail.lock().unwrap() {
+                    let _ = tx.try_send(Event::Error(EngineError::Failed(
+                        "couldn't read instance folder".into(),
+                    )));
+                } else {
+                    let _ = tx.try_send(Event::Detected(vec![
+                        DetectedCategory {
+                            category: Category::Worlds,
+                            entries: 2,
+                            files: 48,
+                            bytes: 84_500_000,
+                        },
+                        DetectedCategory {
+                            category: Category::Options,
+                            entries: 1,
+                            files: 1,
+                            bytes: 4_200,
+                        },
+                        DetectedCategory {
+                            category: Category::ModConfigs,
+                            entries: 6,
+                            files: 9,
+                            bytes: 128_000,
+                        },
+                        DetectedCategory {
+                            category: Category::ResourcePacks,
+                            entries: 1,
+                            files: 1,
+                            bytes: 12_300_000,
+                        },
+                        DetectedCategory {
+                            category: Category::Xaero,
+                            entries: 1,
+                            files: 5,
+                            bytes: 1_000_000,
+                        },
+                        DetectedCategory {
+                            category: Category::Mods,
+                            entries: 14,
+                            files: 14,
+                            bytes: 18_400_000,
+                        },
+                    ]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+            } else {
+                let _ = tx.try_send(Event::Completed);
+            }
+            rx
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let inst_dir = tmp.path().join("Survival");
+    let parent_dir = tmp.path().join("NewInstances");
+    std::fs::create_dir_all(inst_dir.join("mods")).unwrap();
+    std::fs::create_dir_all(&parent_dir).unwrap();
+    let inst = Instance {
+        id: "survival".into(),
+        name: "Survival".into(),
+        root: inst_dir,
+        launcher: Launcher::Prism,
+        loader: Loader::Fabric,
+        version: McVersion {
+            release: "1.21.1".into(),
+            data_version: Some(3955),
+        },
+    };
+    let inst_clone = inst.clone();
+
+    let ui = MainWindow::new().unwrap();
+    let sink = Arc::new(SlintUiSink {
+        window: ui.as_weak(),
+    });
+    let (mut state, mut disc_rx) = test_state(
+        Arc::new(RealEngine::new(Vec::new()).unwrap()),
+        sink,
+        Arc::new(move || vec![inst_clone.clone()]),
+    );
+    ui.show().unwrap();
+
+    state.handle_command(ControllerCommand::LoadInstances);
+    drain_all(&mut state, &mut disc_rx).await;
+    state.handle_command(ControllerCommand::ChooseParent);
+    state.handle_command(ControllerCommand::PickedFolder(Some(parent_dir)));
+    drain_all(&mut state, &mut disc_rx).await;
+
+    let engine = Arc::new(DetectShotEngine {
+        fail: Mutex::new(false),
+    });
+    state.swap_engine(engine.clone());
+
+    // 1. Loading state
+    state.handle_command(ControllerCommand::Navigate(Screen::Migrate));
+    capture(&ui, "phase2a-migrate-loading");
+
+    // 2. Detected breakdown state
+    drain_all(&mut state, &mut disc_rx).await;
+    capture(&ui, "phase2a-migrate-detected");
+
+    // 3. Error state
+    *engine.fail.lock().unwrap() = true;
+    state.handle_command(ControllerCommand::RetryDetect);
+    drain_all(&mut state, &mut disc_rx).await;
+    state.handle_command(ControllerCommand::DismissError);
+    capture(&ui, "phase2a-migrate-error");
+
+    ui.hide().unwrap();
+}
