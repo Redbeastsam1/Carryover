@@ -1045,6 +1045,9 @@ impl WorkerState {
         let view = result::build(&self.run, self.report.as_ref(), message);
         self.sink.dispatch(UiUpdate::Result(Box::new(view)));
         self.sink.dispatch(UiUpdate::Executing(false));
+        if self.data_source == DataSource::MyFolders && self.report.is_some() {
+            self.handle_command(ControllerCommand::RefreshSnapshots);
+        }
         self.run.finish(message);
         self.show_progress();
     }
@@ -1412,6 +1415,9 @@ impl WorkerState {
                     self.finish_run(message);
                 }
                 Event::Error(err) => {
+                    if err.to_string().contains("cancelled") {
+                        self.run.cancelled = true;
+                    }
                     let message = if self.run.game_running {
                         format!(
                             "Minecraft looks like it's running. Close it and try again. {}",

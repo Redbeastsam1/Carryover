@@ -8,6 +8,8 @@ fn basename(path: &Path) -> String {
 
 pub fn build(run: &Run, report: Option<&Report>, message: &str) -> ReportView {
     let mut view = ReportView {
+        duplicate: run.mod_update
+            && (run.cancelled || report.is_some_and(|r| !r.failed.is_empty())),
         undo: run.undo,
         outcome: message.into(),
         ..Default::default()

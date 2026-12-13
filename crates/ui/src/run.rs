@@ -8,6 +8,7 @@ pub struct Run {
     pub operation: Option<String>,
     total_bytes: u64,
     total_actions: u64,
+    pub mod_update: bool,
     pub game_running: bool,
     pub cancelled: bool,
     pub undo: bool,
@@ -19,7 +20,10 @@ pub struct Run {
 
 impl Run {
     pub fn migration(plan: &Plan) -> Self {
-        let mut run = Self::default();
+        let mut run = Self {
+            mod_update: review::inplace(plan),
+            ..Default::default()
+        };
         for action in plan.actions.iter().filter(|a| a.selected) {
             let p = if action.source.as_os_str().is_empty() {
                 &action.destination
