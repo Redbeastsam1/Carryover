@@ -333,6 +333,20 @@ async fn selection_is_a_pair_and_delete_cannot_run_alone() {
         }
         assert_eq!(p.actions.len(), 2);
         p.actions[0].selected = false;
+        let orphan = f
+            .events(EngineCommand::Execute {
+                plan: p.clone(),
+                continue_on_error: true,
+            })
+            .await;
+        assert!(matches!(
+            orphan.as_slice(),
+            [Event::Started { .. }, Event::Error(EngineError::Failed(reason))]
+                if reason.contains("orphaned Delete")
+        ));
+        assert!(!f.path("store").exists());
+        assert!(f.path("source/mods/a.jar").exists());
+        assert!(!f.path("source/mods/a-next.jar").exists());
         p.actions[1].selected = false;
         assert!(f.run(p, true).await.completed.is_empty());
         assert!(f.path("source/mods/a.jar").exists());
