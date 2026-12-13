@@ -71,7 +71,7 @@ fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
                 .unwrap_or_else(|| action_id.clone());
             (format!("{file} already exists in the destination. Check the action below."), false)
         }
-        Warning::ReviewCompatibility { category: c } => (
+        Warning::ReviewCompatibility { category: c, .. } => (
             format!("Check compatibility with the destination version and loader for {}.", category(*c)),
             false,
         ),
