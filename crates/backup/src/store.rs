@@ -3,6 +3,18 @@ use cap_std::fs::OpenOptions;
 use std::{fs, time::SystemTime};
 use uuid::Uuid;
 
+/// Closing one descriptor does not release a flock while another descriptor
+/// references the same open file description (for example, during fork/exec).
+pub(super) struct StoreLock(pub(super) fs::File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        if let Err(error) = self.0.unlock() {
+            tracing::warn!(%error, "failed to release snapshot store lock");
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     pub(super) path: PathBuf,
@@ -58,7 +70,7 @@ impl Store {
         Ok(base)
     }
 
-    pub(super) fn open(&self, create: bool) -> io::Result<(Dir, std::fs::File)> {
+    pub(super) fn open(&self, create: bool) -> io::Result<(Dir, StoreLock)> {
         let dir = anchor(&root(&self.path)?)?;
         inspect(&dir, Path::new("store.lock"))?;
         let lock = dir
@@ -68,6 +80,7 @@ impl Store {
             )?
             .into_std();
         lock.try_lock().map_err(io::Error::from)?;
+        let lock = StoreLock(lock);
         inventory(&dir)?;
         Ok((dir, lock))
     }
@@ -75,7 +88,7 @@ impl Store {
     pub(super) fn create(
         &self,
         preview: prepare::Preview,
-    ) -> io::Result<(Manifest, Dir, std::fs::File)> {
+    ) -> io::Result<(Manifest, Dir, StoreLock)> {
         self.location(&preview.source, &preview.destination)?;
         fs::create_dir_all(&self.path)?;
         self.location(&preview.source, &preview.destination)?;

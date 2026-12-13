@@ -679,3 +679,17 @@ fn java_style_lock_blocks_a_second_process() {
         .unwrap()
         .contains("1 passed"));
 }
+
+#[cfg(unix)]
+#[test]
+fn store_releases_lock_even_if_a_descriptor_survives() {
+    let f = Fixture::new();
+    fs::create_dir_all(&f.store.path).unwrap();
+    let (_, guard) = f.store.open(true).unwrap();
+    // Like a descriptor inherited between fork and exec, this shares the
+    // open file description but must not extend the operation's critical section.
+    let _inherited = guard.0.try_clone().unwrap();
+    assert!(f.store.open(false).is_err());
+    drop(guard);
+    let _next = f.store.open(false).unwrap();
+}
