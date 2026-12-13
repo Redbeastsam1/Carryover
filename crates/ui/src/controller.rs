@@ -578,6 +578,7 @@ impl WorkerState {
             })
             .collect();
         (!selected.is_empty()).then(|| PlanRequest {
+            server_remap: Default::default(),
             from: inst.id.clone(),
             to: Destination::Existing(inst.id.clone()),
             include: vec![Category::Mods],
@@ -3416,6 +3417,7 @@ mod tests {
         assert_eq!(
             plan_req,
             PlanRequest {
+                server_remap: Default::default(),
                 from: "pack".into(),
                 to: Destination::Existing("pack".into()),
                 include: vec![Category::Mods],
@@ -3573,6 +3575,7 @@ mod tests {
 
         // Inject an orphaned Delete in an in-place Mods plan and verify UNSAFE block.
         let bad_req = PlanRequest {
+            server_remap: Default::default(),
             from: "pack".into(),
             to: Destination::Existing("pack".into()),
             include: vec![Category::Mods],
