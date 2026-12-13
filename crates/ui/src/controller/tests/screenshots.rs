@@ -68,7 +68,7 @@ async fn capture_demo() {
             categories,
         ));
         drain_all(&mut state, &mut rx).await;
-        state.handle_command(ControllerCommand::Execute(true));
+        state.handle_command(ControllerCommand::Execute(true, false));
         // The current-thread runtime pauses at this event while Slint renders both themes.
         if policy == 0 {
             while state.run.view().percent < 55 {

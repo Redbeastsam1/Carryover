@@ -84,7 +84,7 @@ export component MainWindow inherits Window {
     in property <string> review-route;
     callback toggle-action(string);
     callback edit-migration();
-    callback execute-plan(bool);
+    in-out property <bool> confirm-run; in property <string> run-path; callback execute-plan(bool,bool);
     callback toggle-category(int);
     callback create-plan(MigrationDraft);
 
@@ -375,10 +375,10 @@ export component MainWindow inherits Window {
                     busy: root.planning || root.executing;
                     toggle-action(id) => { root.toggle-action(id); }
                     edit-migration => { root.edit-migration(); }
-                    execute-plan(keep-going) => { root.execute-plan(keep-going); }
+                    confirming <=> root.confirm-run; run-path: root.run-path; execute-plan(keep-going, closed) => { root.execute-plan(keep-going,closed); }
                 }
 
-                if root.current-screen == Screen.progress && root.executing: ProgressScreen {
+                if root.current-screen == Screen.progress && root.executing: ProgressScreen { real: root.data-source == DataSource.my-folders;
                     width: 100%;
                     height: 100%;
                     run: root.run-view;
@@ -386,7 +386,7 @@ export component MainWindow inherits Window {
                     cancel => { root.cancel-run(); }
                 }
 
-                if root.current-screen == Screen.progress && !root.executing: ReportScreen {
+                if root.current-screen == Screen.progress && !root.executing: ReportScreen { real: root.data-source == DataSource.my-folders;
                     width: 100%;
                     height: 100%;
                     result: root.result;

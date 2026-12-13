@@ -12,6 +12,7 @@ pub struct Review {
     pub actions: Vec<ReviewAction>,
     pub warnings: Vec<ReviewWarning>,
     pub route: String,
+    pub root: String,
     pub count: i32,
     pub size: String,
     pub replacements: i32,
@@ -255,6 +256,7 @@ pub fn build(
         }
     }
     Review {
+        root: String::new(),
         actions,
         warnings,
         count,
@@ -265,10 +267,12 @@ pub fn build(
 }
 
 pub fn apply(ui: &MainWindow, view: Option<Box<Review>>) {
+    ui.set_confirm_run(false);
     ui.set_reviewing(view.is_some());
     if let Some(v) = view {
         ui.set_review_actions(ModelRc::new(VecModel::from(v.actions)));
         ui.set_review_warnings(ModelRc::new(VecModel::from(v.warnings)));
+        ui.set_run_path(v.root.into());
         ui.set_review_count(v.count);
         ui.set_review_size(v.size.into());
         ui.set_review_route(v.route.into());
@@ -281,5 +285,7 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
     ui.on_toggle_action(move |id| c.send(ControllerCommand::ToggleAction(id.to_string())));
     let c = controller.clone();
     ui.on_edit_migration(move || c.send(ControllerCommand::EditMigration));
-    ui.on_execute_plan(move |keep_going| controller.send(ControllerCommand::Execute(keep_going)));
+    ui.on_execute_plan(move |keep_going, closed| {
+        controller.send(ControllerCommand::Execute(keep_going, closed))
+    });
 }

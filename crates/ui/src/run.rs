@@ -8,6 +8,7 @@ pub struct Run {
     pub operation: Option<String>,
     total_bytes: u64,
     total_actions: u64,
+    pub game_running: bool,
     pub cancelled: bool,
     pub undo: bool,
     pub originals: HashMap<String, std::path::PathBuf>,

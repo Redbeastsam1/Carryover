@@ -128,7 +128,7 @@ pub enum ControllerCommand {
     Plan(MigrationDraft, Vec<Category>),
     EditMigration,
     ToggleAction(String),
-    Execute(bool),
+    Execute(bool, bool),
     RefreshSnapshots,
     CancelRun,
     Undo(String),
@@ -193,6 +193,7 @@ struct WorkerState {
     sink: Arc<dyn UiSink>,
     active_receivers: HashMap<OpId, ActiveOperation>,
     planning: Option<OpId>,
+    requested: Option<carryover_types::PlanRequest>,
     plan: Option<Plan>,
     review_mods: Vec<ModInfo>,
     plan_warnings: Vec<Warning>,
@@ -256,6 +257,7 @@ impl WorkerState {
             sink,
             active_receivers: HashMap::new(),
             planning: None,
+            requested: None,
             plan: None,
             review_mods: vec![],
             plan_warnings: Vec::new(),
@@ -314,6 +316,9 @@ impl WorkerState {
     }
 
     fn swap_engine(&mut self, new_engine: Arc<dyn Engine>) {
+        if self.requested.is_some() {
+            self.clear_review();
+        }
         *self.engine.write().unwrap() = new_engine;
     }
 
@@ -423,6 +428,8 @@ impl WorkerState {
             self.report_error(err);
             return;
         }
+        self.report = None;
+        self.sink.dispatch(UiUpdate::Result(Box::default()));
         self.clear_review();
         self.planning = None;
         self.sink.dispatch(UiUpdate::Planning(false));
@@ -969,19 +976,35 @@ impl WorkerState {
         }
     }
 
+    fn real_path(&self, p: &Plan) -> Option<PathBuf> {
+        if self.requested.as_ref() != Some(&p.request)
+            || p.actions.iter().any(|a| a.category != Category::Mods)
+        {
+            return None;
+        }
+        if review::inplace(p) {
+            return self
+                .instances
+                .iter()
+                .find(|i| i.id == p.request.from)
+                .map(|i| i.root.clone());
+        }
+        None
+    }
     fn emit_review(&self) {
         let view = self.plan.as_ref().map(|p| {
-            Box::new(review::build(
-                p,
-                &self.plan_warnings,
-                &self.instances,
-                &self.review_mods,
-            ))
+            let mut view =
+                review::build(p, &self.plan_warnings, &self.instances, &self.review_mods);
+            if let Some(path) = self.real_path(p) {
+                view.root = review::path(&path)
+            }
+            Box::new(view)
         });
         self.sink.dispatch(UiUpdate::Review(view));
     }
 
     fn clear_review(&mut self) {
+        self.requested = None;
         self.plan = None;
         self.review_mods.clear();
         self.plan_warnings.clear();
@@ -1027,6 +1050,17 @@ impl WorkerState {
     }
 
     fn handle_command(&mut self, cmd: ControllerCommand) {
+        if self.executing.is_some()
+            && matches!(
+                cmd,
+                ControllerCommand::ResetSettings | ControllerCommand::SelectDataSource(_)
+            )
+        {
+            self.report_error(EngineError::Failed(
+                "Wait for this run to finish before changing data sources.".into(),
+            ));
+            return;
+        }
         match cmd {
             ControllerCommand::EditMigration => {
                 if self.planning.is_none() {
@@ -1077,11 +1111,18 @@ impl WorkerState {
                     self.show_progress();
                 }
             }
-            ControllerCommand::Execute(continue_on_error) => {
-                if self.data_source != DataSource::Demo
-                    || self.planning.is_some()
-                    || self.executing.is_some()
+            ControllerCommand::Execute(continue_on_error, closed) => {
+                if self.data_source == DataSource::MyFolders
+                    && (!closed
+                        || !migration::REAL_MOD_UPDATES_AVAILABLE
+                        || !self
+                            .plan
+                            .as_ref()
+                            .is_some_and(|p| self.real_path(p).is_some()))
                 {
+                    return;
+                }
+                if self.planning.is_some() || self.executing.is_some() {
                     return;
                 }
                 if self.plan.as_ref().is_some_and(|p| !review::valid(p)) {
@@ -1312,6 +1353,7 @@ impl WorkerState {
             ControllerCommand::UpdateSelected => {
                 if self.planning.is_none() && self.executing.is_none() && self.plan.is_none() {
                     if let Some(request) = self.update_request() {
+                        self.requested = Some(request.clone());
                         self.review_mods = self.mods.clone();
                         self.plan_warnings.clear();
                         self.planning =
@@ -1349,6 +1391,9 @@ impl WorkerState {
             });
         }
         if self.executing == Some(op_id) {
+            if matches!(event, Event::Warning(Warning::GameRunning)) {
+                self.run.game_running = true;
+            }
             if self.run.event(&event) {
                 if matches!(event, Event::Started { .. }) && self.run.cancelled {
                     self.send_cancel();
@@ -1366,7 +1411,17 @@ impl WorkerState {
                     };
                     self.finish_run(message);
                 }
-                Event::Error(err) => self.finish_run(&err.to_string()),
+                Event::Error(err) => {
+                    let message = if self.run.game_running {
+                        format!(
+                            "Minecraft looks like it's running. Close it and try again. {}",
+                            err
+                        )
+                    } else {
+                        err.to_string()
+                    };
+                    self.finish_run(&message);
+                }
                 _ => {}
             }
         }
@@ -1394,7 +1449,9 @@ impl WorkerState {
                 {
                     self.handle_command(ControllerCommand::Navigate(Screen::Migrate));
                 }
-                if !review::valid(&plan) {
+                if (self.data_source == DataSource::MyFolders && self.real_path(&plan).is_none())
+                    || !review::valid(&plan)
+                {
                     self.clear_review();
                     self.report_error(EngineError::Failed(review::UNSAFE.into()));
                     return;
@@ -2147,8 +2204,8 @@ mod tests {
             review::build(&expected, &[], &state.instances, &[]).replacements,
             2
         );
-        state.handle_command(ControllerCommand::Execute(true));
-        state.handle_command(ControllerCommand::Execute(false));
+        state.handle_command(ControllerCommand::Execute(true, false));
+        state.handle_command(ControllerCommand::Execute(false, false));
         state.handle_command(ControllerCommand::Navigate(Screen::Home));
         assert!(state.plan.is_none());
         assert_eq!(state.active_receivers.len(), 1);
