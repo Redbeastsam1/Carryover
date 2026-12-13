@@ -15,6 +15,9 @@ pub const VISIBLE_CATEGORIES: &[Category] = &[
     Category::ModConfigs,
     Category::ResourcePacks,
     Category::ShaderPacks,
+    Category::Xaero,
+    Category::Litematica,
+    Category::Schematics,
     Category::Screenshots,
     Category::Mods,
 ];
@@ -354,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn detect_maps_visible_categories_hides_deferred_and_disables_unfound_and_non_mods() {
+    fn detect_maps_visible_categories_and_disables_unfound_and_non_mods() {
         let detected = vec![
             DetectedCategory {
                 category: Category::Worlds,
@@ -390,13 +393,9 @@ mod tests {
 
         let (items, checked_count, includes_mods, found_count) =
             category_items_from_detected(&detected, &[], false);
-        assert_eq!(items.len(), 8);
-        assert!(!items.iter().any(|i| matches!(
-            i.title.as_str(),
-            "Xaero’s maps" | "Litematica" | "Schematics"
-        )));
-        assert_eq!(found_count, 2);
-        assert_eq!(checked_count, 2);
+        assert_eq!(items.len(), 11);
+        assert_eq!(found_count, 5);
+        assert_eq!(checked_count, 5);
         assert!(includes_mods);
 
         let worlds = items.iter().find(|i| i.title == "Worlds").unwrap();

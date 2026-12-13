@@ -1184,17 +1184,7 @@ impl WorkerState {
     }
 
     fn real_path(&self, p: &Plan) -> Option<PathBuf> {
-        let disallowed = |c: Category| {
-            matches!(
-                c,
-                Category::Xaero | Category::Litematica | Category::Schematics
-            )
-        };
-        if p.request.include.is_empty()
-            || p.request.include.iter().copied().any(disallowed)
-            || self.requested.as_ref() != Some(&p.request)
-            || p.actions.iter().any(|a| disallowed(a.category))
-        {
+        if p.request.include.is_empty() || self.requested.as_ref() != Some(&p.request) {
             return None;
         }
         if matches!(&p.request.to, carryover_types::Destination::Existing(id) if id == &p.request.from)
@@ -1455,17 +1445,7 @@ impl WorkerState {
                 let enforce_real_checks = !self.preserve_test_engine;
                 #[cfg(not(test))]
                 let enforce_real_checks = true;
-                let has_deferred = include.iter().any(|c| {
-                    matches!(
-                        c,
-                        Category::Xaero | Category::Litematica | Category::Schematics
-                    )
-                });
-                if self.planning.is_some()
-                    || self.executing.is_some()
-                    || self.plan.is_some()
-                    || has_deferred
-                {
+                if self.planning.is_some() || self.executing.is_some() || self.plan.is_some() {
                     return;
                 }
                 match migration::request(draft, include, &self.instances, &self.known_versions) {
@@ -2925,14 +2905,6 @@ mod tests {
             request.target_version.as_ref().unwrap().data_version,
             Some(3955)
         );
-        state.clear_review();
-        state.preserve_test_engine = false;
-        state.handle_command(ControllerCommand::Plan(
-            draft.clone(),
-            vec![Category::Xaero],
-        ));
-        assert!(state.planning.is_none() && state.plan.is_none());
-        drain_all(&mut state, &mut rx).await;
     }
     use super::*;
     use engine::MockEngine;
@@ -4600,17 +4572,6 @@ mod tests {
         assert!(!done_view.loading);
         assert!(done_view.error.is_none());
         assert_eq!(done_view.source_index, Some(0));
-
-        // Deferred categories (Xaero, Litematica, Schematics) remain refused.
-        state.handle_command(ControllerCommand::Plan(
-            MigrationDraft {
-                source: "pack-a".into(),
-                destination: "pack-b".into(),
-                ..Default::default()
-            },
-            vec![Category::Xaero],
-        ));
-        assert!(state.planning.is_none() && state.plan.is_none());
 
         // Selecting a different source triggers Detect for that instance.
         *engine.fail.lock().unwrap() = true;
