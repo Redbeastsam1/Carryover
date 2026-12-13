@@ -1,11 +1,23 @@
 use carryover_types::{
-    Category, ConflictPolicy, Destination, EngineError, Instance, Loader, McVersion, PlanRequest,
+    Category, ConflictPolicy, Destination, DetectedCategory, EngineError, Instance, Loader,
+    McVersion, PlanRequest,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::sync::Arc;
 
-use crate::controller::{parse_mod_loader, AppController, ControllerCommand};
+use crate::controller::{parse_mod_loader, AppController, ControllerCommand, MigrateDetectView};
 use crate::{CategoryItem, InstanceItem, MainWindow, MigrationDraft};
+
+pub const VISIBLE_CATEGORIES: &[Category] = &[
+    Category::Worlds,
+    Category::Servers,
+    Category::Options,
+    Category::ModConfigs,
+    Category::ResourcePacks,
+    Category::ShaderPacks,
+    Category::Screenshots,
+    Category::Mods,
+];
 
 pub const CATEGORIES: &[(Category, &str, &str)] = &[
     (Category::Worlds, "Worlds", "Saved worlds and player data"),
@@ -76,20 +88,102 @@ pub fn set_choices(ui: &MainWindow, items: &[InstanceItem]) {
 }
 
 pub fn default_category_items() -> Vec<CategoryItem> {
-    CATEGORIES
+    VISIBLE_CATEGORIES
         .iter()
-        .map(|&(_, title, description)| CategoryItem {
-            title: title.into(),
-            description: description.into(),
-            checked: false,
+        .filter_map(|&category| {
+            CATEGORIES
+                .iter()
+                .find(|entry| entry.0 == category)
+                .map(|&(_, title, description)| CategoryItem {
+                    title: title.into(),
+                    description: description.into(),
+                    details: String::new().into(),
+                    checked: false,
+                    enabled: false,
+                    found: false,
+                })
         })
         .collect()
 }
 
+fn count_label(count: u64, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+pub fn format_detected_details(entry: &DetectedCategory) -> String {
+    format!(
+        "{} · {} · {}",
+        count_label(entry.entries, "entry", "entries"),
+        count_label(entry.files, "file", "files"),
+        crate::review::size(entry.bytes.into()),
+    )
+}
+
+pub fn category_items_from_detected(
+    detected: &[DetectedCategory],
+    previous: &[CategoryItem],
+) -> (Vec<CategoryItem>, i32, bool, i32) {
+    let mut items = Vec::with_capacity(VISIBLE_CATEGORIES.len());
+    let mut checked_count = 0;
+    let mut found_count = 0;
+    let mut includes_mods = false;
+
+    for &category in VISIBLE_CATEGORIES {
+        let Some(&(_, title, description)) = CATEGORIES.iter().find(|entry| entry.0 == category)
+        else {
+            continue;
+        };
+        let found_entry = detected
+            .iter()
+            .find(|d| d.category == category && (d.entries > 0 || d.files > 0));
+        let prev = previous.iter().find(|p| p.title.as_str() == title);
+        let (details, checked, enabled, found) = match found_entry {
+            Some(entry) if category == Category::Mods => {
+                found_count += 1;
+                let checked = prev.is_none_or(|p| !p.found || p.checked);
+                if checked {
+                    checked_count += 1;
+                    includes_mods = true;
+                }
+                (format_detected_details(entry), checked, true, true)
+            }
+            Some(entry) => {
+                found_count += 1;
+                (
+                    format!(
+                        "{} · Migrating this category isn't enabled yet",
+                        format_detected_details(entry)
+                    ),
+                    false,
+                    false,
+                    true,
+                )
+            }
+            None => (
+                "Nothing found in this instance".to_owned(),
+                false,
+                false,
+                false,
+            ),
+        };
+
+        items.push(CategoryItem {
+            title: title.into(),
+            description: description.into(),
+            details: details.into(),
+            checked,
+            enabled,
+            found,
+        });
+    }
+
+    (items, checked_count, includes_mods, found_count)
+}
+
 pub fn apply_mods_prefill(items: &mut [CategoryItem]) -> i32 {
     let mut checked = 0;
-    for (item, &(category, _, _)) in items.iter_mut().zip(CATEGORIES.iter()) {
-        item.checked = category == Category::Mods;
+    for (item, &category) in items.iter_mut().zip(VISIBLE_CATEGORIES.iter()) {
+        item.checked = category == Category::Mods && (item.enabled || !item.found);
         if item.checked {
             checked += 1;
         }
@@ -101,11 +195,26 @@ pub fn prefill_mods(ui: &MainWindow, source_index: i32, target_version: &str) {
     let mut items: Vec<CategoryItem> = ui.get_categories().iter().collect();
     let count = apply_mods_prefill(&mut items);
     ui.set_categories(ModelRc::new(VecModel::from(items)));
-    ui.set_includes_mods(true);
+    ui.set_includes_mods(count > 0);
     ui.set_category_count(count);
     ui.set_migrate_source_index(source_index);
     ui.set_migrate_target_version(target_version.into());
     ui.set_migrate_instance_version(target_version.into());
+}
+
+pub fn apply_detect(ui: &MainWindow, view: MigrateDetectView) {
+    if let Some(index) = view.source_index {
+        ui.set_migrate_source_index(index);
+    }
+    ui.set_migrate_detect_loading(view.loading);
+    ui.set_migrate_detect_error(view.error.clone().unwrap_or_default().into());
+    let previous: Vec<CategoryItem> = ui.get_categories().iter().collect();
+    let (items, checked_count, includes_mods, found_count) =
+        category_items_from_detected(&view.categories, &previous);
+    ui.set_categories(ModelRc::new(VecModel::from(items)));
+    ui.set_category_count(checked_count);
+    ui.set_includes_mods(includes_mods);
+    ui.set_migrate_found_count(found_count);
 }
 
 pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
@@ -116,16 +225,27 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
         let Some(ui) = weak.upgrade() else { return };
         let model = ui.get_categories();
         if let Some(mut item) = model.row_data(index as usize) {
+            if !item.enabled {
+                return;
+            }
             item.checked = !item.checked;
             model.set_row_data(index as usize, item);
             ui.set_includes_mods(
                 model
                     .iter()
-                    .zip(CATEGORIES.iter())
-                    .any(|(item, c)| item.checked && c.0 == Category::Mods),
+                    .zip(VISIBLE_CATEGORIES.iter())
+                    .any(|(item, &c)| item.checked && c == Category::Mods),
             );
             ui.set_category_count(model.iter().filter(|i| i.checked).count() as i32);
         }
+    });
+    let selector = Arc::clone(&controller);
+    ui.on_select_migrate_source(move |index| {
+        selector.send(ControllerCommand::SelectMigrateSource(index));
+    });
+    let retrier = Arc::clone(&controller);
+    ui.on_retry_detect(move || {
+        retrier.send(ControllerCommand::RetryDetect);
     });
     ui.on_create_plan(move |draft| {
         controller.send(ControllerCommand::Plan(draft, vec![Category::Mods]));
@@ -214,8 +334,76 @@ mod tests {
         items[0].checked = true;
         let count = apply_mods_prefill(&mut items);
         assert_eq!(count, 1);
-        for (item, &(category, _, _)) in items.iter().zip(CATEGORIES.iter()) {
+        for (item, &category) in items.iter().zip(VISIBLE_CATEGORIES.iter()) {
             assert_eq!(item.checked, category == Category::Mods);
         }
+    }
+
+    #[test]
+    fn detect_maps_visible_categories_hides_deferred_and_disables_unfound_and_non_mods() {
+        let detected = vec![
+            DetectedCategory {
+                category: Category::Worlds,
+                entries: 1,
+                files: 12,
+                bytes: 81_000_000,
+            },
+            DetectedCategory {
+                category: Category::Xaero,
+                entries: 2,
+                files: 10,
+                bytes: 50_000,
+            },
+            DetectedCategory {
+                category: Category::Litematica,
+                entries: 1,
+                files: 1,
+                bytes: 1_000,
+            },
+            DetectedCategory {
+                category: Category::Schematics,
+                entries: 1,
+                files: 1,
+                bytes: 1_000,
+            },
+            DetectedCategory {
+                category: Category::Mods,
+                entries: 3,
+                files: 3,
+                bytes: 2_400_000,
+            },
+        ];
+
+        let (items, checked_count, includes_mods, found_count) =
+            category_items_from_detected(&detected, &[]);
+        assert_eq!(items.len(), 8);
+        assert!(!items.iter().any(|i| matches!(
+            i.title.as_str(),
+            "Xaero’s maps" | "Litematica" | "Schematics"
+        )));
+        assert_eq!(found_count, 2);
+        assert_eq!(checked_count, 1);
+        assert!(includes_mods);
+
+        let worlds = items.iter().find(|i| i.title == "Worlds").unwrap();
+        assert!(worlds.found);
+        assert!(!worlds.enabled);
+        assert!(!worlds.checked);
+        assert_eq!(
+            worlds.details,
+            "1 entry · 12 files · 81.0 MB · Migrating this category isn't enabled yet"
+        );
+
+        let servers = items.iter().find(|i| i.title == "Servers").unwrap();
+        assert!(!servers.found);
+        assert!(!servers.enabled);
+        assert!(!servers.checked);
+        assert_eq!(servers.details, "Nothing found in this instance");
+
+        let mods = items.iter().find(|i| i.title == "Mods").unwrap();
+        assert!(mods.found);
+        assert!(mods.enabled);
+        assert!(mods.checked);
+        assert_eq!(mods.details, "3 entries · 3 files · 2.4 MB");
     }
 }

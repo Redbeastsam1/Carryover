@@ -69,6 +69,7 @@ impl UiSink for SlintUiSink {
                 source_index,
                 target_version,
             } => migration::prefill_mods(&ui, source_index, &target_version),
+            UiUpdate::MigrateDetect(view) => migration::apply_detect(&ui, view),
             UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
             UiUpdate::ConfirmMetadataDialog(view) => apply_confirm_metadata_dialog(&ui, view),
         });

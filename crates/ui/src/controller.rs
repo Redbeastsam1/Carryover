@@ -8,9 +8,9 @@ use std::task::Poll;
 use std::thread::JoinHandle;
 
 use carryover_types::{
-    ActionKind, Category, EngineCommand, EngineError, Event, Instance, InstanceId, Launcher,
-    Loader, McVersion, MinecraftVersionInfo, ModInfo, Plan, Report, SnapshotInfo, UpdateStatus,
-    VersionKind, Warning,
+    ActionKind, Category, DetectedCategory, EngineCommand, EngineError, Event, Instance,
+    InstanceId, Launcher, Loader, McVersion, MinecraftVersionInfo, ModInfo, Plan, Report,
+    SnapshotInfo, UpdateStatus, VersionKind, Warning,
 };
 use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
@@ -101,6 +101,14 @@ pub struct ModsView {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct MigrateDetectView {
+    pub source_index: Option<i32>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub categories: Vec<DetectedCategory>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum UiUpdate {
     Theme(i32),
     Notice(&'static str),
@@ -121,6 +129,7 @@ pub enum UiUpdate {
         source_index: i32,
         target_version: String,
     },
+    MigrateDetect(MigrateDetectView),
     AddFolderDialog(AddFolderDialogView),
     ConfirmMetadataDialog(ConfirmMetadataDialogView),
 }
@@ -174,6 +183,8 @@ pub enum ControllerCommand {
     SelectNoMods,
     UpdateSelected,
     MigrateModsToNewInstance,
+    SelectMigrateSource(i32),
+    RetryDetect,
     ToggleMod(String),
 }
 
@@ -186,6 +197,7 @@ enum OpKind {
     Plan,
     Instances,
     Versions,
+    Detect(InstanceId),
     CheckModUpdates {
         instance_id: InstanceId,
         target_version: McVersion,
@@ -259,6 +271,13 @@ struct WorkerState {
     mods_loaded_for: Option<(InstanceId, McVersion)>,
     modrinth_hash_notice_accepted: bool,
     hash_notice_open: bool,
+
+    migrate_source_id: Option<InstanceId>,
+    detected_categories: Vec<DetectedCategory>,
+    detect_loading: bool,
+    detect_error: Option<String>,
+    latest_detect_op: Option<OpId>,
+    detect_loaded_for: Option<InstanceId>,
 }
 
 impl WorkerState {
@@ -329,6 +348,12 @@ impl WorkerState {
             mods_loaded_for: None,
             modrinth_hash_notice_accepted: false,
             hash_notice_open: false,
+            migrate_source_id: None,
+            detected_categories: Vec::new(),
+            detect_loading: false,
+            detect_error: None,
+            latest_detect_op: None,
+            detect_loaded_for: None,
         }
     }
 
@@ -653,6 +678,68 @@ impl WorkerState {
 
     fn emit_mods(&self) {
         self.sink.dispatch(UiUpdate::Mods(self.build_mods_view()));
+    }
+
+    fn current_migrate_source_index(&self) -> Option<i32> {
+        let id = self.migrate_source_id.as_deref()?;
+        self.instances
+            .iter()
+            .position(|i| i.id == id)
+            .map(|idx| idx as i32)
+    }
+
+    pub(super) fn emit_migrate_detect(&self) {
+        self.sink
+            .dispatch(UiUpdate::MigrateDetect(MigrateDetectView {
+                source_index: self.current_migrate_source_index(),
+                loading: self.detect_loading,
+                error: self.detect_error.clone(),
+                categories: self.detected_categories.clone(),
+            }));
+    }
+
+    fn start_detect(&mut self, instance_id: &str) {
+        self.migrate_source_id = Some(instance_id.to_owned());
+        self.detect_loading = true;
+        self.detect_error = None;
+        self.detected_categories.clear();
+        self.detect_loaded_for = None;
+        let op_id = self.submit(
+            OpKind::Detect(instance_id.to_owned()),
+            EngineCommand::Detect {
+                instance: instance_id.to_owned(),
+            },
+        );
+        self.latest_detect_op = Some(op_id);
+        self.emit_migrate_detect();
+    }
+
+    fn ensure_migrate_source_and_detect(&mut self) {
+        if let Some(existing) = self.migrate_source_id.as_deref() {
+            if !self.instances.iter().any(|i| i.id == existing) {
+                self.migrate_source_id = None;
+            }
+        }
+        if self.migrate_source_id.is_none() {
+            self.migrate_source_id = self
+                .current_instance_id
+                .clone()
+                .filter(|id| self.instances.iter().any(|i| &i.id == id))
+                .or_else(|| self.instances.first().map(|i| i.id.clone()));
+        }
+        if let Some(id) = self.migrate_source_id.clone() {
+            if self.detect_loaded_for.as_deref() != Some(id.as_str())
+                && self.latest_detect_op.is_none()
+            {
+                self.start_detect(&id);
+            }
+        } else {
+            self.detected_categories.clear();
+            self.detect_loaded_for = None;
+            self.detect_loading = false;
+            self.detect_error = None;
+            self.emit_migrate_detect();
+        }
     }
 
     fn start_versions_load(&mut self) {
@@ -1326,6 +1413,9 @@ impl WorkerState {
                 if screen == Screen::Backups {
                     self.handle_command(ControllerCommand::RefreshSnapshots);
                 }
+                if screen == Screen::Migrate && self.plan.is_none() {
+                    self.ensure_migrate_source_and_detect();
+                }
                 if screen == Screen::Mods {
                     if let (Some(inst), Some(target)) = (
                         self.current_instance(),
@@ -1528,7 +1618,7 @@ impl WorkerState {
                 }
             }
             ControllerCommand::MigrateModsToNewInstance => {
-                let Some(inst) = self.current_instance() else {
+                let Some(inst) = self.current_instance().cloned() else {
                     return;
                 };
                 let target_release = self
@@ -1543,12 +1633,41 @@ impl WorkerState {
                 if self.planning.is_none() && self.executing.is_none() && self.plan.is_some() {
                     self.clear_review();
                 }
+                self.migrate_source_id = Some(inst.id.clone());
                 self.sink.dispatch(UiUpdate::MigratePrefill {
                     source_index,
                     target_version: target_release,
                 });
                 self.current_screen = Screen::Migrate;
                 self.sink.dispatch(UiUpdate::ScreenChanged(Screen::Migrate));
+                if self.detect_loaded_for.as_deref() != Some(inst.id.as_str()) {
+                    self.start_detect(&inst.id);
+                }
+            }
+            ControllerCommand::SelectMigrateSource(index) => {
+                let Some(inst) = usize::try_from(index)
+                    .ok()
+                    .and_then(|idx| self.instances.get(idx))
+                    .cloned()
+                else {
+                    return;
+                };
+                if self.migrate_source_id.as_deref() == Some(inst.id.as_str())
+                    && (self.detect_loaded_for.as_deref() == Some(inst.id.as_str())
+                        || self.detect_loading)
+                {
+                    return;
+                }
+                self.start_detect(&inst.id);
+            }
+            ControllerCommand::RetryDetect => {
+                let id = self
+                    .migrate_source_id
+                    .clone()
+                    .or_else(|| self.instances.first().map(|i| i.id.clone()));
+                if let Some(id) = id {
+                    self.start_detect(&id);
+                }
             }
             ControllerCommand::ToggleMod(id) => {
                 if !self.mods.iter().any(|m| mod_key(m) == id) {
@@ -1668,6 +1787,10 @@ impl WorkerState {
             Event::Instances(rows) => {
                 if self.latest_instances_op == Some(op_id) {
                     self.instances = rows;
+                    self.detect_loaded_for = None;
+                    self.detected_categories.clear();
+                    self.detect_error = None;
+                    self.latest_detect_op = None;
                     if let Some(selected) = &self.current_instance_id {
                         if !self.instances.iter().any(|i| &i.id == selected) {
                             self.current_instance_id = None;
@@ -1680,7 +1803,22 @@ impl WorkerState {
                     self.refresh_visible_versions();
                     self.emit_instances();
                     self.emit_mods();
+                    if self.current_screen == Screen::Migrate && self.plan.is_none() {
+                        self.ensure_migrate_source_and_detect();
+                    } else {
+                        self.emit_migrate_detect();
+                    }
                     self.start_versions_load();
+                }
+            }
+            Event::Detected(rows) => {
+                if self.latest_detect_op == Some(op_id) {
+                    if let OpKind::Detect(id) = kind {
+                        self.detected_categories = rows;
+                        self.detect_loaded_for = Some(id);
+                        self.detect_error = None;
+                        self.emit_migrate_detect();
+                    }
                 }
             }
             Event::MinecraftVersions(rows) => {
@@ -1753,6 +1891,12 @@ impl WorkerState {
                 if self.latest_versions_op == Some(op_id) {
                     self.latest_versions_op = None;
                 }
+                if self.latest_detect_op == Some(op_id) {
+                    self.latest_detect_op = None;
+                    self.detect_loading = false;
+                    self.detect_error = None;
+                    self.emit_migrate_detect();
+                }
             }
             Event::Error(err) => {
                 self.active_receivers.remove(&op_id);
@@ -1767,8 +1911,16 @@ impl WorkerState {
                 if self.latest_mods_op == Some(op_id) {
                     self.latest_mods_op = None;
                     self.mods_loading = false;
-                    self.mods_error = Some(message);
+                    self.mods_error = Some(message.clone());
                     self.emit_mods();
+                }
+                if self.latest_detect_op == Some(op_id) {
+                    self.latest_detect_op = None;
+                    self.detect_loading = false;
+                    self.detect_error = Some(message);
+                    self.detected_categories.clear();
+                    self.detect_loaded_for = None;
+                    self.emit_migrate_detect();
                 }
                 if self.latest_versions_op == Some(op_id) {
                     self.latest_versions_op = None;
@@ -1826,6 +1978,12 @@ impl WorkerState {
         }
         if self.latest_versions_op == Some(op_id) {
             self.latest_versions_op = None;
+        }
+        if self.latest_detect_op == Some(op_id) {
+            self.latest_detect_op = None;
+            self.detect_loading = false;
+            self.detect_error = Some("Instance inspection stopped unexpectedly.".into());
+            self.emit_migrate_detect();
         }
     }
 

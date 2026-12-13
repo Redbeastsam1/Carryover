@@ -230,6 +230,13 @@ impl WorkerState {
         self.removed_instance_ids.clear();
         self.modrinth_hash_notice_accepted = false;
         self.include_snapshots = false;
+        self.migrate_source_id = None;
+        self.detected_categories.clear();
+        self.detect_loaded_for = None;
+        self.detect_loading = false;
+        self.detect_error = None;
+        self.latest_detect_op = None;
+        self.emit_migrate_detect();
         self.sink.dispatch(UiUpdate::Theme(0));
         self.sink.dispatch(UiUpdate::Notice(
             "Settings reset. Your Minecraft files and backups are unchanged.",

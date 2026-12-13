@@ -62,6 +62,9 @@ export component MainWindow inherits Window {
     in property <[CategoryItem]> categories;
     in property <bool> includes-mods;
     in property <int> category-count;
+    in property <int> migrate-found-count;
+    in property <bool> migrate-detect-loading;
+    in property <string> migrate-detect-error;
     in-out property <int> migrate-source-index: 0;
     in-out property <string> migrate-target-version;
     in-out property <string> migrate-instance-version;
@@ -95,6 +98,8 @@ export component MainWindow inherits Window {
     callback edit-migration();
     in-out property <bool> confirm-run; in property <string> run-path; callback execute-plan(bool,bool);
     callback toggle-category(int);
+    callback select-migrate-source(int);
+    callback retry-detect();
     callback create-plan(MigrationDraft);
 
     // Home screen state
@@ -376,9 +381,14 @@ export component MainWindow inherits Window {
                     categories: root.categories;
                     includes-mods: root.includes-mods;
                     category-count: root.category-count;
+                    found-count: root.migrate-found-count;
+                    detect-loading: root.migrate-detect-loading;
+                    detect-error: root.migrate-detect-error;
                     busy: root.planning;
                     executing: root.executing;
                     toggle-category(i) => { root.toggle-category(i); }
+                    select-source(i) => { root.select-migrate-source(i); }
+                    retry-detect => { root.retry-detect(); }
                     create-plan(draft) => { root.create-plan(draft); }
                     go-to-home => { root.navigate(Screen.home); }
                     width: 100%;
