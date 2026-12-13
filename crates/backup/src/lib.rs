@@ -124,6 +124,7 @@ pub trait Events {
     fn download(
         &self,
         _url: &str,
+        _size: u64,
         _write: &mut dyn FnMut(&[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
         Err(bad("no download client"))

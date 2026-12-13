@@ -69,6 +69,7 @@ impl Http for RustlsHttp {
         let r = self
             .0
             .get(url)
+            .timeout(download_budget(MAX_JAR_BYTES))
             .header(reqwest::header::USER_AGENT, agent)
             .send()
             .await
@@ -306,6 +307,10 @@ impl<H: Http> ModrinthClient<H> {
     }
 }
 
+fn download_budget(bytes: u64) -> Duration {
+    let bytes = if bytes == 0 { MAX_JAR_BYTES } else { bytes };
+    Duration::from_secs(60 + bytes.div_ceil(1024 * 1024))
+}
 pub const MAX_JAR_BYTES: u64 = 256 * 1024 * 1024;
 pub enum DownloadBody {
     Network(reqwest::Response),
@@ -358,6 +363,19 @@ fn rate(
 }
 
 impl<H: Http> ModrinthClient<H> {
+    pub async fn download_sized(
+        &self,
+        url: &str,
+        size: u64,
+        tx: tokio::sync::mpsc::Sender<Vec<u8>>,
+    ) -> Result<(), EngineError> {
+        if size > MAX_JAR_BYTES {
+            return Err(failure("download too large"));
+        }
+        tokio::time::timeout(download_budget(size), self.download(url, tx))
+            .await
+            .map_err(failure)?
+    }
     /// Production HTTP disables redirects. Never feed a redirect body to the writer.
     pub async fn download(
         &self,
@@ -368,9 +386,10 @@ impl<H: Http> ModrinthClient<H> {
         let mut next = self.next.lock().await;
         for attempt in 0..=3 {
             sleep_until(*next).await;
-            let response = tokio::time::timeout(Duration::from_secs(30), self.http.get(url, AGENT))
-                .await
-                .map_err(failure)??;
+            let response =
+                tokio::time::timeout(download_budget(MAX_JAR_BYTES), self.http.get(url, AGENT))
+                    .await
+                    .map_err(failure)??;
             if rate(
                 &mut next,
                 response.status,
@@ -393,7 +412,7 @@ impl<H: Http> ModrinthClient<H> {
                 }
                 Ok(())
             };
-            tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::time::timeout(download_budget(MAX_JAR_BYTES), async {
                 match response.body {
                     DownloadBody::Network(mut r) => {
                         while let Some(bytes) = r.chunk().await.map_err(failure)? {

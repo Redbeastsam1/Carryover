@@ -197,6 +197,9 @@ impl Http for Cdn {
     async fn get(&self, url: &str, agent: &str) -> Result<DownloadResponse, EngineError> {
         assert!(agent.contains("Carryover/"));
         let call = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if url.ends_with("slow") {
+            tokio::time::sleep(Duration::from_secs(95)).await;
+        }
         if url.ends_with("timeout") {
             std::future::pending::<()>().await
         }
@@ -227,4 +230,22 @@ async fn download_rate_gate_and_timeout() {
         .await
         .is_err());
     assert!(start.elapsed() >= Duration::from_secs(33));
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_cdn_uses_per_jar_budget() {
+    let c = ModrinthClient::new(Cdn(1.into()));
+    for (size, ok) in [
+        (1, false),
+        (40 * 1024 * 1024, true),
+        (MAX_JAR_BYTES + 1, false),
+    ] {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        assert_eq!(
+            c.download_sized("https://cdn.modrinth.com/slow", size, tx)
+                .await
+                .is_ok(),
+            ok
+        );
+    }
 }

@@ -167,7 +167,7 @@ impl Manifest {
                 let mut strong = sha2::Sha512::new();
                 let mut hash = Sha256::new();
                 let mut bytes = 0u64;
-                events.download(&url, &mut |chunk| {
+                events.download(&url, size, &mut |chunk| {
                     check_cancel(events)?;
                     bytes = bytes.saturating_add(chunk.len() as u64);
                     if bytes > 256 * 1024 * 1024 || (size > 0 && bytes > size) {

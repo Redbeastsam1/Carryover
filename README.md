@@ -207,3 +207,5 @@ paired Delete can follow a Copy or Download and targets the previous
 destination jar identified by the same declared mod ID. KeepBoth becomes
 Overwrite for mod jars only, with backup before replacement. Skip preserves
 conflicting jars. Ambiguous multiple older destination matches stop planning.
+
+Each jar download gets 60 seconds plus one second per advertised MiB rounded up, including retries. The cap is 256 MiB. Unknown sizes get the full 316 seconds.

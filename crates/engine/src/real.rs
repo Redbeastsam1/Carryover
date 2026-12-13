@@ -88,6 +88,7 @@ impl<H: Http> backup::Events for Sink<H> {
     fn download(
         &self,
         url: &str,
+        size: u64,
         write: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
         // Bound network buffering and keep file writes and blocking event
@@ -99,7 +100,7 @@ impl<H: Http> backup::Events for Sink<H> {
         let task = tokio::spawn(async move {
             tokio::select! {
                 _=events.closed()=>Err(EngineError::Failed("cancelled".into())),
-                result=tokio::time::timeout(std::time::Duration::from_secs(90),client.download(&url,tx))=>result.map_err(|_|EngineError::Failed("download timed out".into()))?,
+                result=client.download_sized(&url,size,tx)=>result,
             }
         });
         while let Some(chunk) = rx.blocking_recv() {
