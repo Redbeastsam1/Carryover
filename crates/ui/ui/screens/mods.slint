@@ -252,6 +252,7 @@ export component ModsScreen inherits Rectangle {
     callback cancel-hash-notice();
     callback select-all-updatable();
     callback select-no-mods();
+    in property<bool> real; in property<bool> can-update; callback update-selected();
     callback toggle-mod(string);
 
     background: transparent;
@@ -262,7 +263,7 @@ export component ModsScreen inherits Rectangle {
 
         PageHeader {
             title: "Mods";
-            badge-text: "Read-only preview";
+            badge-text: root.real ? "My folders" : "Read-only preview";
             subtitle: root.has-current-instance
                 ? root.current-instance-name + " · " + root.current-instance-meta
                 : "No instance selected.";
@@ -435,6 +436,12 @@ export component ModsScreen inherits Rectangle {
                 clicked => { root.select-all-updatable(); }
             }
 
+            if root.real: AppButton {
+                text: "Update selected";
+                enabled: root.can-update;
+                primary: true;
+                clicked => {root.update-selected();}
+            }
             AppButton {
                 text: "Select none";
                 primary: false;
@@ -504,7 +511,7 @@ export component ModsScreen inherits Rectangle {
                             padding-right: ModsColumns.cell-padding-x;
 
                             Text {
-                                text: root.selected-count + " of " + root.mods.length + " selected · Read-only preview";
+                                text: root.selected-count + " of " + root.mods.length + (root.real ? " selected" : " selected · Read-only preview");
                                 color: Theme.text-muted;
                                 font-size: Metrics.font-caption;
                                 vertical-alignment: center;

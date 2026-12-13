@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::controller::{parse_mod_loader, AppController, ControllerCommand};
 use crate::{CategoryItem, InstanceItem, MainWindow, MigrationDraft};
 
+pub const REAL_MOD_UPDATES_AVAILABLE: bool = true;
 pub const REAL_PLANNING_AVAILABLE: bool = false;
 
 pub const CATEGORIES: &[(Category, &str, &str)] = &[

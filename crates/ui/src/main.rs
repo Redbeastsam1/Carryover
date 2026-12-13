@@ -140,6 +140,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_mods_summary_line(view.summary_line.into());
     ui.set_mods_hash_notice_open(view.hash_notice_open);
     ui.set_mods_selected_count(view.selected_count);
+    ui.set_can_update(view.can_update);
     ui.set_mods_updatable_count(view.updatable_count);
 }
 
@@ -317,6 +318,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     window.on_refresh_snapshots(move || list_worker.send(ControllerCommand::RefreshSnapshots));
     let undo_worker = Arc::clone(&controller);
     window.on_undo(move |id| undo_worker.send(ControllerCommand::Undo(id.to_string())));
+    let updater = Arc::clone(&controller);
+    window.on_update_selected(move || updater.send(ControllerCommand::UpdateSelected));
     window.on_cancel_run(move || worker.send(ControllerCommand::CancelRun));
     review::connect(&window, Arc::clone(&controller));
     migration::connect(&window, Arc::clone(&controller));

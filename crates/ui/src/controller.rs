@@ -93,6 +93,7 @@ pub struct ModsView {
     pub summary_line: String,
     pub hash_notice_open: bool,
     pub selected_count: i32,
+    pub can_update: bool,
     pub updatable_count: i32,
 }
 
@@ -161,6 +162,7 @@ pub enum ControllerCommand {
     CancelModrinthHashNotice,
     SelectAllUpdatableMods,
     SelectNoMods,
+    UpdateSelected,
     ToggleMod(String),
 }
 
@@ -507,6 +509,47 @@ impl WorkerState {
         }
     }
 
+    fn update_request(&self) -> Option<carryover_types::PlanRequest> {
+        use carryover_types::{ConflictPolicy, Destination, ModSelection, PlanRequest};
+        if !migration::REAL_MOD_UPDATES_AVAILABLE
+            || self.data_source != DataSource::MyFolders
+            || self.mods_loading
+            || self.mods_error.is_some()
+            || !self.modrinth_hash_notice_accepted
+        {
+            return None;
+        }
+        let inst = self.current_instance()?;
+        let target = self.selected_target_version.clone()?;
+        if self.mods_loaded_for.as_ref() != Some(&(inst.id.clone(), target.clone()))
+            || self.is_instance_unresolved(inst)
+            || matches!(inst.loader, Loader::Vanilla | Loader::Unknown)
+        {
+            return None;
+        }
+        let selected: Vec<_> = self
+            .mods
+            .iter()
+            .filter(|m| {
+                self.checked_mods.contains(&mod_key(m))
+                    && matches!(m.status, UpdateStatus::Available { .. })
+            })
+            .filter_map(|m| {
+                Some(ModSelection {
+                    file_name: m.file_name.clone(),
+                    project_id: m.project_id.clone().filter(|s| !s.is_empty())?,
+                })
+            })
+            .collect();
+        (!selected.is_empty()).then(|| PlanRequest {
+            from: inst.id.clone(),
+            to: Destination::Existing(inst.id.clone()),
+            include: vec![Category::Mods],
+            target_version: Some(target),
+            mod_selection: Some(selected),
+            conflict_policy: ConflictPolicy::Overwrite,
+        })
+    }
     fn build_mods_view(&self) -> ModsView {
         let (has_current_instance, current_instance_name, current_instance_meta) =
             self.current_instance_summary();
@@ -592,6 +635,7 @@ impl WorkerState {
             summary_line,
             hash_notice_open: self.hash_notice_open,
             selected_count,
+            can_update: self.update_request().is_some(),
             updatable_count,
         }
     }
@@ -1258,6 +1302,16 @@ impl WorkerState {
                 self.checked_mods.clear();
                 self.emit_mods();
             }
+            ControllerCommand::UpdateSelected => {
+                if self.planning.is_none() && self.executing.is_none() && self.plan.is_none() {
+                    if let Some(request) = self.update_request() {
+                        self.plan_warnings.clear();
+                        self.planning =
+                            Some(self.submit(OpKind::Plan, EngineCommand::Plan(request)));
+                        self.sink.dispatch(UiUpdate::Planning(true));
+                    }
+                }
+            }
             ControllerCommand::ToggleMod(id) => {
                 if !self.mods.iter().any(|m| mod_key(m) == id) {
                     return;
@@ -1328,6 +1382,10 @@ impl WorkerState {
                 }
             }
             Event::PlanReady(plan) if self.planning == Some(op_id) => {
+                if self.current_screen == Screen::Mods && self.data_source == DataSource::MyFolders
+                {
+                    self.handle_command(ControllerCommand::Navigate(Screen::Migrate));
+                }
                 self.plan = Some(plan);
                 self.emit_review();
             }

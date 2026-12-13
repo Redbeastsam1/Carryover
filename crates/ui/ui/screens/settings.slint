@@ -106,7 +106,7 @@ export component SettingsScreen inherits Rectangle {
 
                 DataSourceOption {
                     title: "My folders";
-                    description: "Read-only scan of your Minecraft folders and Modrinth update lookup. Never writes, downloads, or deletes files.";
+                    description: "Check Modrinth and review mod updates before applying them to your Minecraft folders.";
                     selected: root.data-source == DataSource.my-folders;
                     clicked => { root.select-data-source(DataSource.my-folders); }
                 }

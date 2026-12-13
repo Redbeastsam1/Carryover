@@ -146,6 +146,7 @@ export component MainWindow inherits Window {
     callback cancel-hash-notice();
     callback select-all-updatable();
     callback select-no-mods();
+    in property<bool> can-update; callback update-selected();
     callback toggle-mod(string);
 
     HorizontalLayout {
@@ -338,6 +339,9 @@ export component MainWindow inherits Window {
                     cancel-hash-notice => { root.cancel-hash-notice(); }
                     select-all-updatable => { root.select-all-updatable(); }
                     select-no-mods => { root.select-no-mods(); }
+                    real: root.data-source == DataSource.my-folders;
+                    can-update: root.can-update && !root.planning && !root.executing && !root.reviewing;
+                    update-selected => {root.update-selected();}
                     toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
@@ -357,7 +361,7 @@ export component MainWindow inherits Window {
                     height: 100%;
                 }
 
-                if root.current-screen == Screen.migrate && root.reviewing && root.data-source == DataSource.demo: ReviewScreen {
+                if root.current-screen == Screen.migrate && root.reviewing: ReviewScreen {
                     width: 100%;
                     height: 100%;
                     actions: root.review-actions;
