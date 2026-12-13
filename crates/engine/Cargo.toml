@@ -4,6 +4,13 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[features]
+mock = []
+
+[[test]]
+name = "mock"
+required-features = ["mock"]
+
 [dependencies]
 carryover-types.workspace = true
 tokio.workspace = true
