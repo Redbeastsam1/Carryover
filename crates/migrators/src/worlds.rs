@@ -54,6 +54,7 @@ fn read_version(dir: &Dir, path: &Path) -> Option<McVersion> {
     if bytes.len() as u64 > LIMIT {
         return None;
     }
+    bounded_level(&bytes)?;
     let level: Level = fastnbt::from_bytes(&bytes).ok()?;
     let n = level.data.data_version;
     if n < 0 {
@@ -67,4 +68,75 @@ fn read_version(dir: &Dir, path: &Path) -> Option<McVersion> {
             .unwrap_or_else(|| format!("DataVersion {n}")),
         data_version: Some(n),
     })
+}
+
+// fastnbt recursively skips unrequested compounds. Check the shape first so
+// malformed lists or pathological nesting become compatibility warnings.
+fn bounded_level(mut bytes: &[u8]) -> Option<()> {
+    use fastnbt::Tag;
+    fn tag(input: &mut &[u8]) -> Option<Tag> {
+        Tag::try_from(*input.split_off_first()?).ok()
+    }
+    fn count(input: &mut &[u8]) -> Option<usize> {
+        let len = i32::from_be_bytes(input.split_off(..4)?.try_into().ok()?);
+        usize::try_from(len).ok()
+    }
+    fn string(input: &mut &[u8]) -> Option<()> {
+        let len = u16::from_be_bytes(input.split_off(..2)?.try_into().ok()?);
+        input.split_off(..usize::from(len))?;
+        Some(())
+    }
+    fn value(input: &mut &[u8], kind: Tag, depth: u8) -> Option<()> {
+        if depth > 64 {
+            return None;
+        }
+        let len = match kind {
+            Tag::End => return None,
+            Tag::Byte => 1,
+            Tag::Short => 2,
+            Tag::Int | Tag::Float => 4,
+            Tag::Long | Tag::Double => 8,
+            Tag::ByteArray => count(input)?,
+            Tag::IntArray => count(input)?.checked_mul(4)?,
+            Tag::LongArray => count(input)?.checked_mul(8)?,
+            Tag::String => return string(input),
+            Tag::Compound => loop {
+                let child = tag(input)?;
+                if child == Tag::End {
+                    return Some(());
+                }
+                string(input)?;
+                value(input, child, depth + 1)?;
+            },
+            Tag::List => {
+                let element = tag(input)?;
+                let n = count(input)?;
+                if n > input.len() {
+                    return None;
+                }
+                for _ in 0..n {
+                    value(input, element, depth + 1)?
+                }
+                return Some(());
+            }
+        };
+        input.split_off(..len)?;
+        Some(())
+    }
+    if tag(&mut bytes)? != Tag::Compound {
+        return None;
+    }
+    string(&mut bytes)?;
+    value(&mut bytes, Tag::Compound, 0)?;
+    bytes.is_empty().then_some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_excessive_nesting_and_nonempty_end_lists() {
+        assert!(bounded_level(&[10, 0, 0].repeat(10000)).is_none());
+        assert!(bounded_level(&[10, 0, 0, 9, 0, 0, 0, 0, 0, 0, 1, 0]).is_none());
+    }
 }
