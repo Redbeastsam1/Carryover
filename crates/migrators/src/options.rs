@@ -8,7 +8,12 @@ impl Migrator for Options {
         files(dir, &["options.txt"])
     }
     fn warning(&self, dir: &Dir, path: &Path, target: &McVersion) -> Option<Warning> {
-        version_warning(self.id(), read_version(dir, path), target)
+        version_warning(
+            self.id(),
+            entry_name(path, ""),
+            read_version(dir, path),
+            target,
+        )
     }
 }
 

@@ -196,8 +196,18 @@ pub trait Migrator: Send + Sync {
     }
 }
 
+fn entry_name(path: &Path, prefix: &str) -> Option<String> {
+    let rel = if prefix.is_empty() {
+        path
+    } else {
+        path.strip_prefix(prefix).unwrap_or(path)
+    };
+    rel.to_str().map(str::to_owned)
+}
+
 fn version_warning(
     category: Category,
+    entry: Option<String>,
     version: Option<McVersion>,
     target: &McVersion,
 ) -> Option<Warning> {
@@ -209,8 +219,54 @@ fn version_warning(
             })
         }
         (Some(_), Some(_)) => None,
-        _ => Some(Warning::ReviewCompatibility { category }),
+        _ => Some(Warning::ReviewCompatibility { category, entry }),
     }
+}
+
+/// Detect all non-empty migration categories in `source`, omitting categories with nothing found.
+pub fn detect_all(source: &Instance) -> Result<Vec<DetectedCategory>, EngineError> {
+    let mut found = Vec::new();
+    for migrator in REGISTRY {
+        let d = migrator.detect(source)?;
+        if d.entries > 0 {
+            found.push(DetectedCategory {
+                category: migrator.id(),
+                entries: d.entries,
+                files: d.files,
+                bytes: d.bytes,
+            });
+        }
+    }
+    let dir = directory(source)?;
+    let mut mods = Detection::default();
+    for path in children(&dir, "mods").map_err(error)? {
+        let is_jar = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jar"));
+        if !is_jar {
+            continue;
+        }
+        if let Some(m) = metadata(&dir, &path).map_err(error)? {
+            if m.is_file() {
+                mods.entries += 1;
+                mods.files += 1;
+                mods.bytes = mods
+                    .bytes
+                    .checked_add(m.len())
+                    .ok_or(EngineError::InvalidPlan)?;
+            }
+        }
+    }
+    if mods.entries > 0 {
+        found.push(DetectedCategory {
+            category: Category::Mods,
+            entries: mods.entries,
+            files: mods.files,
+            bytes: mods.bytes,
+        });
+    }
+    Ok(found)
 }
 
 pub mod litematica;
@@ -236,3 +292,117 @@ pub static REGISTRY: &[&dyn Migrator] = &[
     &schematics::Schematics,
     &screenshots::Screenshots,
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{write::GzEncoder, Compression};
+    use serde::Serialize;
+    use std::{fs, io::Write};
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct TestLevel {
+        data: TestWorld,
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct TestWorld {
+        data_version: i32,
+        version: TestVersion,
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct TestVersion {
+        name: String,
+    }
+
+    fn write_level(path: &Path, name: &str, data_version: i32) {
+        let raw = fastnbt::to_bytes(&TestLevel {
+            data: TestWorld {
+                data_version,
+                version: TestVersion { name: name.into() },
+            },
+        })
+        .unwrap();
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&raw).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, gz.finish().unwrap()).unwrap();
+    }
+
+    fn instance_at(id: &str, root: &Path) -> Instance {
+        Instance {
+            id: id.into(),
+            name: id.into(),
+            root: root.to_owned(),
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            },
+        }
+    }
+
+    #[test]
+    fn detect_all_reports_nonempty_categories_and_omits_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_level(&root.join("saves/Meadow/level.dat"), "1.21.4", 4189);
+        fs::write(root.join("saves/Meadow/session.lock"), b"lock").unwrap();
+        fs::create_dir_all(root.join("mods")).unwrap();
+        fs::write(root.join("mods/a.jar"), b"12345").unwrap();
+        fs::write(root.join("mods/b.jar.disabled"), b"ignored").unwrap();
+
+        let detected = detect_all(&instance_at("src", root)).unwrap();
+        assert_eq!(detected.len(), 2);
+        assert_eq!(detected[0].category, Category::Worlds);
+        assert_eq!(detected[0].entries, 1);
+        assert_eq!(detected[0].files, 1);
+        assert!(detected[0].bytes > 0);
+        assert_eq!(
+            detected[1],
+            DetectedCategory {
+                category: Category::Mods,
+                entries: 1,
+                files: 1,
+                bytes: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn world_warning_populates_folder_name_and_collect_maps_consistent_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        write_level(&a.join("saves/First/level.dat"), "1.21.4", 4189);
+        write_level(&a.join("saves/Disagree/level.dat"), "26.4", 5136);
+        write_level(&b.join("saves/Other/level.dat"), "26.4", 9999);
+        fs::create_dir_all(a.join("saves/Broken")).unwrap();
+        fs::write(a.join("saves/Broken/level.dat"), b"not-gzip").unwrap();
+
+        let cap = Dir::open_ambient_dir(&a, cap_std::ambient_authority()).unwrap();
+        let warning = worlds::Worlds.warning(
+            &cap,
+            Path::new("saves/Broken"),
+            &McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            },
+        );
+        assert_eq!(
+            warning,
+            Some(Warning::ReviewCompatibility {
+                category: Category::Worlds,
+                entry: Some("Broken".into()),
+            })
+        );
+
+        let collected =
+            worlds::collect_world_data_versions(&[instance_at("a", &a), instance_at("b", &b)]);
+        assert_eq!(collected.get("1.21.4"), Some(&4189));
+        assert_eq!(collected.get("26.4"), None);
+    }
+}

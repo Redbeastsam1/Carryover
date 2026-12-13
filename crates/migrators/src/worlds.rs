@@ -14,7 +14,12 @@ impl Migrator for Worlds {
         Ok(worlds)
     }
     fn warning(&self, dir: &Dir, path: &Path, target: &McVersion) -> Option<Warning> {
-        version_warning(self.id(), read_version(dir, path), target)
+        version_warning(
+            self.id(),
+            entry_name(path, "saves"),
+            read_version(dir, path),
+            target,
+        )
     }
 }
 
@@ -39,7 +44,7 @@ struct Version {
     name: Option<String>,
 }
 
-fn read_version(dir: &Dir, path: &Path) -> Option<McVersion> {
+fn read_version_named(dir: &Dir, path: &Path) -> Option<(Option<String>, i32)> {
     const LIMIT: u64 = 16 * 1024 * 1024;
     let file = path.join("level.dat");
     let m = metadata(dir, &file).ok()??;
@@ -60,14 +65,50 @@ fn read_version(dir: &Dir, path: &Path) -> Option<McVersion> {
     if n < 0 {
         return None;
     }
+    Some((level.data.version.and_then(|v| v.name), n))
+}
+
+fn read_version(dir: &Dir, path: &Path) -> Option<McVersion> {
+    let (name, n) = read_version_named(dir, path)?;
     Some(McVersion {
-        release: level
-            .data
-            .version
-            .and_then(|v| v.name)
-            .unwrap_or_else(|| format!("DataVersion {n}")),
+        release: name.unwrap_or_else(|| format!("DataVersion {n}")),
         data_version: Some(n),
     })
+}
+
+/// Collect a `Data.Version.Name -> DataVersion` map from worlds in `instances`.
+/// Conflicting mappings across worlds are omitted so callers never guess.
+pub fn collect_world_data_versions(
+    instances: &[Instance],
+) -> std::collections::HashMap<String, i32> {
+    use std::collections::{HashMap, HashSet};
+    let mut found: HashMap<String, i32> = HashMap::new();
+    let mut conflicts: HashSet<String> = HashSet::new();
+    for instance in instances {
+        let Ok(dir) = directory(instance) else {
+            continue;
+        };
+        let Ok(worlds) = Worlds.paths(&dir) else {
+            continue;
+        };
+        for world in worlds {
+            let Some((Some(name), version)) = read_version_named(&dir, &world) else {
+                continue;
+            };
+            if conflicts.contains(&name) {
+                continue;
+            }
+            if let Some(&existing) = found.get(&name) {
+                if existing != version {
+                    found.remove(&name);
+                    conflicts.insert(name);
+                }
+            } else {
+                found.insert(name, version);
+            }
+        }
+    }
+    found
 }
 
 // fastnbt recursively skips unrequested compounds. Check the shape first so
