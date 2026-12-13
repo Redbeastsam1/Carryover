@@ -36,6 +36,7 @@ impl Http for Fake {
             let ver = if latest && id != "current" { "2" } else { "1" };
             let filename = match self.mode {
                 "malicious" => "../x.jar".into(),
+                "mixed" if id == "b" => format!("{id}.jar"),
                 "same" => format!("{id}.jar"),
                 _ => format!("{id}-next.jar"),
             };
@@ -331,6 +332,7 @@ async fn selection_is_a_pair_and_delete_cannot_run_alone() {
         }
         assert_eq!(p.actions.len(), 2);
         p.actions[0].selected = false;
+        p.actions[1].selected = false;
         assert!(f.run(p, true).await.completed.is_empty());
         assert!(f.path("source/mods/a.jar").exists());
     }
@@ -465,6 +467,10 @@ async fn keep_both_replaces_a_renamed_destination_mod() {
     req.conflict_policy = ConflictPolicy::KeepBoth;
     let p = f.plan(req).await;
     assert_eq!(p.request.conflict_policy, ConflictPolicy::Overwrite);
+    assert_eq!(p.actions.len(), 2);
+    assert!(matches!(p.actions[0].kind, ActionKind::Download { .. }));
+    assert_eq!(p.actions[1].kind, ActionKind::Delete);
+    assert_ne!(p.actions[0].source, p.actions[1].destination);
     assert_eq!(p.actions[1].destination, Path::new("mods/older.jar"));
     let r = f.run(p, false).await;
     assert_eq!(tree(&f.path("target/mods")).len(), 1);
@@ -475,3 +481,85 @@ async fn keep_both_replaces_a_renamed_destination_mod() {
 
 #[path = "support/stage3.rs"]
 mod stage3;
+
+#[tokio::test]
+async fn in_place_overwrite_pairs_by_adjacency_and_exact_path() {
+    let f = Fixture::new("mixed", &["a", "b", "c", "d"]);
+    let mods = f.path("source/mods");
+    let before = tree(&mods);
+    let mut plan = f.plan(f.request("source")).await;
+    assert_eq!(plan.request.include, [Category::Mods]);
+    assert_eq!(plan.request.conflict_policy, ConflictPolicy::Overwrite);
+    let mut pair = None;
+    let mut downloads = vec![];
+    for (i, action) in plan.actions.iter().enumerate() {
+        assert_eq!(action.category, Category::Mods);
+        assert!(action.selected);
+        if action.kind == ActionKind::Delete {
+            continue;
+        }
+        assert!(matches!(action.kind, ActionKind::Download { .. }));
+        downloads.push(action.source.clone());
+        let deletes: Vec<_> = plan
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.kind == ActionKind::Delete && a.destination == action.source)
+            .map(|(j, _)| j)
+            .collect();
+        if action.source == Path::new("mods/b.jar") {
+            assert_eq!(action.destination, action.source);
+            assert!(deletes.is_empty());
+            assert!(!plan
+                .actions
+                .get(i + 1)
+                .is_some_and(|a| a.kind == ActionKind::Delete));
+        } else {
+            assert_ne!(action.source, action.destination);
+            assert_eq!(deletes, [i + 1]);
+            if action.source == Path::new("mods/c.jar") {
+                pair = Some(i);
+            }
+        }
+    }
+    downloads.sort();
+    assert_eq!(
+        downloads,
+        ["a", "b", "c", "d"].map(|id| PathBuf::from(format!("mods/{id}.jar")))
+    );
+    assert_eq!(plan.actions.len(), 7);
+    let i = pair.unwrap();
+    plan.actions[i].selected = false;
+    let events = f
+        .events(EngineCommand::Execute {
+            plan: plan.clone(),
+            continue_on_error: true,
+        })
+        .await;
+    assert!(
+        matches!(events.as_slice(),[Event::Started{..},Event::Error(EngineError::Failed(reason))] if reason.contains("orphaned Delete") && reason.contains("c.jar")),
+        "{events:?}"
+    );
+    assert!(!f.path("store").exists());
+    assert_eq!(tree(&mods), before);
+
+    plan.actions[i + 1].selected = false;
+    let report = f.run(plan, false).await;
+    assert!(report.failed.is_empty());
+    assert_eq!(report.completed.len(), 5);
+    assert_eq!(
+        fs::read(mods.join("c.jar")).unwrap(),
+        before[&mods.join("c.jar")]
+    );
+    assert!(!mods.join("c-next.jar").exists());
+    assert_eq!(fs::read(mods.join("b.jar")).unwrap(), DATA);
+    for name in ["a", "d"] {
+        assert!(!mods.join(format!("{name}.jar")).exists());
+        assert_eq!(
+            fs::read(mods.join(format!("{name}-next.jar"))).unwrap(),
+            DATA
+        );
+    }
+    f.undo(report).await;
+    assert_eq!(tree(&mods), before);
+}

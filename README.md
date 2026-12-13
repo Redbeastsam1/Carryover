@@ -197,13 +197,23 @@ available through the engine API even when there is no CLI or UI control.
 
 ### Mod action pairing
 
-For an in-place update from `old.jar` to a different filename, the Download
-ID is `mod:old.jar` and the immediately following Delete ID is
-`retire:old.jar`. Both suffixes are the exact local filename, including
-case and extension. Delete targets the Download source. A same-name update
-uses a single backed-up Download. Unticking Download suppresses its Delete.
+For an in-place plan (same source and destination instance, only
+`Category::Mods`, `ConflictPolicy::Overwrite`), use the original action order.
 
-For migration the same ID suffix identifies the incoming source jar. Its
+- When a Download changes the filename, exactly one Mods Delete immediately
+  follows it. Its destination equals the Download's source path. For example,
+  `mod:old.jar` pairs with `retire:old.jar`. Both ID suffixes preserve the
+  exact local filename, including case and extension.
+- A same-path Download stands alone. The executor backs up the existing jar
+  before replacing it.
+- Excluding a mod via `mod_selection` omits both actions. During review, the UI
+  must toggle both `selected` flags together. Unticking both skips the pair.
+  Leaving Delete ticked with Download unticked rejects the entire run in
+  preflight with an `orphaned Delete` error naming the action, even with
+  `continue_on_error`. No backup or file changes occur.
+
+**Cross-instance migrations can contain a paired Delete.**
+The same ID suffix identifies the incoming source jar. Its
 paired Delete can follow a Copy or Download and targets the previous
 destination jar identified by the same declared mod ID. KeepBoth becomes
 Overwrite for mod jars only, with backup before replacement. Skip preserves

@@ -36,6 +36,24 @@ impl Store {
         if preview.fingerprint != plan.fingerprint {
             return Err(EngineError::InvalidPlan);
         }
+        // Preparation validates pair structure, but selection is editable after planning.
+        if plan.request.include == [Category::Mods]
+            && plan.request.conflict_policy == ConflictPolicy::Overwrite
+            && matches!(&plan.request.to, Destination::Existing(id) if id == &plan.request.from)
+        {
+            for (download, delete) in plan.actions.iter().zip(plan.actions.iter().skip(1)) {
+                if matches!(download.kind, ActionKind::Download { .. })
+                    && !download.selected
+                    && delete.kind == ActionKind::Delete
+                    && delete.selected
+                {
+                    return Err(EngineError::Failed(format!(
+                        "orphaned Delete {}: select its Download or deselect both actions",
+                        delete.id
+                    )));
+                }
+            }
+        }
         self.run(preview, continue_on_error, events)
             .map_err(failure)
     }
