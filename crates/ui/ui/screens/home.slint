@@ -37,6 +37,7 @@ component InstanceCard inherits Rectangle {
     background: root.item.selected ? Theme.accent-soft : (touch.has-hover ? Theme.surface-hover : Theme.surface);
 
     touch := TouchArea {
+        enabled: !root.item.missing;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -66,7 +67,7 @@ component InstanceCard inherits Rectangle {
                     overflow: elide;
                 }
 
-                if root.item.unresolved-metadata: VerticalLayout {
+                if root.item.missing || root.item.unresolved-metadata: VerticalLayout {
                     alignment: center;
 
                     Rectangle {
@@ -79,7 +80,7 @@ component InstanceCard inherits Rectangle {
                             padding-right: Metrics.pill-padding-x;
 
                             Text {
-                                text: "Loader/version not detected";
+                                text: root.item.missing ? "Folder not found" : "Loader/version not detected";
                                 color: Theme.warning;
                                 font-size: Metrics.font-caption;
                                 font-weight: Metrics.weight-semibold;

@@ -53,6 +53,10 @@ export component MainWindow inherits Window {
     in-out property <Screen> current-screen: Screen.home;
     in property <DataSource> data-source: DataSource.demo;
     in property <string> error-message;
+    in-out property <string> settings-notice;
+    private property <bool> reset-open;
+    callback set-theme(int);
+    callback reset-settings();
 
     in property <[string]> sources;
     in property <[string]> destinations;
@@ -251,6 +255,22 @@ export component MainWindow inherits Window {
             horizontal-stretch: 1;
             spacing: 0px;
 
+            if root.settings-notice != "": HorizontalLayout {
+                padding-left: Metrics.space-xl;
+                padding-right: Metrics.space-xl;
+                padding-top: Metrics.space-sm;
+                spacing: Metrics.space-sm;
+                Text {
+                    text: root.settings-notice;
+                    font-size: Metrics.font-body;
+                    color: Theme.text-muted;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                AppButton { text: "Dismiss"; clicked => { root.settings-notice = ""; } }
+            }
+
             if root.error-message != "": Rectangle {
                 background: Theme.bg;
 
@@ -385,6 +405,8 @@ export component MainWindow inherits Window {
                     height: 100%;
                     data-source: root.data-source;
                     select-data-source(source) => { root.select-data-source(source); }
+                    set-theme(index) => { root.set-theme(index); }
+                    request-reset => { root.reset-open = true; }
                 }
             }
         }
@@ -594,6 +616,14 @@ export component MainWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.reset-open: ConfirmOverlay {
+        title: "Reset settings?";
+        message: "Forget saved folders, loader and version confirmations, and Modrinth consent. Restore System theme and Demo data. Minecraft files and backups will stay untouched.";
+        accept-label: "Reset settings";
+        dismissed => { root.reset-open = false; }
+        accepted => { root.reset-open = false; root.reset-settings(); }
     }
 
     if root.undo-id != "" && root.data-source == DataSource.demo: ConfirmOverlay {
