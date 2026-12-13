@@ -4009,4 +4009,27 @@ mod tests {
             "Offline: using versions from your instances."
         );
     }
+
+    #[tokio::test]
+    async fn first_run_with_no_instances_starts_empty_and_keeps_real_engine() {
+        let sink = Arc::new(RecordingSink::new());
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(RealEngine::new(Vec::new()).unwrap()),
+            sink.clone(),
+            Arc::new(Vec::new),
+        );
+
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        assert!(state.instances.is_empty());
+        assert!(state.known_versions.is_empty());
+        let inst_view = state.build_instances_view();
+        assert!(inst_view.items.is_empty());
+        assert!(!inst_view.loading);
+        assert!(!inst_view.has_current);
+        let mods_view = state.build_mods_view();
+        assert!(!mods_view.has_current_instance);
+        assert!(mods_view.target_versions.is_empty());
+    }
 }

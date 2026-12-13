@@ -234,7 +234,9 @@ export component EmptyStateCard inherits SurfaceCard {
     in property <string> title;
     in property <string> message;
     in property <string> action-label;
+    in property <string> secondary-action-label;
     callback action-clicked;
+    callback secondary-action-clicked;
 
     vertical-stretch: 1;
 
@@ -259,13 +261,20 @@ export component EmptyStateCard inherits SurfaceCard {
             wrap: word-wrap;
         }
 
-        if root.action-label != "": HorizontalLayout {
+        if root.action-label != "" || root.secondary-action-label != "": HorizontalLayout {
             alignment: center;
+            spacing: Metrics.space-sm;
 
-            AppButton {
+            if root.action-label != "": AppButton {
                 text: root.action-label;
                 primary: true;
                 clicked => { root.action-clicked(); }
+            }
+
+            if root.secondary-action-label != "": AppButton {
+                text: root.secondary-action-label;
+                primary: false;
+                clicked => { root.secondary-action-clicked(); }
             }
         }
     }

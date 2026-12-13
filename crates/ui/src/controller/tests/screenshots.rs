@@ -317,3 +317,155 @@ async fn capture_phase0() {
 
     ui.hide().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "Requires a Wayland session and Spectacle"]
+async fn capture_phase1() {
+    use std::sync::Mutex;
+
+    struct Phase1ShotEngine {
+        inst: Instance,
+        offline: Mutex<bool>,
+    }
+
+    impl Engine for Phase1ShotEngine {
+        fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+            let (tx, rx) = mpsc::channel(8);
+            match command {
+                EngineCommand::Instances => {
+                    let _ = tx.try_send(Event::Instances(vec![self.inst.clone()]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                EngineCommand::ListMinecraftVersions => {
+                    if *self.offline.lock().unwrap() {
+                        let _ = tx.try_send(Event::Error(EngineError::Failed("offline".into())));
+                    } else {
+                        let _ = tx.try_send(Event::MinecraftVersions(vec![
+                            MinecraftVersionInfo {
+                                version: McVersion {
+                                    release: "25w02a".into(),
+                                    data_version: None,
+                                },
+                                kind: VersionKind::Snapshot,
+                            },
+                            MinecraftVersionInfo {
+                                version: McVersion {
+                                    release: "1.21.4".into(),
+                                    data_version: Some(4189),
+                                },
+                                kind: VersionKind::Release,
+                            },
+                            MinecraftVersionInfo {
+                                version: McVersion {
+                                    release: "1.21.1".into(),
+                                    data_version: Some(3955),
+                                },
+                                kind: VersionKind::Release,
+                            },
+                        ]));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                }
+                EngineCommand::CheckModUpdates { .. } => {
+                    let _ = tx.try_send(Event::Mods(vec![ModInfo {
+                        id: "sodium".into(),
+                        name: "Sodium".into(),
+                        installed: "0.5.11".into(),
+                        file_name: "sodium-0.5.11.jar".into(),
+                        project_id: Some("AANobbMI".into()),
+                        installed_version_id: Some("old".into()),
+                        status: UpdateStatus::Available {
+                            version: "mc1.21.1-0.6.0".into(),
+                            version_id: "new".into(),
+                            file_name: "sodium-0.6.0.jar".into(),
+                            url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                            sha512: "a".repeat(128),
+                        },
+                    }]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                _ => {
+                    let _ = tx.try_send(Event::Completed);
+                }
+            }
+            rx
+        }
+    }
+
+    let ui = MainWindow::new().unwrap();
+    let sink = Arc::new(SlintUiSink {
+        window: ui.as_weak(),
+    });
+
+    // Part A: first-run empty states across Home, Mods, Migrate, Backups, and clean Settings.
+    let (mut empty_state, mut empty_disc_rx) = test_state(
+        Arc::new(RealEngine::new(Vec::new()).unwrap()),
+        sink.clone(),
+        Arc::new(Vec::new),
+    );
+    ui.show().unwrap();
+    empty_state.handle_command(ControllerCommand::LoadInstances);
+    drain_all(&mut empty_state, &mut empty_disc_rx).await;
+    capture(&ui, "phase1-home-empty");
+
+    empty_state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+    capture(&ui, "phase1-mods-empty");
+
+    empty_state.handle_command(ControllerCommand::Navigate(Screen::Migrate));
+    capture(&ui, "phase1-migrate-empty");
+
+    empty_state.handle_command(ControllerCommand::Navigate(Screen::Backups));
+    drain_all(&mut empty_state, &mut empty_disc_rx).await;
+    capture(&ui, "phase1-backups-empty");
+
+    empty_state.handle_command(ControllerCommand::Navigate(Screen::Settings));
+    capture(&ui, "phase1-settings");
+
+    // Part B: Mods screen using ListMinecraftVersions with Include snapshots + offline cached banner.
+    let tmp = tempfile::tempdir().unwrap();
+    let inst_dir = tmp.path().join("Fabric-1.21.1");
+    std::fs::create_dir_all(inst_dir.join("mods")).unwrap();
+    let inst = Instance {
+        id: "fabric-pack".into(),
+        name: "Fabric 1.21.1".into(),
+        root: inst_dir,
+        launcher: Launcher::Folder,
+        loader: Loader::Fabric,
+        version: McVersion {
+            release: "1.21.1".into(),
+            data_version: Some(3955),
+        },
+    };
+    let inst_clone = inst.clone();
+    let (mut ver_state, mut ver_disc_rx) = test_state(
+        Arc::new(RealEngine::new(Vec::new()).unwrap()),
+        sink,
+        Arc::new(move || vec![inst_clone.clone()]),
+    );
+    ver_state.handle_command(ControllerCommand::LoadInstances);
+    drain_all(&mut ver_state, &mut ver_disc_rx).await;
+
+    let engine = Arc::new(Phase1ShotEngine {
+        inst: inst.clone(),
+        offline: Mutex::new(false),
+    });
+    ver_state.swap_engine(engine.clone());
+    ver_state.auto_fetch_versions = true;
+    ver_state.start_versions_load();
+    drain_all(&mut ver_state, &mut ver_disc_rx).await;
+
+    // Trigger offline fallback with cached versions preserved so banner renders alongside versions.
+    *engine.offline.lock().unwrap() = true;
+    ver_state.start_versions_load();
+    drain_all(&mut ver_state, &mut ver_disc_rx).await;
+    // Clear the error banner stack so only the inline offline notice + Mods layout show cleanly.
+    ver_state.handle_command(ControllerCommand::DismissError);
+
+    ver_state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+    ver_state.handle_command(ControllerCommand::SelectInstance(inst.id));
+    ver_state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+    drain_all(&mut ver_state, &mut ver_disc_rx).await;
+    capture(&ui, "phase1-mods-versions");
+
+    ui.hide().unwrap();
+}

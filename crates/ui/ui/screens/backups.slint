@@ -4,9 +4,11 @@ import { Metrics, Theme } from "../theme.slint";
 import { SnapshotRow } from "../types.slint";
 
 export component BackupsScreen inherits Rectangle {
+    in property <bool> has-instances;
     in property <[SnapshotRow]> rows;
     in property <bool> loading;
     in property <bool> busy;
+    callback go-to-home();
     callback refresh();
     callback request-undo(string); callback request-delete(string);
     VerticalLayout {
@@ -17,10 +19,16 @@ export component BackupsScreen inherits Rectangle {
             subtitle: "Undo rechecks each file and leaves later edits in place.";
             AppButton { text: "Refresh"; enabled: !root.loading; clicked => { root.refresh(); } }
         }
-        if root.loading: LoadingStateCard { message: "Loading snapshots…"; }
-        if !root.loading && root.rows.length == 0: EmptyStateCard {
-            title: "No snapshots";
-            message: "Backups created before migrations will appear here.";
+        if root.loading: LoadingStateCard { message: "Loading backups…"; }
+        if !root.loading && root.rows.length == 0 && !root.has-instances: EmptyStateCard {
+            title: "No Minecraft instances found";
+            message: "Add a Minecraft folder or rescan on Home first. Backups created before mod updates or migrations will appear here.";
+            action-label: "Go to Home";
+            action-clicked => { root.go-to-home(); }
+        }
+        if !root.loading && root.rows.length == 0 && root.has-instances: EmptyStateCard {
+            title: "No backups yet";
+            message: "Backups created before mod updates or migrations will appear here.";
         }
         if !root.loading && root.rows.length > 0: ScrollView {
             vertical-stretch: 1;

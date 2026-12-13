@@ -225,6 +225,7 @@ component ModTableLine inherits Rectangle {
 }
 
 export component ModsScreen inherits Rectangle {
+    in property <bool> has-instances;
     in property <bool> has-current-instance;
     in property <bool> current-instance-unresolved;
     in property <string> current-instance-id;
@@ -319,8 +320,10 @@ export component ModsScreen inherits Rectangle {
         }
 
         if !root.has-current-instance: EmptyStateCard {
-            title: "Select an instance first";
-            message: "Choose a Minecraft instance on the Home screen to check mod updates.";
+            title: root.has-instances ? "Select an instance first" : "No Minecraft instances found";
+            message: root.has-instances
+                ? "Choose a Minecraft instance on the Home screen to check mod updates."
+                : "Add a Minecraft folder or rescan on Home to find instances and check mod updates.";
             action-label: "Go to Home";
             action-clicked => { root.go-to-home(); }
         }

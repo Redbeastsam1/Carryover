@@ -1,5 +1,5 @@
 import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { AppButton, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
+import { AppButton, EmptyStateCard, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
 import { Metrics, Theme } from "../theme.slint";
 import { CategoryItem, InstanceItem, MigrationDraft } from "../types.slint";
 
@@ -21,6 +21,7 @@ export component MigrateScreen inherits Rectangle {
     in property <bool> executing;
     callback toggle-category(int);
     callback create-plan(MigrationDraft);
+    callback go-to-home();
 
     in-out property <int> source-index: 0;
     in-out property <string> target-text;
@@ -47,14 +48,20 @@ export component MigrateScreen inherits Rectangle {
             title: "Migrate mods to a new instance";
             subtitle: "Creates the game folder only. Prism won’t list it until launcher instance creation is supported.";
         }
-        if !root.available: StatusBanner {
+        if root.instances.length == 0: EmptyStateCard {
+            title: "No Minecraft instances found";
+            message: "Add a Minecraft folder or rescan on Home before migrating mods to a new instance.";
+            action-label: "Go to Home";
+            action-clicked => { root.go-to-home(); }
+        }
+        if root.instances.length > 0 && !root.available: StatusBanner {
             message: "To enable New instance, choose an existing Folder for new instances in Settings.";
             is-error: false;
             dismissible: false;
         }
-        if !root.available: Rectangle { vertical-stretch: 1; }
+        if root.instances.length > 0 && !root.available: Rectangle { vertical-stretch: 1; }
         SurfaceCard {
-            visible: root.available;
+            visible: root.instances.length > 0 && root.available;
             VerticalLayout {
                 padding: Metrics.space-lg;
                 spacing: Metrics.space-md;
@@ -117,8 +124,8 @@ export component MigrateScreen inherits Rectangle {
                 }
             }
         }
-        if root.available: Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
+        if root.instances.length > 0 && root.available: Rectangle { vertical-stretch: 1; }
+        if root.instances.length > 0: HorizontalLayout {
             spacing: Metrics.space-md;
             Text {
                 horizontal-stretch: 1;

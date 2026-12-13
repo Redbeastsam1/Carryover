@@ -212,9 +212,11 @@ export component HomeScreen inherits Rectangle {
 
         if !root.loading && root.load-error == "" && root.instances.length == 0: EmptyStateCard {
             title: "No Minecraft instances found";
-            message: "Click Rescan to search standard launcher locations again.";
-            action-label: "Rescan";
-            action-clicked => { root.refresh-instances(); }
+            message: "Add a Minecraft folder manually or rescan standard launcher locations.";
+            action-label: "Add folder";
+            action-clicked => { root.add-folder(); }
+            secondary-action-label: "Rescan";
+            secondary-action-clicked => { root.refresh-instances(); }
         }
 
         if !root.loading && root.load-error == "" && root.instances.length > 0: ScrollView {

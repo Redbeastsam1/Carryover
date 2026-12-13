@@ -327,6 +327,7 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.mods: ModsScreen {
                     width: 100%;
                     height: 100%;
+                    has-instances: root.instances.length > 0;
                     has-current-instance: root.has-current-instance;
                     current-instance-unresolved: root.current-instance-unresolved;
                     current-instance-id: root.current-instance-id;
@@ -379,6 +380,7 @@ export component MainWindow inherits Window {
                     executing: root.executing;
                     toggle-category(i) => { root.toggle-category(i); }
                     create-plan(draft) => { root.create-plan(draft); }
+                    go-to-home => { root.navigate(Screen.home); }
                     width: 100%;
                     height: 100%;
                 }
@@ -416,9 +418,11 @@ export component MainWindow inherits Window {
                 }
 
                 if root.current-screen == Screen.backups: BackupsScreen {
+                    has-instances: root.instances.length > 0;
                     rows: root.snapshots;
                     loading: root.listing;
                     busy: root.executing || root.planning;
+                    go-to-home => { root.navigate(Screen.home); }
                     request-delete(id) => { root.irreversible = root.protected-id == id; root.delete-id = id; }
                     refresh => { root.refresh-snapshots(); }
                     request-undo(id) => { root.undo-id = id; }
