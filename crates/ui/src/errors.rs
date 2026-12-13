@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use carryover_types::{EngineError, FailedAction, FailureKind};
 
@@ -8,33 +8,35 @@ pub struct FriendlyError {
     pub details: String,
 }
 
-fn detected_home() -> Option<String> {
-    directories::BaseDirs::new()
-        .map(|d| d.home_dir().to_string_lossy().into_owned())
-        .or_else(|| std::env::var("HOME").ok())
-        .or_else(|| std::env::var("USERPROFILE").ok())
-        .filter(|s| !s.is_empty())
+fn detected_home() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned())
 }
 
 pub fn redact_home(text: &str) -> String {
-    let home = detected_home();
-    redact_home_with(text, home.as_deref().map(Path::new))
+    redact_home_with(text, detected_home().as_deref())
 }
 
 pub fn redact_home_with(text: &str, home: Option<&Path>) -> String {
     let Some(home) = home else {
         return text.to_owned();
     };
-    let raw_home = home.to_string_lossy();
-    let trimmed = raw_home.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        return text.to_owned();
+    // Path's Debug representation escapes invalid code units and backslashes.
+    // Match both that spelling and the original Unicode spelling where available.
+    let escaped = format!("{home:?}");
+    let escaped = &escaped[1..escaped.len() - 1];
+    let mut result = text.to_owned();
+    for spelling in home.to_str().into_iter().chain(std::iter::once(escaped)) {
+        let trimmed = spelling.trim_end_matches(['/', '\\']);
+        if !trimmed.is_empty() {
+            result = redact_variant(&result, trimmed);
+        }
     }
-
-    let mut result = redact_variant(text, trimmed);
-    if trimmed.contains('\\') {
-        let forward = trimmed.replace('\\', "/");
-        result = redact_variant(&result, &forward);
+    if let Some(native) = home.to_str().filter(|s| s.contains('\\')) {
+        let forward = native.replace('\\', "/");
+        let forward = forward.trim_end_matches('/');
+        if !forward.is_empty() {
+            result = redact_variant(&result, forward);
+        }
     }
     result
 }
@@ -60,15 +62,32 @@ fn redact_variant(text: &str, needle: &str) -> String {
 }
 
 fn disk_space_summary(lower: &str, msg: &str) -> String {
-    // Preserve explicit "needs X, has Y" figures when supplied in backend messages.
-    if let (Some(needs_idx), Some(has_idx)) = (lower.find("needs "), lower.find("has ")) {
-        if has_idx > needs_idx {
-            let needs_part = msg[needs_idx + "needs ".len()..has_idx]
-                .trim()
-                .trim_end_matches(',');
-            let has_part = msg[has_idx + "has ".len()..].trim().trim_end_matches('.');
-            if !needs_part.is_empty() && !has_part.is_empty() {
-                return format!("Not enough free disk space: needs {needs_part}, has {has_part}.");
+    // Only copy values with a numeric amount and a recognized size unit.
+    let amount = |value: &str| {
+        let mut parts = value.split_whitespace();
+        let Some(number) = parts.next() else {
+            return false;
+        };
+        let Some(unit) = parts.next() else {
+            return false;
+        };
+        number
+            .parse::<f64>()
+            .is_ok_and(|value| value.is_finite() && value >= 0.0)
+            && matches!(
+                unit,
+                "bytes" | "B" | "KB" | "KiB" | "MB" | "MiB" | "GB" | "GiB" | "TB" | "TiB"
+            )
+            && parts.next().is_none()
+    };
+    if let Some(start) = lower.find("needs ") {
+        let values = &msg[start + "needs ".len()..];
+        if let Some((needed, available)) = values.split_once(", has ") {
+            let available = available.trim().trim_end_matches('.');
+            if amount(needed) && amount(available) {
+                return format!(
+                    "Not enough free disk space. Needed {needed}, available {available}."
+                );
             }
         }
     }
@@ -102,7 +121,7 @@ pub fn map_engine_error(err: &EngineError) -> FriendlyError {
 
 pub fn map_failed_message(msg: &str) -> String {
     let trimmed = msg.trim();
-    let lower = trimmed.to_lowercase();
+    let lower = trimmed.to_ascii_lowercase();
 
     // Known plain-language UI validation / safety messages are passed through cleanly.
     if is_ui_message(trimmed) {
@@ -147,7 +166,8 @@ pub fn map_failed_message(msg: &str) -> String {
     if lower.contains("missing or damaged backup")
         || lower.contains("verification failed")
         || lower.contains("restoration verification")
-        || lower.contains("sha")
+        || lower.contains("sha512")
+        || lower.contains("sha-512")
         || lower.contains("digest")
     {
         return "File verification failed or a backup file is damaged. Review Backups before continuing."
@@ -246,12 +266,10 @@ fn is_ui_message(msg: &str) -> bool {
             | "Checking for mod updates stopped unexpectedly."
             | "Planning stopped unexpectedly."
             | "Could not save error details."
-    ) || msg.starts_with("Selected folder has no 'mods' subfolder")
-        || msg.starts_with("This folder has no 'mods' subfolder")
-        || msg.starts_with("Choose an existing dedicated directory")
-        || msg.starts_with("Choose a different ")
-        || msg.starts_with("Enter a ")
-        || msg.starts_with("Could not find ")
+            | "Selected folder has no 'mods' subfolder. Choose the folder that CONTAINS the mods folder (for a Prism instance, its .minecraft folder)."
+            | "Selected folder does not contain a 'mods' subfolder."
+            | "Choose an existing dedicated directory after closing any active plan."
+    )
 }
 
 #[cfg(test)]
@@ -283,6 +301,31 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn redact_home_handles_debug_escaped_non_unicode_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let home = Path::new(OsStr::from_bytes(b"/tmp/alex\xff"));
+        let detail = format!("failed at {:?}", home.join("mods"));
+        assert_eq!(
+            redact_home_with(&detail, Some(home)),
+            r#"failed at "~/mods""#
+        );
+    }
+
+    #[test]
+    fn disk_space_summary_copies_only_sizes_and_keeps_unicode_offsets() {
+        let summary = map_failed_message("İnspection: insufficient space; needs 120 MB, has 45 MB");
+        assert_eq!(
+            summary,
+            "Not enough free disk space. Needed 120 MB, available 45 MB."
+        );
+        let summary = map_failed_message("insufficient space; needs 120 MB, has /private/path");
+        assert!(!summary.contains("/private/path"));
+    }
+
     #[test]
     fn engine_errors_and_report_failures_map_to_plain_language_with_redacted_details() {
         let home = Path::new("/home/alex");
@@ -299,7 +342,7 @@ mod tests {
         ));
         assert_eq!(
             space.summary,
-            "Not enough free disk space: needs 120 MB, has 45 MB."
+            "Not enough free disk space. Needed 120 MB, available 45 MB."
         );
 
         let unknown = map_engine_error(&EngineError::Failed(
