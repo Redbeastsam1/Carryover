@@ -243,6 +243,7 @@ impl WorkerState {
         self.confirmed_overrides.clear();
         self.removed_instance_ids.clear();
         self.modrinth_hash_notice_accepted = false;
+        self.include_snapshots = false;
         self.sink.dispatch(UiUpdate::Theme(0));
         self.sink.dispatch(UiUpdate::Notice(
             "Settings reset. Your Minecraft files and backups are unchanged.",

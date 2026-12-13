@@ -147,6 +147,8 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_current_instance_meta(view.current_instance_meta.into());
     ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
     ui.set_target_version(view.target_version.into());
+    ui.set_mods_include_snapshots(view.include_snapshots);
+    ui.set_mods_versions_offline_note(view.versions_offline_note.into());
     ui.set_mods_have_alternatives(view.has_alternatives);
     ui.set_mods(ModelRc::new(VecModel::from(rows)));
     ui.set_mods_loading(view.loading);
@@ -263,6 +265,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_select_target_version(move |ver| {
             controller.send(ControllerCommand::SelectTargetVersion(ver.to_string()));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_toggle_include_snapshots(move |include| {
+            controller.send(ControllerCommand::SetIncludeSnapshots(include));
         });
     }
 

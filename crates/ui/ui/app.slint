@@ -110,6 +110,8 @@ export component MainWindow inherits Window {
     // Mods screen state
     in property <[string]> target-versions;
     in-out property <string> target-version;
+    in property <bool> mods-include-snapshots;
+    in property <string> mods-versions-offline-note;
     in property <[ModRow]> mods;
     in property <bool> mods-loading;
     in property <string> mods-error;
@@ -148,6 +150,7 @@ export component MainWindow inherits Window {
     callback confirm-metadata(string, string);
     callback cancel-metadata-confirm();
     callback select-target-version(string);
+    callback toggle-include-snapshots(bool);
     callback refresh-mods();
     callback cancel-mods-check();
     callback dismiss-file-errors();
@@ -331,6 +334,8 @@ export component MainWindow inherits Window {
                     current-instance-meta: root.current-instance-meta;
                     target-versions: root.target-versions;
                     target-version <=> root.target-version;
+                    include-snapshots: root.mods-include-snapshots;
+                    versions-offline-note: root.mods-versions-offline-note;
                     mods: root.mods;
                     loading: root.mods-loading;
                     load-error: root.mods-error;
@@ -343,6 +348,7 @@ export component MainWindow inherits Window {
                     go-to-home => { root.navigate(Screen.home); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
                     select-target-version(ver) => { root.select-target-version(ver); }
+                    toggle-include-snapshots(include) => { root.toggle-include-snapshots(include); }
                     refresh-mods => { root.refresh-mods(); }
                     cancel-mods-check => { root.cancel-mods-check(); }
                     dismiss-file-errors => { root.dismiss-file-errors(); }

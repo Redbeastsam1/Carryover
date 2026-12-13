@@ -232,6 +232,8 @@ export component ModsScreen inherits Rectangle {
     in property <string> current-instance-meta;
     in property <[string]> target-versions;
     in-out property <string> target-version;
+    in property <bool> include-snapshots;
+    in property <string> versions-offline-note;
     in property <[ModRow]> mods;
     in property <bool> loading;
     in property <string> load-error;
@@ -245,6 +247,7 @@ export component ModsScreen inherits Rectangle {
     callback go-to-home();
     callback open-metadata-confirm(string);
     callback select-target-version(string);
+    callback toggle-include-snapshots(bool);
     callback refresh-mods();
     callback cancel-mods-check();
     callback dismiss-file-errors();
@@ -269,6 +272,14 @@ export component ModsScreen inherits Rectangle {
             subtitle: root.has-current-instance
                 ? root.current-instance-name + " · " + root.current-instance-meta
                 : "No instance selected.";
+
+            if root.has-current-instance: CheckBox {
+                height: Metrics.button-height;
+                text: "Include snapshots";
+                checked: root.include-snapshots;
+                enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
+                toggled => { root.toggle-include-snapshots(self.checked); }
+            }
 
             if root.has-current-instance: Text {
                 height: Metrics.button-height;
@@ -299,6 +310,12 @@ export component ModsScreen inherits Rectangle {
                 enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
                 clicked => { root.refresh-mods(); }
             }
+        }
+
+        if root.has-current-instance && root.versions-offline-note != "": StatusBanner {
+            message: root.versions-offline-note;
+            is-error: false;
+            dismissible: false;
         }
 
         if !root.has-current-instance: EmptyStateCard {

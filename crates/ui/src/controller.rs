@@ -9,7 +9,8 @@ use std::thread::JoinHandle;
 
 use carryover_types::{
     ActionKind, Category, EngineCommand, EngineError, Event, Instance, InstanceId, Launcher,
-    Loader, McVersion, ModInfo, Plan, Report, SnapshotInfo, UpdateStatus, Warning,
+    Loader, McVersion, MinecraftVersionInfo, ModInfo, Plan, Report, SnapshotInfo, UpdateStatus,
+    VersionKind, Warning,
 };
 use engine::{Engine, RealEngine};
 use tokio::sync::mpsc;
@@ -84,6 +85,8 @@ pub struct ModsView {
     pub current_instance_meta: String,
     pub target_versions: Vec<String>,
     pub target_version: String,
+    pub include_snapshots: bool,
+    pub versions_offline_note: String,
     pub rows: Vec<ModRowView>,
     pub has_alternatives: bool,
     pub loading: bool,
@@ -161,6 +164,7 @@ pub enum ControllerCommand {
     },
     CancelMetadataConfirm,
     SelectTargetVersion(String),
+    SetIncludeSnapshots(bool),
     RefreshMods,
     CancelModsCheck,
     DismissFileErrors,
@@ -181,6 +185,7 @@ enum OpKind {
     Execute,
     Plan,
     Instances,
+    Versions,
     CheckModUpdates {
         instance_id: InstanceId,
         target_version: McVersion,
@@ -196,6 +201,8 @@ struct WorkerState {
     engine: EngineHandle,
     #[cfg(test)]
     preserve_test_engine: bool,
+    #[cfg(test)]
+    auto_fetch_versions: bool,
     discover_fn: DiscoverFn,
     discovery_tx: mpsc::UnboundedSender<DiscoveryDone>,
     folder_pick_tx: mpsc::UnboundedSender<Option<PathBuf>>,
@@ -237,6 +244,10 @@ struct WorkerState {
     latest_instances_op: Option<OpId>,
     current_instance_id: Option<InstanceId>,
 
+    all_versions: Vec<MinecraftVersionInfo>,
+    include_snapshots: bool,
+    versions_offline_note: String,
+    latest_versions_op: Option<OpId>,
     known_versions: Vec<McVersion>,
     selected_target_version: Option<McVersion>,
     mods: Vec<ModInfo>,
@@ -262,6 +273,8 @@ impl WorkerState {
             engine,
             #[cfg(test)]
             preserve_test_engine: false,
+            #[cfg(test)]
+            auto_fetch_versions: false,
             discover_fn,
             discovery_tx,
             folder_pick_tx,
@@ -301,7 +314,11 @@ impl WorkerState {
             instances_error: None,
             latest_instances_op: None,
             current_instance_id: None,
-            known_versions: default_known_versions(&[]),
+            all_versions: Vec::new(),
+            include_snapshots: false,
+            versions_offline_note: String::new(),
+            latest_versions_op: None,
+            known_versions: Vec::new(),
             selected_target_version: None,
             mods: Vec::new(),
             checked_mods: HashSet::new(),
@@ -613,6 +630,8 @@ impl WorkerState {
             current_instance_meta,
             target_versions,
             target_version,
+            include_snapshots: self.include_snapshots,
+            versions_offline_note: self.versions_offline_note.clone(),
             has_alternatives: rows.iter().any(|row| !row.alternatives.trim().is_empty()),
             rows,
             loading: self.mods_loading,
@@ -634,6 +653,52 @@ impl WorkerState {
 
     fn emit_mods(&self) {
         self.sink.dispatch(UiUpdate::Mods(self.build_mods_view()));
+    }
+
+    fn start_versions_load(&mut self) {
+        #[cfg(test)]
+        if !self.auto_fetch_versions {
+            return;
+        }
+        let op_id = self.submit(OpKind::Versions, EngineCommand::ListMinecraftVersions);
+        self.latest_versions_op = Some(op_id);
+    }
+
+    fn refresh_visible_versions(&mut self) {
+        let source = if !self.all_versions.is_empty() {
+            self.all_versions.clone()
+        } else {
+            instance_versions(&self.instances)
+        };
+        let mut versions: Vec<McVersion> = source
+            .into_iter()
+            .filter(|v| self.include_snapshots || v.kind == VersionKind::Release)
+            .map(|v| v.version)
+            .collect();
+        if let Some(inst) = self.current_instance() {
+            if !inst.version.release.is_empty()
+                && !inst.version.release.eq_ignore_ascii_case("unknown")
+                && !versions.iter().any(|v| v.release == inst.version.release)
+            {
+                versions.insert(0, inst.version.clone());
+            }
+        }
+        self.known_versions = versions;
+        if let Some(selected) = &self.selected_target_version {
+            if !self
+                .known_versions
+                .iter()
+                .any(|v| v.release == selected.release)
+            {
+                self.selected_target_version = self
+                    .current_instance()
+                    .and_then(|i| {
+                        (!i.version.release.eq_ignore_ascii_case("unknown"))
+                            .then(|| i.version.clone())
+                    })
+                    .or_else(|| self.known_versions.first().cloned());
+            }
+        }
     }
 
     fn resolve_target_version(&self, release: &str) -> McVersion {
@@ -1333,6 +1398,7 @@ impl WorkerState {
                 self.mods_loaded_for = None;
                 self.latest_mods_op = None;
                 self.hash_notice_open = false;
+                self.refresh_visible_versions();
                 self.emit_instances();
                 if self.is_instance_unresolved(&inst) {
                     self.emit_mods();
@@ -1397,6 +1463,19 @@ impl WorkerState {
                 let version = self.resolve_target_version(&release);
                 self.selected_target_version = Some(version);
                 self.start_mod_check();
+            }
+            ControllerCommand::SetIncludeSnapshots(include) => {
+                if self.include_snapshots == include {
+                    return;
+                }
+                let prev = self.selected_target_version.clone();
+                self.include_snapshots = include;
+                self.refresh_visible_versions();
+                if self.selected_target_version != prev && self.current_instance().is_some() {
+                    self.start_mod_check();
+                } else {
+                    self.emit_mods();
+                }
             }
             ControllerCommand::RefreshMods => {
                 self.start_mod_check();
@@ -1589,7 +1668,6 @@ impl WorkerState {
             Event::Instances(rows) => {
                 if self.latest_instances_op == Some(op_id) {
                     self.instances = rows;
-                    self.known_versions = default_known_versions(&self.instances);
                     if let Some(selected) = &self.current_instance_id {
                         if !self.instances.iter().any(|i| &i.id == selected) {
                             self.current_instance_id = None;
@@ -1597,10 +1675,40 @@ impl WorkerState {
                             self.mods.clear();
                             self.checked_mods.clear();
                             self.mods_loaded_for = None;
-                            self.emit_mods();
                         }
                     }
+                    self.refresh_visible_versions();
                     self.emit_instances();
+                    self.emit_mods();
+                    self.start_versions_load();
+                }
+            }
+            Event::MinecraftVersions(rows) => {
+                if self.latest_versions_op == Some(op_id) {
+                    let only_instance_fallback = !rows.is_empty()
+                        && !self.instances.is_empty()
+                        && rows.iter().all(|v| {
+                            v.kind == VersionKind::Release
+                                && self
+                                    .instances
+                                    .iter()
+                                    .any(|i| i.version.release == v.version.release)
+                        });
+                    if only_instance_fallback {
+                        if !self.all_versions.is_empty() {
+                            self.versions_offline_note =
+                                "Offline: using cached Minecraft versions.".into();
+                        } else {
+                            self.all_versions = rows;
+                            self.versions_offline_note =
+                                "Offline: using versions from your instances.".into();
+                        }
+                    } else {
+                        self.all_versions = rows;
+                        self.versions_offline_note.clear();
+                    }
+                    self.refresh_visible_versions();
+                    self.emit_mods();
                 }
             }
             Event::Mods(mut rows) => {
@@ -1642,6 +1750,9 @@ impl WorkerState {
                     self.mods_error = None;
                     self.emit_mods();
                 }
+                if self.latest_versions_op == Some(op_id) {
+                    self.latest_versions_op = None;
+                }
             }
             Event::Error(err) => {
                 self.active_receivers.remove(&op_id);
@@ -1657,6 +1768,18 @@ impl WorkerState {
                     self.latest_mods_op = None;
                     self.mods_loading = false;
                     self.mods_error = Some(message);
+                    self.emit_mods();
+                }
+                if self.latest_versions_op == Some(op_id) {
+                    self.latest_versions_op = None;
+                    self.versions_offline_note = if !self.all_versions.is_empty() {
+                        "Offline: using cached Minecraft versions.".into()
+                    } else if !instance_versions(&self.instances).is_empty() {
+                        "Offline: using versions from your instances.".into()
+                    } else {
+                        "Offline: could not load Minecraft versions.".into()
+                    };
+                    self.refresh_visible_versions();
                     self.emit_mods();
                 }
             }
@@ -1701,6 +1824,9 @@ impl WorkerState {
             self.mods_loading = false;
             self.emit_mods();
         }
+        if self.latest_versions_op == Some(op_id) {
+            self.latest_versions_op = None;
+        }
     }
 
     fn report_error(&mut self, err: EngineError) {
@@ -1719,31 +1845,21 @@ impl WorkerState {
     }
 }
 
-fn default_known_versions(instances: &[Instance]) -> Vec<McVersion> {
+fn instance_versions(instances: &[Instance]) -> Vec<MinecraftVersionInfo> {
+    let mut seen = HashSet::new();
     let mut versions = Vec::new();
     for inst in instances {
-        if !versions
-            .iter()
-            .any(|v: &McVersion| v.release == inst.version.release)
-        {
-            versions.push(inst.version.clone());
+        let rel = inst.version.release.trim();
+        if rel.is_empty() || rel.eq_ignore_ascii_case("unknown") {
+            continue;
         }
-    }
-    for (release, data_version) in [
-        ("1.20.1", Some(3465)),
-        ("1.20.4", Some(3700)),
-        ("1.21", Some(3953)),
-        ("1.21.1", Some(3955)),
-        ("1.21.4", Some(4189)),
-    ] {
-        if !versions.iter().any(|v| v.release == release) {
-            versions.push(McVersion {
-                release: release.to_owned(),
-                data_version,
+        if seen.insert(rel.to_owned()) {
+            versions.push(MinecraftVersionInfo {
+                version: inst.version.clone(),
+                kind: VersionKind::Release,
             });
         }
     }
-    versions.sort_by(|a, b| a.release.cmp(&b.release));
     versions
 }
 
@@ -2507,6 +2623,7 @@ mod tests {
     ) -> (WorkerState, mpsc::UnboundedReceiver<DiscoveryDone>) {
         let (mut state, discovery_rx) = test_state(engine, sink, discover);
         state.preserve_test_engine = true;
+        state.auto_fetch_versions = true;
         state.modrinth_hash_notice_accepted = true;
         (state, discovery_rx)
     }
@@ -3738,5 +3855,158 @@ mod tests {
         assert!(updates
             .iter()
             .any(|u| matches!(u, UiUpdate::ScreenChanged(Screen::Migrate))));
+    }
+
+    #[tokio::test]
+    async fn minecraft_versions_filter_releases_by_default_and_handle_offline_fallback() {
+        struct VersionStubEngine {
+            offline: Mutex<bool>,
+        }
+
+        impl Engine for VersionStubEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                let (tx, rx) = mpsc::channel(8);
+                match command {
+                    EngineCommand::ListMinecraftVersions => {
+                        if *self.offline.lock().unwrap() {
+                            let _ = tx.try_send(Event::Error(EngineError::Failed(
+                                "offline: network unreachable".into(),
+                            )));
+                        } else {
+                            let _ = tx.try_send(Event::MinecraftVersions(vec![
+                                MinecraftVersionInfo {
+                                    version: McVersion {
+                                        release: "25w02a".into(),
+                                        data_version: None,
+                                    },
+                                    kind: VersionKind::Snapshot,
+                                },
+                                MinecraftVersionInfo {
+                                    version: McVersion {
+                                        release: "1.21.4".into(),
+                                        data_version: Some(4189),
+                                    },
+                                    kind: VersionKind::Release,
+                                },
+                                MinecraftVersionInfo {
+                                    version: McVersion {
+                                        release: "1.21.1".into(),
+                                        data_version: Some(3955),
+                                    },
+                                    kind: VersionKind::Release,
+                                },
+                            ]));
+                            let _ = tx.try_send(Event::Completed);
+                        }
+                    }
+                    EngineCommand::CheckModUpdates { .. } => {
+                        let _ = tx.try_send(Event::Mods(vec![]));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    _ => {
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                }
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let inst_dir = tmp.path().join("pack");
+        std::fs::create_dir_all(inst_dir.join("mods")).unwrap();
+        let inst = Instance {
+            id: "pack".into(),
+            name: "Pack".into(),
+            root: inst_dir,
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.21.1".into(),
+                data_version: Some(3955),
+            },
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let inst_disc = inst.clone();
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(RealEngine::new(Vec::new()).unwrap()),
+            sink.clone(),
+            Arc::new(move || vec![inst_disc.clone()]),
+        );
+
+        state.handle_command(ControllerCommand::LoadInstances);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let stub = Arc::new(VersionStubEngine {
+            offline: Mutex::new(false),
+        });
+        state.swap_engine(stub.clone());
+        state.start_versions_load();
+        // Should not call ListMinecraftVersions while auto_fetch_versions is false.
+        assert!(state.active_receivers.is_empty());
+
+        state.auto_fetch_versions = true;
+        state.start_versions_load();
+        drain_all(&mut state, &mut disc_rx).await;
+
+        // Releases shown by default; snapshot omitted until toggled.
+        state.handle_command(ControllerCommand::SelectInstance("pack".into()));
+        let view_rel = state.build_mods_view();
+        assert!(!view_rel.include_snapshots);
+        assert_eq!(view_rel.target_versions, vec!["1.21.4", "1.21.1"]);
+        assert!(view_rel.versions_offline_note.is_empty());
+
+        // Enabling snapshots reveals 25w02a; disabling while snapshot is selected resets to instance release.
+        state.handle_command(ControllerCommand::SetIncludeSnapshots(true));
+        let view_snap = state.build_mods_view();
+        assert!(view_snap.include_snapshots);
+        assert_eq!(
+            view_snap.target_versions,
+            vec!["25w02a", "1.21.4", "1.21.1"]
+        );
+        state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+        drain_all(&mut state, &mut disc_rx).await;
+        state.handle_command(ControllerCommand::SelectTargetVersion("25w02a".into()));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(
+            state
+                .selected_target_version
+                .as_ref()
+                .map(|v| v.release.as_str()),
+            Some("25w02a")
+        );
+
+        state.handle_command(ControllerCommand::SetIncludeSnapshots(false));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(
+            state
+                .selected_target_version
+                .as_ref()
+                .map(|v| v.release.as_str()),
+            Some("1.21.1")
+        );
+
+        // Offline error preserves cached versions and displays offline notice.
+        *stub.offline.lock().unwrap() = true;
+        state.start_versions_load();
+        drain_all(&mut state, &mut disc_rx).await;
+        let cached_offline = state.build_mods_view();
+        assert_eq!(cached_offline.target_versions, vec!["1.21.4", "1.21.1"]);
+        assert_eq!(
+            cached_offline.versions_offline_note,
+            "Offline: using cached Minecraft versions."
+        );
+
+        // Fresh offline state with no cache falls back to instance versions and says so.
+        state.all_versions.clear();
+        state.versions_offline_note.clear();
+        state.start_versions_load();
+        drain_all(&mut state, &mut disc_rx).await;
+        let inst_offline = state.build_mods_view();
+        assert_eq!(inst_offline.target_versions, vec!["1.21.1"]);
+        assert_eq!(
+            inst_offline.versions_offline_note,
+            "Offline: using versions from your instances."
+        );
     }
 }
