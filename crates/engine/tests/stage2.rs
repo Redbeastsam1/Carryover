@@ -390,6 +390,9 @@ async fn cancel_during_download_keeps_the_old_file_and_reports() {
         panic!("{rest:?}")
     };
     assert!(f.path("source/mods/a.jar").exists());
+    assert!(r.failed.iter().any(|f| f.reason.contains("a.jar")
+        && f.reason.contains("a-next.jar")
+        && f.reason.contains("same mod ID")));
     f.undo(r.clone()).await;
     assert_eq!(tree(&f.path("source/mods")), before);
 }

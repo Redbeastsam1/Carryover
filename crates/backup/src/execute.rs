@@ -289,6 +289,38 @@ impl Store {
                 });
             }
         }
+        if m.source_root == m.destination_root
+            && (events.stop_requested() || outcome.is_err() || !m.failed.is_empty())
+        {
+            for old in &m.records {
+                let Input::Retire(required) = &old.input else {
+                    continue;
+                };
+                let Some(new) = m
+                    .records
+                    .iter()
+                    .find(|r| r.action_id == *required && r.state == State::Applied)
+                else {
+                    continue;
+                };
+                if [&old.destination, &new.destination]
+                    .iter()
+                    .all(|p| inspect(&dst, p).is_ok_and(|m| m.is_some_and(|m| m.is_file())))
+                {
+                    let reason=format!("Both old jar {:?} and new jar {:?} remain for the same mod ID. Undo or remove the duplicate before launching.",old.destination,new.destination);
+                    if let Some(f) = m.failed.iter_mut().find(|f| f.action_id == old.action_id) {
+                        f.reason.push(' ');
+                        f.reason.push_str(&reason);
+                    } else {
+                        m.failed.push(FailedAction {
+                            action_id: old.action_id.clone(),
+                            kind: FailureKind::Failed,
+                            reason,
+                        });
+                    }
+                }
+            }
+        }
         let mut result = report(&m.id);
         result.resolved_destinations = resolved
             .into_iter()
