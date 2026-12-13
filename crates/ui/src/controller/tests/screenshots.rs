@@ -68,7 +68,7 @@ async fn capture_demo() {
             categories,
         ));
         drain_all(&mut state, &mut rx).await;
-        state.handle_command(ControllerCommand::Execute(true));
+        state.handle_command(ControllerCommand::Execute(true, false));
         // The current-thread runtime pauses at this event while Slint renders both themes.
         if policy == 0 {
             while state.run.view().percent < 55 {
@@ -96,5 +96,224 @@ async fn capture_demo() {
         state.handle_event(id, event);
     }
     capture(&ui, "backups");
+    ui.hide().unwrap();
+}
+
+#[tokio::test]
+#[ignore = "Requires a Wayland session and Spectacle"]
+async fn capture_phase0() {
+    use carryover_types::{Action, ActionKind};
+
+    struct ShotEngine {
+        inst: Instance,
+    }
+
+    impl Engine for ShotEngine {
+        fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+            let (tx, rx) = mpsc::channel(16);
+            match command {
+                EngineCommand::Instances => {
+                    let _ = tx.try_send(Event::Instances(vec![self.inst.clone()]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                EngineCommand::CheckModUpdates { .. } => {
+                    let _ = tx.try_send(Event::Mods(vec![
+                        ModInfo {
+                            id: "sodium".into(),
+                            name: "Sodium".into(),
+                            installed: "0.5.11".into(),
+                            file_name: "sodium-0.5.11.jar".into(),
+                            project_id: Some("AANobbMI".into()),
+                            installed_version_id: Some("old".into()),
+                            status: UpdateStatus::Available {
+                                version: "mc1.21.1-0.6.0".into(),
+                                version_id: "new".into(),
+                                file_name: "sodium-0.6.0.jar".into(),
+                                url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                                sha512: "a".repeat(128),
+                            },
+                        },
+                        ModInfo {
+                            id: "iris".into(),
+                            name: "Iris Shaders".into(),
+                            installed: "1.7.5".into(),
+                            file_name: "iris-1.7.5.jar".into(),
+                            project_id: Some("YL57xq9U".into()),
+                            installed_version_id: Some("cur".into()),
+                            status: UpdateStatus::Current,
+                        },
+                        ModInfo {
+                            id: "local".into(),
+                            name: "Custom Tweaks".into(),
+                            installed: "1.0.0".into(),
+                            file_name: "custom-tweaks.jar".into(),
+                            project_id: None,
+                            installed_version_id: None,
+                            status: UpdateStatus::Unknown,
+                        },
+                    ]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                EngineCommand::Plan(request) => {
+                    let _ = tx.try_send(Event::PlanReady(Plan {
+                        fingerprint: "fp-shot".into(),
+                        request,
+                        actions: vec![
+                            Action {
+                                id: "mod:sodium-0.5.11.jar".into(),
+                                category: Category::Mods,
+                                kind: ActionKind::Download {
+                                    project_id: "AANobbMI".into(),
+                                    version_id: "new".into(),
+                                    sha: "a".repeat(128),
+                                    url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                                },
+                                source: PathBuf::from("mods/sodium-0.5.11.jar"),
+                                destination: PathBuf::from("mods/sodium-0.6.0.jar"),
+                                size_bytes: 2_457_600,
+                                selected: true,
+                            },
+                            Action {
+                                id: "retire:sodium-0.5.11.jar".into(),
+                                category: Category::Mods,
+                                kind: ActionKind::Delete,
+                                source: PathBuf::new(),
+                                destination: PathBuf::from("mods/sodium-0.5.11.jar"),
+                                size_bytes: 0,
+                                selected: true,
+                            },
+                        ],
+                        warnings: vec![Warning::MissingDependency {
+                            mod_name: "Sodium".into(),
+                            dependency: "Fabric API".into(),
+                        }],
+                    }));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                EngineCommand::ListSnapshots => {
+                    let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
+                        id: "20261213-102000-pack".into(),
+                        name: self.inst.name.clone(),
+                        created_at_unix_secs: 1_765_601_200,
+                        completed_count: 2,
+                        failed_count: 0,
+                        backup_bytes: 2_300_000,
+                        written_bytes: 2_457_600,
+                        can_undo: true,
+                    }]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                _ => {
+                    let _ = tx.try_send(Event::Completed);
+                }
+            }
+            rx
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let inst_dir = tmp.path().join("Fabric-1.21.1");
+    let mods_dir = inst_dir.join("mods");
+    let parent_dir = tmp.path().join("NewInstances");
+    std::fs::create_dir_all(&mods_dir).unwrap();
+    std::fs::create_dir_all(&parent_dir).unwrap();
+
+    let inst = Instance {
+        id: "fabric-pack".into(),
+        name: "Fabric 1.21.1".into(),
+        root: inst_dir.clone(),
+        launcher: Launcher::Folder,
+        version: McVersion {
+            release: "1.21.1".into(),
+            data_version: None,
+        },
+        loader: Loader::Fabric,
+    };
+
+    let ui = MainWindow::new().unwrap();
+    let sink = Arc::new(SlintUiSink {
+        window: ui.as_weak(),
+    });
+    let inst_disc = inst.clone();
+    let (mut state, mut disc_rx) = test_state(
+        Arc::new(MockEngine::default()),
+        sink.clone(),
+        Arc::new(move || vec![inst_disc.clone()]),
+    );
+    ui.show().unwrap();
+
+    state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+    drain_all(&mut state, &mut disc_rx).await;
+
+    state.handle_command(ControllerCommand::ChooseParent);
+    state.handle_command(ControllerCommand::PickedFolder(Some(parent_dir)));
+    drain_all(&mut state, &mut disc_rx).await;
+
+    let shot_engine = Arc::new(ShotEngine { inst: inst.clone() });
+    state.swap_engine(shot_engine.clone());
+
+    state.handle_command(ControllerCommand::Navigate(Screen::Settings));
+    capture(&ui, "phase0-settings");
+
+    state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+    state.handle_command(ControllerCommand::SelectInstance(inst.id.clone()));
+    state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+    drain_all(&mut state, &mut disc_rx).await;
+    capture(&ui, "phase0-mods");
+
+    state.handle_command(ControllerCommand::UpdateSelected);
+    drain_all(&mut state, &mut disc_rx).await;
+    capture(&ui, "phase0-review");
+
+    ui.set_confirm_run(true);
+    capture(&ui, "phase0-safety-gate");
+    ui.set_confirm_run(false);
+
+    // Render cancelled mod-update report showing the two-versions warning and Undo (recommended).
+    let plan = state.plan.take().unwrap();
+    state.clear_review();
+    let (exec_tx, exec_rx) = mpsc::channel(8);
+    let exec_id = state.next_op_id;
+    state.next_op_id += 1;
+    state.run = Run::migration(&plan);
+    state.run_engine = Some(shot_engine);
+    state.executing = Some(exec_id);
+    state.active_receivers.insert(
+        exec_id,
+        ActiveOperation {
+            kind: OpKind::Execute,
+            rx: exec_rx,
+        },
+    );
+    state.handle_command(ControllerCommand::CancelRun);
+    exec_tx
+        .send(Event::Started {
+            operation_id: "op-shot".into(),
+            total_actions: 2,
+            total_bytes: 2_457_600,
+        })
+        .await
+        .unwrap();
+    exec_tx
+        .send(Event::Report(Report {
+            completed: vec!["mod:sodium-0.5.11.jar".into()],
+            failed: vec![],
+            snapshot_id: Some("20261213-102000-pack".into()),
+            resolved_destinations: Default::default(),
+        }))
+        .await
+        .unwrap();
+    exec_tx
+        .send(Event::Error(EngineError::Failed("cancelled".into())))
+        .await
+        .unwrap();
+    drop(exec_tx);
+    drain_all(&mut state, &mut disc_rx).await;
+    capture(&ui, "phase0-report-duplicate");
+
+    state.handle_command(ControllerCommand::Navigate(Screen::Backups));
+    drain_all(&mut state, &mut disc_rx).await;
+    capture(&ui, "phase0-backups");
+
     ui.hide().unwrap();
 }

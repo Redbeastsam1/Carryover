@@ -5,6 +5,11 @@ use std::collections::{HashMap, VecDeque};
 #[derive(Default)]
 pub struct Run {
     pub labels: HashMap<String, String>,
+    pub operation: Option<String>,
+    total_bytes: u64,
+    total_actions: u64,
+    pub mod_update: bool,
+    pub game_running: bool,
     pub cancelled: bool,
     pub undo: bool,
     pub originals: HashMap<String, std::path::PathBuf>,
@@ -15,7 +20,10 @@ pub struct Run {
 
 impl Run {
     pub fn migration(plan: &Plan) -> Self {
-        let mut run = Self::default();
+        let mut run = Self {
+            mod_update: review::inplace(plan),
+            ..Default::default()
+        };
         for action in plan.actions.iter().filter(|a| a.selected) {
             let p = if action.source.as_os_str().is_empty() {
                 &action.destination
@@ -54,6 +62,7 @@ impl Run {
 
     pub fn view(&self) -> RunView {
         RunView {
+            cancelling: self.cancelled,
             log: self
                 .entries
                 .iter()
@@ -67,6 +76,20 @@ impl Run {
 
     pub fn event(&mut self, event: &Event) -> bool {
         match event {
+            Event::Started {
+                operation_id,
+                total_bytes,
+                total_actions,
+            } => {
+                self.operation = Some(operation_id.clone());
+                self.total_bytes = *total_bytes;
+                self.total_actions = *total_actions;
+                self.log(format!(
+                    "{} actions · {}",
+                    total_actions,
+                    review::size((*total_bytes).into())
+                ));
+            }
             Event::Stage(stage) => {
                 let (name, description) = match stage {
                     Stage::Backup => ("Backup", "Backing up destination files"),
@@ -84,7 +107,7 @@ impl Run {
                 done,
                 total,
                 unit,
-                ..
+                bytes_done,
             } => {
                 let label = self.labels.get(action_id).unwrap_or(action_id);
                 let detail = match unit {
@@ -100,9 +123,13 @@ impl Run {
                 if *total != 0 {
                     *value = value.max((*done as f64 / *total as f64).min(1.));
                 }
-                self.view.percent = (100. * self.fractions.values().sum::<f64>()
-                    / self.fractions.len() as f64)
-                    .floor() as i32;
+                self.view.percent = if self.total_bytes > 0 {
+                    (u128::from(*bytes_done) * 100 / u128::from(self.total_bytes)).min(100) as i32
+                } else {
+                    (100. * self.fractions.values().sum::<f64>()
+                        / self.total_actions.max(self.fractions.len() as u64) as f64)
+                        .floor() as i32
+                };
                 let changed = self.view.current != label.as_str();
                 self.view.current = label.as_str().into();
                 self.view.detail = detail.clone().into();

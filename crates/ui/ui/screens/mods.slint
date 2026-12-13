@@ -252,6 +252,11 @@ export component ModsScreen inherits Rectangle {
     callback cancel-hash-notice();
     callback select-all-updatable();
     callback select-no-mods();
+    in property<bool> real;
+    in property<bool> can-update;
+    in property<bool> target-differs;
+    callback update-selected();
+    callback migrate-mods();
     callback toggle-mod(string);
 
     background: transparent;
@@ -262,7 +267,7 @@ export component ModsScreen inherits Rectangle {
 
         PageHeader {
             title: "Mods";
-            badge-text: "Read-only preview";
+            badge-text: root.real ? "My folders" : "Read-only preview";
             subtitle: root.has-current-instance
                 ? root.current-instance-name + " · " + root.current-instance-meta
                 : "No instance selected.";
@@ -435,6 +440,32 @@ export component ModsScreen inherits Rectangle {
                 clicked => { root.select-all-updatable(); }
             }
 
+            if root.real: AppButton {
+                text: "Update selected";
+                enabled: root.can-update && !root.target-differs;
+                primary: !root.target-differs;
+                clicked => { root.update-selected(); }
+                if root.target-differs: Tooltip {
+                    SurfaceCard {
+                        HorizontalLayout {
+                            padding: Metrics.space-md;
+                            Text {
+                                text: "Updating mods to a different Minecraft version needs a new instance, so the current one keeps working.";
+                                max-width: 280px;
+                                wrap: word-wrap;
+                                color: Theme.text;
+                                font-size: Metrics.font-body;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.real && root.target-differs: AppButton {
+                text: "Migrate mods to a new instance";
+                primary: true;
+                clicked => { root.migrate-mods(); }
+            }
             AppButton {
                 text: "Select none";
                 primary: false;
@@ -504,7 +535,7 @@ export component ModsScreen inherits Rectangle {
                             padding-right: ModsColumns.cell-padding-x;
 
                             Text {
-                                text: root.selected-count + " of " + root.mods.length + " selected · Read-only preview";
+                                text: root.selected-count + " of " + root.mods.length + (root.real ? " selected" : " selected · Read-only preview");
                                 color: Theme.text-muted;
                                 font-size: Metrics.font-caption;
                                 vertical-alignment: center;
