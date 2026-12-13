@@ -71,7 +71,12 @@ export component MainWindow inherits Window {
     callback refresh-snapshots();
     in property <ReportView> result;
     private property <string> undo-id;
-    callback undo(string);
+    in property <bool> recoverable;
+    in property <string> protected-id;
+    private property <string> delete-id;
+    private property <bool> irreversible;
+    callback delete-backup(string,bool);
+    callback undo(string,bool);
     in property <RunView> run-view;
     callback cancel-run();
     in property <bool> executing;
@@ -390,7 +395,7 @@ export component MainWindow inherits Window {
                     width: 100%;
                     height: 100%;
                     result: root.result;
-                    allow-undo: root.data-source == DataSource.demo && !root.planning;
+                    allow-undo: (root.data-source == DataSource.demo || (root.recoverable && !root.listing)) && !root.planning;
                     request-undo(id) => { root.undo-id = id; }
                     backups => { root.navigate(Screen.backups); }
                 }
@@ -400,6 +405,7 @@ export component MainWindow inherits Window {
                     demo: root.data-source == DataSource.demo;
                     loading: root.listing;
                     busy: root.executing || root.planning;
+                    request-delete(id) => { root.irreversible = root.protected-id == id; root.delete-id = id; }
                     refresh => { root.refresh-snapshots(); }
                     request-undo(id) => { root.undo-id = id; }
                     width: 100%;
@@ -632,11 +638,19 @@ export component MainWindow inherits Window {
         accepted => { root.reset-open = false; root.reset-settings(); }
     }
 
-    if root.undo-id != "" && root.data-source == DataSource.demo: ConfirmOverlay {
+    if root.delete-id != "": ConfirmOverlay {
+        title: root.irreversible ? "Permanently delete this backup?" : "Delete backup?";
+        message: root.irreversible ? "Deleting " + root.delete-id + " is irreversible. You will lose the ability to undo its remaining changes." : "Remove snapshot " + root.delete-id + "? Backups that still protect changes will be kept.";
+        accept-label: root.irreversible ? "Delete permanently" : "Delete backup";
+        dismissed => { root.delete-id = ""; }
+        accepted => { root.delete-backup(root.delete-id,root.irreversible); root.delete-id = ""; }
+    }
+    if root.undo-id != "": ConfirmOverlay {
+        require-closed: root.data-source == DataSource.my-folders;
         title: "Undo migration?";
         message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched.";
         accept-label: "Undo";
         dismissed => { root.undo-id = ""; }
-        accepted => { root.undo(root.undo-id); root.undo-id = ""; }
+        accepted(closed) => { root.undo(root.undo-id,closed); root.undo-id = ""; }
     }
 }

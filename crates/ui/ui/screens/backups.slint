@@ -9,14 +9,14 @@ export component BackupsScreen inherits Rectangle {
     in property <bool> demo;
     in property <bool> busy;
     callback refresh();
-    callback request-undo(string);
+    callback request-undo(string); callback request-delete(string);
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
             title: "Backups";
-            badge-text: root.demo ? "Demo data" : "Read-only";
-            subtitle: root.demo ? "Undo rechecks each file and leaves later edits in place." : "Undo isn’t available for real folders yet.";
+            badge-text: root.demo ? "Demo data" : "My folders";
+            subtitle: "Undo rechecks each file and leaves later edits in place.";
             AppButton { text: "Refresh"; enabled: !root.loading; clicked => { root.refresh(); } }
         }
         if root.loading: LoadingStateCard { message: "Loading snapshots…"; }
@@ -47,7 +47,8 @@ export component BackupsScreen inherits Rectangle {
                             Text { text: row.counts; color: row.has-failures ? Theme.warning : Theme.text; font-size: Metrics.font-body; font-weight: Metrics.weight-semibold; }
                             Text { text: row.sizes; color: Theme.text-muted; font-size: Metrics.font-body; wrap: word-wrap; }
                         }
-                        if root.demo: VerticalLayout {
+                        VerticalLayout {
+                            spacing: Metrics.space-sm;
                             alignment: center;
                             AppButton {
                                 text: "Undo";
@@ -62,6 +63,7 @@ export component BackupsScreen inherits Rectangle {
                                     }
                                 }
                             }
+                            AppButton { text: "Delete backup"; enabled: !root.busy; clicked => { root.request-delete(row.id); } }
                         }
                     }
                 }

@@ -102,6 +102,7 @@ pub enum UiUpdate {
     Theme(i32),
     Notice(&'static str),
     Listing(OpId),
+    Protected(String),
     Snapshots(OpId, Vec<crate::SnapshotRow>),
     Planning(bool),
     Review(Option<Box<review::Review>>),
@@ -131,7 +132,8 @@ pub enum ControllerCommand {
     Execute(bool, bool),
     RefreshSnapshots,
     CancelRun,
-    Undo(String),
+    Undo(String, bool),
+    DeleteBackup(String, bool),
     Navigate(Screen),
     SelectDataSource(DataSource),
     DismissError,
@@ -168,6 +170,7 @@ pub enum ControllerCommand {
 
 #[derive(Debug, Clone)]
 enum OpKind {
+    Delete(String, bool),
     Cancel,
     Snapshots,
     Execute,
@@ -202,6 +205,7 @@ struct WorkerState {
     run: Run,
     report: Option<Report>,
     listing: Option<OpId>,
+    protected: Option<String>,
     snapshots: Vec<SnapshotInfo>,
     next_op_id: OpId,
     round_robin: usize,
@@ -266,6 +270,7 @@ impl WorkerState {
             run: Run::default(),
             report: None,
             listing: None,
+            protected: None,
             snapshots: Vec::new(),
             next_op_id: 1,
             round_robin: 0,
@@ -418,6 +423,10 @@ impl WorkerState {
         }
     }
 
+    fn clear_protection(&mut self) {
+        self.protected = None;
+        self.sink.dispatch(UiUpdate::Protected(String::new()));
+    }
     fn switch_data_source(&mut self, source: DataSource) {
         if self.data_source == source {
             return;
@@ -437,6 +446,8 @@ impl WorkerState {
         self.listing = None;
         self.sink.dispatch(UiUpdate::Listing(0));
         self.sink.dispatch(UiUpdate::Snapshots(0, Vec::new()));
+        self.clear_protection();
+        self.sink.dispatch(UiUpdate::Progress(Default::default()));
         self.data_source = source;
         self.instances.clear();
         self.instances_loading = false;
@@ -1053,6 +1064,31 @@ impl WorkerState {
     }
 
     fn handle_command(&mut self, cmd: ControllerCommand) {
+        if self
+            .active_receivers
+            .values()
+            .any(|op| matches!(op.kind, OpKind::Delete(..)))
+            && matches!(
+                cmd,
+                ControllerCommand::DeleteBackup(..)
+                    | ControllerCommand::Undo(..)
+                    | ControllerCommand::Execute(..)
+                    | ControllerCommand::SelectDataSource(_)
+                    | ControllerCommand::ResetSettings
+            )
+        {
+            self.report_error(EngineError::Failed(
+                "Wait for backup removal to finish.".into(),
+            ));
+            return;
+        }
+        if matches!(
+            cmd,
+            ControllerCommand::Navigate(_) | ControllerCommand::RefreshSnapshots
+        ) {
+            self.clear_protection()
+        }
+
         if self.executing.is_some()
             && matches!(
                 cmd,
@@ -1082,8 +1118,25 @@ impl WorkerState {
                 self.snapshots.clear();
                 self.sink.dispatch(UiUpdate::Listing(id));
             }
-            ControllerCommand::Undo(id) => {
-                if self.data_source != DataSource::Demo
+            ControllerCommand::DeleteBackup(id, force) => {
+                if self.executing.is_some()
+                    || self.planning.is_some()
+                    || !self.snapshots.iter().any(|s| s.id == id)
+                    || (force && self.protected.as_ref() != Some(&id))
+                {
+                    return;
+                }
+                self.clear_protection();
+                self.submit(
+                    OpKind::Delete(id.clone(), force),
+                    EngineCommand::DeleteSnapshot {
+                        snapshot_id: id,
+                        force,
+                    },
+                );
+            }
+            ControllerCommand::Undo(id, closed) => {
+                if (self.data_source == DataSource::MyFolders && !closed)
                     || self.executing.is_some()
                     || self.planning.is_some()
                     || id.is_empty()
@@ -1096,7 +1149,9 @@ impl WorkerState {
                     .snapshots
                     .iter()
                     .find(|s| s.id == id)
-                    .map_or(from_report, |s| s.can_undo);
+                    .map_or(from_report && self.data_source == DataSource::Demo, |s| {
+                        s.can_undo
+                    });
                 if !allowed {
                     return;
                 }
@@ -1383,6 +1438,20 @@ impl WorkerState {
             None => return,
         };
 
+        if let OpKind::Delete(id, force) = &kind {
+            match &event {
+                Event::Completed => self.handle_command(ControllerCommand::RefreshSnapshots),
+                Event::Error(e)
+                    if !force
+                        && (e.to_string().contains("outstanding changes")
+                            || e.to_string().contains("snapshot still active")) =>
+                {
+                    self.protected = Some(id.clone());
+                    self.sink.dispatch(UiUpdate::Protected(id.clone()));
+                }
+                _ => {}
+            }
+        }
         if self.listing == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
             self.listing = None;
             let snapshots = self.snapshots.clone();
@@ -1584,7 +1653,15 @@ impl WorkerState {
 
     fn report_error(&mut self, err: EngineError) {
         // Dismissing a newer error reveals any earlier, still-unacknowledged error.
-        self.errors.push(err.to_string());
+        let message = err.to_string();
+        self.errors.push(
+            if message.contains("outstanding changes") || message.contains("snapshot still active")
+            {
+                format!("This backup still protects changes that may be undone. {message}")
+            } else {
+                message
+            },
+        );
         self.sink
             .dispatch(UiUpdate::Error(self.errors.last().cloned()));
     }
@@ -2151,10 +2228,10 @@ mod tests {
         assert_eq!(state.snapshots.len(), 1);
         let id = state.snapshots[0].id.clone();
         state.snapshots[0].can_undo = false;
-        state.handle_command(ControllerCommand::Undo(id.clone()));
+        state.handle_command(ControllerCommand::Undo(id.clone(), false));
         assert!(state.executing.is_none());
         state.snapshots[0].can_undo = true;
-        state.handle_command(ControllerCommand::Undo(id.clone()));
+        state.handle_command(ControllerCommand::Undo(id.clone(), false));
         assert!(state.run.undo);
         drain_all(&mut state, &mut rx).await;
         assert_eq!(state.report.unwrap().snapshot_id, Some(id));
