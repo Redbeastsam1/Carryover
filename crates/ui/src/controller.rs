@@ -5355,7 +5355,7 @@ mod tests {
         }
         {
             let fired = Arc::clone(&fired);
-            ui.on_undo(move |_, _| fired.store(true, Ordering::SeqCst));
+            ui.on_undo(move |_, _, _| fired.store(true, Ordering::SeqCst));
         }
         {
             let fired = Arc::clone(&fired);
@@ -5363,7 +5363,7 @@ mod tests {
         }
         {
             let fired = Arc::clone(&fired);
-            ui.on_delete_backup(move |_, _, _| fired.store(true, Ordering::SeqCst));
+            ui.on_delete_backup(move |_, _, _, _| fired.store(true, Ordering::SeqCst));
         }
         {
             let fired = Arc::clone(&fired);
