@@ -7,6 +7,7 @@ export component ProgressScreen inherits Rectangle {
     in property <RunView> run;
     in property <bool> active;
     in-out property <bool> confirming;
+    out property <bool> cancel-focused: false;
     callback cancel();
     VerticalLayout {
         padding: Metrics.space-xl;
@@ -112,6 +113,8 @@ export component ProgressScreen inherits Rectangle {
             : "Stops at the next action boundary. Cancelling during a world copy can take a while because the current world finishes first. Files already copied stay in place and can be undone.";
         accept-label: root.run.undo ? "Stop undo" : "Stop migration";
         dismiss-label: "Keep running";
+        init => { root.cancel-focused = self.cancel-focused; }
+        changed cancel-focused => { root.cancel-focused = self.cancel-focused; }
         accepted => { root.confirming = false; root.cancel(); }
         dismissed => { root.confirming = false; }
     }

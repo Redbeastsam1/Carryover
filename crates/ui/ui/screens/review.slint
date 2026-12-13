@@ -147,6 +147,7 @@ export component ReviewScreen inherits Rectangle {
     callback edit-migration();
     in property <string> run-path; callback execute-plan(bool, bool, int);
     in-out property <bool> confirming: false;
+    out property <bool> cancel-focused: false;
     private property <int> gate-revision: -1;
     changed actions => {
         root.confirming = false;
@@ -235,66 +236,98 @@ export component ReviewScreen inherits Rectangle {
     if root.confirming: Rectangle {
         background: #00000077;
         TouchArea {}
-        SurfaceCard {
-            width: 480px;
-            height: layout.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            layout := VerticalLayout {
-                padding: Metrics.space-xl;
-                spacing: Metrics.space-lg;
-                Text {
-                    text: root.inplace-mods ? "Update mods?" : "Run migration?";
-                    font-size: Metrics.font-section-title;
-                    font-weight: Metrics.weight-semibold;
-                    color: Theme.text;
+        run-dialog-focus := FocusScope {
+            init => {
+                run-cancel-btn.focus();
+                root.cancel-focused = run-cancel-btn.has-focus;
+            }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.confirming = false;
+                    return accept;
                 }
-                Text {
-                    text: root.confirm-summary != ""
-                        ? root.confirm-summary
-                        : (root.count + (root.count == 1 ? " action, " : " actions, ") + root.size + ". Old files are backed up first and can be restored with Undo.");
-                    font-size: Metrics.font-body;
-                    color: Theme.text;
-                    wrap: word-wrap;
+                if event.text == Key.Return {
+                    return accept;
                 }
-                if root.has-worlds: StatusBanner {
-                    message: "Make sure Minecraft is closed before copying worlds so save data isn’t open or locked.";
-                    is-error: false;
-                    dismissible: false;
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    if run-cancel-btn.has-focus {
+                        closed.focus();
+                    } else if closed.has-focus && run-continue-btn.enabled {
+                        run-continue-btn.focus();
+                    } else {
+                        run-cancel-btn.focus();
+                    }
+                    return accept;
                 }
-                if root.run-path != "": Rectangle {
-                    border-radius: Metrics.radius-sm;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    background: Theme.surface-alt;
-                    VerticalLayout {
-                        padding: Metrics.space-md;
-                        spacing: Metrics.space-xs;
-                        Text {
-                            text: "Destination path";
-                            color: Theme.text-muted;
-                            font-size: Metrics.font-caption;
-                            font-weight: Metrics.weight-semibold;
-                        }
-                        Text {
-                            text: root.run-path;
-                            wrap: char-wrap;
-                            color: Theme.text;
-                            font-size: Metrics.font-body;
+                reject
+            }
+            SurfaceCard {
+                width: 480px;
+                height: layout.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                layout := VerticalLayout {
+                    padding: Metrics.space-xl;
+                    spacing: Metrics.space-lg;
+                    Text {
+                        text: root.inplace-mods ? "Update mods?" : "Run migration?";
+                        font-size: Metrics.font-section-title;
+                        font-weight: Metrics.weight-semibold;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: root.confirm-summary != ""
+                            ? root.confirm-summary
+                            : (root.count + (root.count == 1 ? " action, " : " actions, ") + root.size + ". Old files are backed up first and can be restored with Undo.");
+                        font-size: Metrics.font-body;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    if root.has-worlds: StatusBanner {
+                        message: "Make sure Minecraft is closed before copying worlds so save data isn’t open or locked.";
+                        is-error: false;
+                        dismissible: false;
+                    }
+                    if root.run-path != "": Rectangle {
+                        border-radius: Metrics.radius-sm;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.surface-alt;
+                        VerticalLayout {
+                            padding: Metrics.space-md;
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: "Destination path";
+                                color: Theme.text-muted;
+                                font-size: Metrics.font-caption;
+                                font-weight: Metrics.weight-semibold;
+                            }
+                            Text {
+                                text: root.run-path;
+                                wrap: char-wrap;
+                                color: Theme.text;
+                                font-size: Metrics.font-body;
+                            }
                         }
                     }
-                }
-                closed := CheckBox { text: "I have closed Minecraft"; }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: Metrics.space-sm;
-                    AppButton { text: "Cancel"; clicked => { root.confirming = false; } }
-                    AppButton {
-                        text: "Continue"; enabled: root.run-path != "" && closed.checked;
-                        primary: true;
-                        clicked => {
-                            root.confirming = false;
-                            root.execute-plan(keep-going.checked, closed.checked, root.gate-revision);
+                    closed := CheckBox { text: "I have closed Minecraft"; }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: Metrics.space-sm;
+                        run-cancel-btn := AppButton {
+                            text: "Cancel";
+                            changed has-focus => { root.cancel-focused = self.has-focus; }
+                            clicked => { root.confirming = false; }
+                        }
+                        run-continue-btn := AppButton {
+                            text: "Continue";
+                            enabled: root.run-path != "" && closed.checked;
+                            primary: true;
+                            block-enter: true;
+                            clicked => {
+                                root.confirming = false;
+                                root.execute-plan(keep-going.checked, closed.checked, root.gate-revision);
+                            }
                         }
                     }
                 }

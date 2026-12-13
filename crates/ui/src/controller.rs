@@ -4797,6 +4797,7 @@ mod tests {
         assert_eq!(initial_review.root, review::path(&dst_dir));
 
         // Verify Slint UI resets confirm_run when selection changes after opening the gate.
+        init_headless_slint();
         let ui = crate::MainWindow::new().unwrap();
         review::apply(&ui, Some(initial_review.clone()));
         assert_eq!(ui.get_run_path(), review::path(&dst_dir));
@@ -5119,5 +5120,179 @@ mod tests {
             c,
             EngineCommand::DeleteSnapshot { snapshot_id, force: true } if snapshot_id == "snap-del"
         )));
+    }
+
+    fn init_headless_slint() {
+        struct HeadlessTestPlatform;
+        impl slint::platform::Platform for HeadlessTestPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
+            {
+                Ok(
+                    slint::platform::software_renderer::MinimalSoftwareWindow::new(
+                        slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
+                    ),
+                )
+            }
+        }
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            let _ = slint::platform::set_platform(Box::new(HeadlessTestPlatform));
+        });
+    }
+
+    #[test]
+    fn dialog_safety_escape_cancels_and_enter_never_confirms_destructive_actions() {
+        use slint::platform::{Key, WindowEvent};
+        use slint::ComponentHandle;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        init_headless_slint();
+        let ui = crate::MainWindow::new().unwrap();
+        ui.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(1160.0, 700.0),
+        });
+        ui.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        let fired = Arc::new(AtomicBool::new(false));
+
+        {
+            let fired = Arc::clone(&fired);
+            ui.on_execute_plan(move |_, _, _| fired.store(true, Ordering::SeqCst));
+        }
+        {
+            let fired = Arc::clone(&fired);
+            ui.on_undo(move |_, _| fired.store(true, Ordering::SeqCst));
+        }
+        {
+            let fired = Arc::clone(&fired);
+            ui.on_cancel_run(move || fired.store(true, Ordering::SeqCst));
+        }
+        {
+            let fired = Arc::clone(&fired);
+            ui.on_delete_backup(move |_, _, _| fired.store(true, Ordering::SeqCst));
+        }
+        {
+            let fired = Arc::clone(&fired);
+            ui.on_reset_settings(move || fired.store(true, Ordering::SeqCst));
+        }
+
+        // Open each destructive dialog, verify Cancel focus if window accepts focus,
+        // verify Return never triggers any destructive callback, and verify Escape closes it.
+        // 1. Run dialog
+        ui.set_current_screen(Screen::Migrate);
+        ui.set_reviewing(true);
+        ui.set_run_path("/tmp/dst".into());
+        ui.set_confirm_run(true);
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(10.0, 10.0),
+        });
+        assert!(ui.get_run_cancel_focused());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Return.into(),
+        });
+        assert!(!fired.load(Ordering::SeqCst));
+        assert!(
+            !ui.get_confirm_run(),
+            "Return on default-focused Cancel button should dismiss dialog safely"
+        );
+        ui.set_confirm_run(true);
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(10.0, 10.0),
+        });
+        // Move focus forward via Tab (away from Cancel, into CheckBox) and press Return; still never confirms.
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Tab.into(),
+        });
+        assert!(!ui.get_run_cancel_focused());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        assert!(!fired.load(Ordering::SeqCst));
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Escape.into(),
+        });
+        assert!(!ui.get_confirm_run());
+        assert!(!fired.load(Ordering::SeqCst));
+
+        // 2. Undo dialog
+        ui.set_undo_path("/tmp/dst".into());
+        ui.set_undo_id("snap-1".into());
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(10.0, 10.0),
+        });
+        assert!(ui.get_undo_cancel_focused());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        assert!(!fired.load(Ordering::SeqCst));
+        assert!(ui.get_undo_id().is_empty());
+        ui.set_undo_id("snap-1".into());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        assert!(ui.get_undo_id().is_empty());
+
+        // 3. Cancel run dialog
+        ui.set_current_screen(Screen::Progress);
+        ui.set_executing(true);
+        ui.set_confirm_cancel(true);
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(10.0, 10.0),
+        });
+        assert!(ui.get_progress_cancel_focused());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        assert!(!fired.load(Ordering::SeqCst));
+        assert!(!ui.get_confirm_cancel());
+        ui.set_confirm_cancel(true);
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        assert!(!ui.get_confirm_cancel());
+
+        // 4. Delete backup dialog
+        ui.set_delete_path("/tmp/dst".into());
+        ui.set_delete_id("snap-1".into());
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(10.0, 10.0),
+        });
+        assert!(ui.get_delete_cancel_focused());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        assert!(!fired.load(Ordering::SeqCst));
+        assert!(ui.get_delete_id().is_empty());
+        ui.set_delete_id("snap-1".into());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        assert!(ui.get_delete_id().is_empty());
+
+        // 5. Reset settings dialog
+        ui.set_reset_open(true);
+        ui.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(10.0, 10.0),
+        });
+        assert!(ui.get_reset_cancel_focused());
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Return.into(),
+        });
+        assert!(!fired.load(Ordering::SeqCst));
+        assert!(!ui.get_reset_open());
+        ui.set_reset_open(true);
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        assert!(!ui.get_reset_open());
+        assert!(!fired.load(Ordering::SeqCst));
     }
 }

@@ -54,7 +54,12 @@ export component MainWindow inherits Window {
     in property <string> error-message;
     in property <string> error-details;
     in-out property <string> settings-notice;
-    private property <bool> reset-open;
+    in-out property <bool> reset-open;
+    out property <bool> run-cancel-focused: false;
+    out property <bool> progress-cancel-focused: false;
+    out property <bool> reset-cancel-focused: false;
+    out property <bool> delete-cancel-focused: false;
+    out property <bool> undo-cancel-focused: false;
     callback set-theme(int);
     callback reset-settings();
 
@@ -80,12 +85,12 @@ export component MainWindow inherits Window {
     in-out property <string> snapshot-request;
     callback refresh-snapshots();
     in property <ReportView> result;
-    private property <string> undo-id;
-    private property <string> undo-path;
+    in-out property <string> undo-id;
+    in-out property <string> undo-path;
     in property <bool> recoverable;
     in property <string> protected-id;
-    private property <string> delete-id;
-    private property <string> delete-path;
+    in-out property <string> delete-id;
+    in-out property <string> delete-path;
     private property <bool> irreversible;
     callback delete-backup(string, bool, bool);
     callback undo(string, bool);
@@ -437,7 +442,9 @@ export component MainWindow inherits Window {
                     revision: root.review-revision;
                     toggle-action(id) => { root.toggle-action(id); }
                     edit-migration => { root.edit-migration(); }
-                    confirming <=> root.confirm-run; run-path: root.run-path; execute-plan(keep-going, closed, rev) => { root.execute-plan(keep-going, closed, rev); }
+                    confirming <=> root.confirm-run; run-path: root.run-path;
+                    changed cancel-focused => { root.run-cancel-focused = self.cancel-focused; }
+                    execute-plan(keep-going, closed, rev) => { root.execute-plan(keep-going, closed, rev); }
                 }
 
                 if root.current-screen == Screen.progress && root.executing: ProgressScreen {
@@ -446,6 +453,8 @@ export component MainWindow inherits Window {
                     run: root.run-view;
                     active: root.executing;
                     confirming <=> root.confirm-cancel;
+                    init => { root.progress-cancel-focused = self.cancel-focused; }
+                    changed cancel-focused => { root.progress-cancel-focused = self.cancel-focused; }
                     cancel => { root.cancel-run(); }
                 }
 
@@ -693,6 +702,8 @@ export component MainWindow inherits Window {
         title: "Reset settings?";
         message: "Forget saved folders, loader and version confirmations, and Modrinth consent. Restore System theme. Minecraft files and backups will stay untouched.";
         accept-label: "Reset settings";
+        init => { root.reset-cancel-focused = self.cancel-focused; }
+        changed cancel-focused => { root.reset-cancel-focused = self.cancel-focused; }
         dismissed => { root.reset-open = false; }
         accepted => { root.reset-open = false; root.reset-settings(); }
     }
@@ -703,6 +714,8 @@ export component MainWindow inherits Window {
         title: root.irreversible ? "Permanently delete this backup?" : "Delete backup?";
         message: root.irreversible ? "Deleting " + root.delete-id + " is irreversible. You will lose the ability to undo its remaining changes." : "Remove snapshot " + root.delete-id + "? Backups that still protect changes will be kept.";
         accept-label: root.irreversible ? "Delete permanently" : "Delete backup";
+        init => { root.delete-cancel-focused = self.cancel-focused; }
+        changed cancel-focused => { root.delete-cancel-focused = self.cancel-focused; }
         dismissed => { root.delete-id = ""; root.delete-path = ""; }
         accepted(closed) => { root.delete-backup(root.delete-id, root.irreversible, closed); root.delete-id = ""; root.delete-path = ""; }
     }
@@ -712,6 +725,8 @@ export component MainWindow inherits Window {
         title: "Undo migration?";
         message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched.";
         accept-label: "Undo";
+        init => { root.undo-cancel-focused = self.cancel-focused; }
+        changed cancel-focused => { root.undo-cancel-focused = self.cancel-focused; }
         dismissed => { root.undo-id = ""; root.undo-path = ""; }
         accepted(closed) => { root.undo(root.undo-id, closed); root.undo-id = ""; root.undo-path = ""; }
     }

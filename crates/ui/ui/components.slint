@@ -5,15 +5,20 @@ export component AppButton inherits Rectangle {
     in property <string> text;
     in property <bool> primary: false;
     in property <bool> enabled: true;
+    in property <bool> block-enter: false;
+    out property <bool> has-focus: focus-scope.has-focus;
     callback clicked;
+    forward-focus: focus-scope;
 
     height: Metrics.button-height;
     min-width: label.preferred-width + Metrics.space-xl;
     border-radius: Metrics.radius-sm;
-    border-width: root.primary ? 0px : 1px;
-    border-color: !root.enabled
-        ? Theme.border
-        : (touch.has-hover ? Theme.border-strong : Theme.border);
+    border-width: focus-scope.has-focus ? 2px : (root.primary ? 0px : 1px);
+    border-color: focus-scope.has-focus
+        ? Theme.accent-text
+        : (!root.enabled
+            ? Theme.border
+            : (touch.has-hover ? Theme.border-strong : Theme.border));
     background: !root.enabled
         ? Theme.neutral-soft
         : (root.primary
@@ -23,6 +28,27 @@ export component AppButton inherits Rectangle {
     accessible-role: button;
     accessible-label: root.text;
     accessible-enabled: root.enabled;
+
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if !root.enabled {
+                return reject;
+            }
+            if event.text == Key.Return {
+                if root.block-enter {
+                    return accept;
+                }
+                root.clicked();
+                return accept;
+            }
+            if event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
 
     touch := TouchArea {
         enabled: root.enabled;
@@ -374,48 +400,80 @@ export component ConfirmOverlay inherits Rectangle {
     in property <string> path-label;
     in property <string> accept-label;
     in property <string> dismiss-label: "Cancel";
-    in property <bool> require-closed; callback accepted(bool);
+    in property <bool> require-closed;
+    out property <bool> cancel-focused: cancel-btn.has-focus;
+    callback accepted(bool);
     callback dismissed();
+    forward-focus: dialog-focus;
     background: #00000077;
     TouchArea {}
-    SurfaceCard {
-        width: 460px;
-        height: body.preferred-height;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        body := VerticalLayout {
-            padding: Metrics.space-xl;
-            spacing: Metrics.space-lg;
-            Text { text: root.title; color: Theme.text; font-size: Metrics.font-section-title; font-weight: Metrics.weight-semibold; }
-            Text { text: root.message; color: Theme.text; font-size: Metrics.font-body; wrap: word-wrap; }
-            if root.path-label != "": Rectangle {
-                border-radius: Metrics.radius-sm;
-                border-width: 1px;
-                border-color: Theme.border;
-                background: Theme.surface-alt;
-                VerticalLayout {
-                    padding: Metrics.space-md;
-                    spacing: Metrics.space-xs;
-                    Text {
-                        text: "Path";
-                        color: Theme.text-muted;
-                        font-size: Metrics.font-caption;
-                        font-weight: Metrics.weight-semibold;
+    dialog-focus := FocusScope {
+        init => {
+            cancel-btn.focus();
+        }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            if event.text == Key.Return {
+                return accept;
+            }
+            if event.text == Key.Tab || event.text == Key.Backtab {
+                if cancel-btn.has-focus {
+                    if root.require-closed {
+                        closed.focus();
+                    } else if accept-btn.enabled {
+                        accept-btn.focus();
                     }
-                    Text {
-                        text: root.path-label;
-                        color: Theme.text;
-                        font-size: Metrics.font-body;
-                        wrap: char-wrap;
+                } else if root.require-closed && closed.has-focus && accept-btn.enabled {
+                    accept-btn.focus();
+                } else {
+                    cancel-btn.focus();
+                }
+                return accept;
+            }
+            reject
+        }
+        SurfaceCard {
+            width: 460px;
+            height: body.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            body := VerticalLayout {
+                padding: Metrics.space-xl;
+                spacing: Metrics.space-lg;
+                Text { text: root.title; color: Theme.text; font-size: Metrics.font-section-title; font-weight: Metrics.weight-semibold; }
+                Text { text: root.message; color: Theme.text; font-size: Metrics.font-body; wrap: word-wrap; }
+                if root.path-label != "": Rectangle {
+                    border-radius: Metrics.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: Theme.surface-alt;
+                    VerticalLayout {
+                        padding: Metrics.space-md;
+                        spacing: Metrics.space-xs;
+                        Text {
+                            text: "Path";
+                            color: Theme.text-muted;
+                            font-size: Metrics.font-caption;
+                            font-weight: Metrics.weight-semibold;
+                        }
+                        Text {
+                            text: root.path-label;
+                            color: Theme.text;
+                            font-size: Metrics.font-body;
+                            wrap: char-wrap;
+                        }
                     }
                 }
-            }
-            closed := CheckBox { visible: root.require-closed; text: "I have closed Minecraft"; }
-            HorizontalLayout {
-                alignment: end;
-                spacing: Metrics.space-sm;
-                AppButton { text: root.dismiss-label; clicked => { root.dismissed(); } }
-                AppButton { text: root.accept-label; primary: true; enabled: !root.require-closed || (root.path-label != "" && closed.checked); clicked => { root.accepted(closed.checked); } }
+                closed := CheckBox { visible: root.require-closed; text: "I have closed Minecraft"; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Metrics.space-sm;
+                    cancel-btn := AppButton { text: root.dismiss-label; clicked => { root.dismissed(); } }
+                    accept-btn := AppButton { text: root.accept-label; primary: true; block-enter: true; enabled: !root.require-closed || (root.path-label != "" && closed.checked); clicked => { root.accepted(closed.checked); } }
+                }
             }
         }
     }
