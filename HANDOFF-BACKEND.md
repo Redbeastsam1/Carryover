@@ -1,6 +1,6 @@
 # Carryover Backend Handoff (`feat/backend`)
 
-> Self-contained engineering handoff for continuing backend development on `Carryover` (`Rust 2021` workspace, toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) to `1.100.1`). Last updated at commit `98e3b82` on branch `feat/backend` (with `main` merged at `e8a2796`).
+> Self-contained engineering handoff for continuing backend development on `Carryover` (`Rust 2021` workspace, toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml) to `1.100.1`). Updated after the Phase 2 planner takeover on `feat/backend`. The starting commit was `7d515c3`.
 
 ---
 
@@ -19,7 +19,7 @@ Per [`AGENTS.md`](AGENTS.md), backend owns `scanner`, `providers`, `resolver`, `
 | `resolver` | `crates/resolver/` | Trait stub (`Resolver`) only; dependency/conflict resolution is not yet implemented (`RealEngine` emits `Warning::MissingDependency` for absent required Modrinth dependencies). |
 | `engine` | `crates/engine/` | Implements `Engine` (`RealEngine` default, plus `MockEngine` strictly gated behind Cargo feature `mock` — off by default). Coordinates async Tokio channels, Mojang/Modrinth lookups, `migrators`, `scanner`, blocking `backup::Store` execution/undo workers, `Cancellation`, and 20 Hz `ProgressThrottle`. |
 | `carryover-cli` (`carryover`) | `crates/cli/` | `clap` CLI (`instances`, `versions`, `mods`, `plan`, `run`) backed exclusively by `RealEngine` without `mock`. |
-| `ui` | `crates/ui/` | Slint + `winit` desktop UI (UI lane owned; currently compiles only after updating post-merge `PlanRequest` initializers for `types v0.7.0`, see Known Gaps). |
+| `ui` | `crates/ui/` | Slint + `winit` desktop UI (UI lane owned. Its request literals initialize the v0.7 remap field). |
 
 ---
 
@@ -48,7 +48,7 @@ Full schemas and lifecycle tables live in:
 
 ## 3. Safety Rules & Covering Tests
 
-**Frozen Test Policy**: Existing tests in `crates/backup/src/tests.rs`, `crates/engine/tests/stage1.rs`, `crates/engine/tests/stage2.rs`, and `crates/engine/tests/support/stage3.rs` are **frozen** and must never be edited, deleted, ignored, or weakened without explicit approval.
+**Frozen Test Policy**. Existing tests in `crates/backup/src/tests.rs` and under `crates/engine/tests/` require explicit approval for edits, deletion, or changes in coverage. See the history audit below.
 
 | Safety Rule / Invariant | Covering Tests |
 |---|---|
@@ -75,7 +75,7 @@ Full schemas and lifecycle tables live in:
 
 - **Phase 0 (CI & Pairing Invariants)**: Done. Fixed CI failures, pinned Rust toolchain (`1.100.1`), added `--locked` & caching to [`.github/workflows/ci.yml`](.github/workflows/ci.yml), verified and documented in-place Overwrite `Download` + `Delete` pairing invariant (`stage2::in_place_overwrite_pairs_by_adjacency_and_exact_path`).
 - **Phase 1 (`types v0.6`, Mojang Versions, `Detect`, Feature-gated `mock`, CLI Cleanup)**: Done (`7c2db2c`..`3f6f7b4`, plus `22603d7`, `1998110`). Added `ListMinecraftVersions`, `Detect`, capped per-entry `ReviewCompatibility`, opted `MockEngine` behind `mock` feature, removed synthetic/real-mods split from `carryover-cli`, refused mismatched `target_version` on in-place `Mods` updates, and preferred `level.dat` `DataVersion` over curated table entries on disagreement.
-- **Phase 2 (Xaero, Litematica, Schematics + `types v0.7` `server_remap`)**: **Migrators and contract (`0.7.0`) implemented (`e42828a`, `4b45530`), planner wiring pending frozen-test decision** (see Known Gaps #2).
+- **Phase 2 (Xaero, Litematica, Schematics + `types v0.7` `server_remap`)**: **Wired into RealEngine planning.** The initial v0.7 contract and migrators landed in `e42828a` and `4b45530`. See the takeover details below.
   - Xaero migrator (`crates/migrators/src/xaero.rs`) supports modern `xaero/minimap` + `xaero/world-map` and legacy `XaeroWaypoints` + `XaeroWorldMap`, validates `Multiplayer_<key>` prefixes and portable destination folder names, detects colliding targets (`Skip`/`Overwrite`/`KeepBoth`), and renames only destination folder keys without modifying file contents.
   - Litematica (`crates/migrators/src/litematica.rs`) covers `config/litematica`, `config/malilib`, `config/litematica.json`, `config/malilib.json`.
   - Schematics (`crates/migrators/src/schematics.rs`) copies `schematics/` bytes unchanged and reads bounded gzip NBT `MinecraftDataVersion` / `DataVersion` headers to emit downgrade/compatibility warnings.
@@ -89,24 +89,20 @@ Full schemas and lifecycle tables live in:
 
 ## 5. Known Gaps & Open Issues
 
-1. **`crates/ui` does not currently compile against `carryover-types 0.7.0` after `main` merge (`e8a2796`)**:
-   - Running `cargo clippy --workspace --all-targets -- -D warnings` or `cargo test --workspace` fails in [`crates/ui/src/controller.rs`](crates/ui/src/controller.rs) at lines **580**, **3418**, and **3575** (`missing field server_remap in initializer of carryover_types::PlanRequest`). Left untouched by the backend lane under the no-UI-edit rule; either coordinate with the UI lane or request explicit permission for a mechanical compile-fix commit (`server_remap: Default::default()`).
-2. **`Xaero`, `Litematica`, and `Schematics` remain gated in `RealEngine::plan`**:
-   - [`crates/engine/src/real/planner.rs`](crates/engine/src/real/planner.rs#L26-L35) still rejects `Category::Xaero | Category::Litematica | Category::Schematics` with `"planning this category is not implemented yet"` because frozen assertions [`stage1.rs:110-115`](crates/engine/tests/stage1.rs#L110-L115) and [`stage3.rs:211-221`](crates/engine/tests/support/stage3.rs#L211-L221) expect refusal. Wait for user authorization to update those two frozen assertions when wiring Phase 2 into `planner.rs` (including applying `server_remap` folder-key validation there).
-3. **Xaero singleplayer world-key verification**:
+1. **Xaero singleplayer world-key verification**:
    - Singleplayer Xaero subkeys vary by Xaero version/installation (folder name vs world seed/UUID). Confirmed only via `/tmp` copy inspection that Xaero singleplayer data copies safely as-is; singleplayer folders are never remapped (and only `Multiplayer_` keys are accepted by `server_remap`).
-4. **Windows read-only destination overwrite/unlink limit**:
+2. **Windows read-only destination overwrite/unlink limit**:
    - Overwriting or deleting a pre-existing file marked `0o444` passes on Unix (`stage2_5::messy_edge_cases_...`, gated `#[cfg(unix)]`), where directory write permissions govern unlink/rename. On Windows, overwriting or removing a file carrying `FILE_ATTRIBUTE_READONLY` is **not** stripped automatically before `rename` / `remove_file` and remains a known risk until exercised on Windows.
-5. **Cancellation latency on large directory actions**:
+3. **Cancellation latency on large directory actions**:
    - Explicit `EngineCommand::Cancel` stops at action boundaries, which for `Worlds` means finishing the current entire world copy (receiver drop interrupts mid-copy). `stage1::drop_during_directory_copy_preserves_finished_action` relies on `sync_all` + `digest` taking longer than async channel wakeup to drop the receiver before `group` finishes; while passing 20/20 locally on Linux, verify no flake under macOS `F_BARRIERFSYNC` / Windows runners.
-6. **Perf `#[ignore]` telemetry & CI `ui` tests**:
+4. **Perf `#[ignore]` telemetry & CI `ui` tests**:
    - Memory bounds in [`crates/engine/tests/perf.rs`](crates/engine/tests/perf.rs) read `/proc/self/status` on Linux (`0` on Windows/macOS). The UI test `capture_demo` remains `#[ignore]` (requires Wayland + Spectacle).
 
 ---
 
 ## 6. What Could Not Be Verified Locally (Linux-Only Environment)
 
-All runs were executed locally on Linux (`x86_64`, ext4/tmpfs). Neither `windows-latest` nor `macos-latest` CI runs have been observed for the recent Phase 2 and Stage 2.5 commits:
+The takeover checks ran on Linux. Native Windows and macOS runs for these commits remain unverified. This includes Phase 2 link/reparse-point handling, remap names and collision behavior on NTFS/APFS, long paths, and the existing executor concerns below.
 
 - **Windows (unverified locally)**:
   - `retry_io` transient Win32 sharing/access codes (`5 | 32 | 33` in `crates/backup/src/retry.rs`).
@@ -119,21 +115,127 @@ All runs were executed locally on Linux (`x86_64`, ext4/tmpfs). Neither `windows
   - Darwin unified `flock`/POSIX lock behavior (`#[cfg(all(unix, not(target_os = "macos")))]` in `paths.rs#L125-L130`) with a live JVM process.
   - APFS Unicode normalization/case-insensitivity edge cases under `paths::key` and `DirCache::occupied`.
   - Cancellation timing in `stage1::drop_during_directory_copy_preserves_finished_action` under APFS `sync_all`.
-- **Live environment integration (never run against live data per policy)**:
-  - No execution or undo ran against real player instances, live `~/.local/share/carryover/snapshots`, live Modrinth/Mojang endpoints during tests (all HTTP tests used fake transports; only `cargo run -p carryover-cli -- instances` ran read-only discovery).
+- **Live environment integration**:
+  - Takeover tests used temporary fixtures and fake HTTP. No manual run against a live installation or a copy of one was needed.
 
 ---
 
-## 7. Quick Resume Checklist for Next Backend Agent
+## 7. Phase 2 takeover
 
-```sh
-# 1. Run backend clippy + tests (until crates/ui/src/controller.rs adds server_remap):
-cargo fmt --check
-cargo clippy -p carryover-types -p scanner -p providers -p resolver -p migrators -p backup -p launchers -p engine -p carryover-cli --all-targets -- -D warnings
-cargo clippy -p engine --all-targets --features mock -- -D warnings
-cargo test -p carryover-types -p scanner -p providers -p resolver -p migrators -p backup -p launchers -p engine -p carryover-cli
-cargo test -p engine --features mock
+The takeover code commits are `39c5938` (UI compile fix), `19ce5fe` (migrator validation), and `506e263` (planner wiring and integration coverage).
 
-# 2. Once crates/ui compiles, run the mandatory full workspace check + CI matrix:
-cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+- The worktree was clean at `7d515c3`. `origin/feat/backend` was verified at
+  `71095d0`. The 37 commits already local at takeover are listed below. There was no `ROADMAP.md`.
+  Source inspection confirmed journal compaction, metadata-only snapshot listing,
+  the 20 Hz progress throttle, and bounded transient I/O retries. The historical
+  throughput benchmarks were outside the takeover checks.
+- Contract v0.7 was already present. `migration.rs` already initialized
+  `server_remap` via `6203a3a`. The additional UI compile commit initializes the
+  field in three remaining controller literals.
+- RealEngine now accepts Xaero, Litematica and Schematics with the other supported
+  categories. Empty requests and non-Mods in-place requests still fail validation.
+  Dedicated Xaero and Litematica actions own their known config paths when selected
+  with Mod Configs. They use the same mod selection and dependency gating as other
+  config actions.
+- Xaero remaps require the Xaero category and exact source folder keys starting
+  with `Multiplayer_`. Both keys must be portable single components. Duplicate
+  targets and collisions with other planned keys are checked with Unicode
+  normalization and uppercase conversion consistent with backup path keys. An existing
+  exact destination can still use Overwrite, Skip or KeepBoth. KeepBoth can choose
+  a numbered destination. Singleplayer paths copy as-is.
+- The three migrators reject unsafe components and links at action roots or in
+  their parents. The executor skips links nested within directory actions and emits
+  `SymlinkSkipped`. Schematics use bounded gzip NBT reads and emit a per-entry
+  `ReviewCompatibility` when the schematic is newer or either data version is unknown. Such files
+  can still be copied as bytes. The reviewed plan keeps the original v0.7 request.
+- Integration tests cover all 11 categories, all four Xaero layouts, exact
+  resulting and restored trees, duplicate and hostile remaps, Unix unsafe names
+  and source links, and corrupt schematic headers. All Execute and Undo checks
+  used generated temporary game and snapshot roots. Mods used fake HTTP.
+
+## 8. Frozen-test history at takeover
+
+The audit covers commits through `7d515c3`. First additions were located with
+`git log --diff-filter=A`. Subsequent patches and combined merge diffs were
+checked. Merges carry changes listed below and introduce no additional test
+edits. No whole test or audited file was removed. **NOT APPROVED** means the
+change falls outside the approval list for this audit, even if it strengthens
+coverage or adapts an older contract. Historical changes were left in place.
+
+Paths other than the backup row are relative to `crates/engine/tests/`.
+
+| File | First added | Later changes and disposition |
+|---|---|---|
+| `crates/backup/src/tests.rs` | `4033e6d` | **APPROVED** `e6999f8`, `940a4f9`, `70fe49b`, `d5f52ab`, `720837d` added tests or supporting code for those additions. **APPROVED** `77ee5ee` added the request default. |
+| `mock.rs` | `e96158c` | **NOT APPROVED** `273aff8` changed the engine helper and preview/execute calls to v0.2. **NOT APPROVED** `c909df9` added mod selection defaults to existing requests. **NOT APPROVED** `ab7efbe` added the Started check in the shared helper and bytes_done to the progress assertion. **APPROVED** new tests in `273aff8` and `c909df9`, and request defaults in `77ee5ee`. The manifest at `0ce788a` gated the entire test target behind mock, with no test body changes. |
+| `real.rs` | `5698ab2` | **NOT APPROVED** `bb63432` inserted query_with_files and path/count assertions into the existing test. **NOT APPROVED** `9a86576` changed the HTTP fixture and extended the Available assertion, added file/provider IDs and replaced the corrupt-row Unknown assertion with Unreadable. |
+| `stage1.rs` | `0716bce` | **NOT APPROVED** `d8d0d46` added progress/stage checks, replaced the cancellation loop match and tightened the repeated-undo sequence. **NOT APPROVED** `e206f0c` added Started checks, adapted the progress pattern and required UndoConflict. **NOT APPROVED** `a68a89a` changed the general Plan refusal to Xaero-only. **APPROVED** new tests in `d8d0d46` and `e206f0c`, and request default in `77ee5ee`. |
+| `stage2.rs` | `a13481b` | **APPROVED** new tests in `a76f67d`, `bfa2ea6`, `10e0f69`, `891c22a` (includes the new Stage 3 module), `d50a75b` (including its new fake fixture mode), and request default in `77ee5ee`. **NOT APPROVED** `10e0f69` replaced distinct resolution and original-byte assertions with same-path resolution and a one-jar count. **NOT APPROVED** `c444d5a` added a failure reason assertion. **NOT APPROVED** `d50a75b` unticked Delete as well as Download in the existing selection test and added four assertions to the renamed destination test. Its new pairing test independently verifies orphan rejection. |
+| `support/stage3.rs` | `891c22a` | **APPROVED** `99e25b1` added tests, and `0b44f0a` added the `a.toml` and `old` entry fields to the two compatibility assertions. |
+| `v06.rs` | `0b44f0a` | **APPROVED** `3f6f7b4` and `22603d7` added tests. **APPROVED** `77ee5ee` added request defaults to both existing literals. |
+| `perf.rs` | `ef7726d` | No later edits. All three benchmarks were introduced as ignored. |
+| `stage2_5.rs` | `98e3b82` | No later edits. |
+| `support/realistic.rs` | `98e3b82` | No later edits. Fixture helpers only. |
+
+The approved takeover changes replace the Xaero refusal in `stage1.rs` with
+an exact single-action assertion and the three Phase 2 refusals in
+`support/stage3.rs` with exact mixed-plan assertions. The Screenshots
+portable collision refusal still runs and all Category variants now have
+planners. Additional integration tests are independent of the frozen ones.
+
+### Unpushed at takeover
+
+```text
+684011f ui: adopt v0.5 progress totals, dependency warnings and structured conflicts
+08c1658 ui: cancel through the originating engine and drain both streams
+d50a75b Reject orphaned in-place mod deletes and verify UI pairing rules
+ef9186b ui: request in-place plans for checked available mod updates
+557629f ui: validate adjacent retirement actions and review each mod as one choice
+ae81b14 ui: require a closed-game confirmation and bind real execution to the reviewed request
+f5700cb ui: flag duplicate versions on interrupted updates and refresh recovery status
+08bb993 ui: confirm real undo and protect recoverable backups from accidental removal
+fed5892 ui: use exact 'Old files' wording in real update safety gate
+a5b52ec ui: add new-instance folder setting and Phase 0 test coverage
+c69452c ui: add Phase 0 Light and Dark screenshot capture
+7c2db2c types: bump to 0.6.0 with versions, detect, and compatibility entry
+802d8fb migrators: add detect_all, world data-version map, and ReviewCompatibility entries
+3da12a8 providers: add Mojang version manifest v2 client, cache, and verified DataVersion table
+6863207 ui: gate in-place mod updates to same MC version and prefill Migrate otherwise
+0b44f0a engine: implement ListMinecraftVersions, Detect, and capped ReviewCompatibility
+0ce788a engine: move MockEngine behind opt-in mock feature
+b21718a cli: run real commands against RealEngine and fold real-mods into mods
+39aa523 ui: compile fixes for types v0.6
+039dcb0 docs: document v0.6 contract, CLI commands, manifest cache, and warning cap
+3f6f7b4 engine: refuse in-place Mods plans targeting a different Minecraft version
+49f77c0 Merge branch 'feat/ui'
+22603d7 providers: prefer world level.dat DataVersion over curated table on mismatch
+1998110 ci: test default-feature engine and mock-gated tests explicitly
+e42828a types: bump to 0.7.0 and add PlanRequest.server_remap
+77ee5ee tests: add server_remap default to PlanRequest literals for types v0.7
+6203a3a ui: compile fixes for types v0.7
+4b45530 migrators: implement Xaero, Litematica, and Schematics migrators
+ef5e5d6 Cargo.lock: record carryover-types 0.7.0
+e8a2796 Merge branch 'main' into feat/backend
+e29f380 backup: retry transient file access errors with bounded backoff
+da195af engine: throttle progress events to 20 Hz with exact final totals
+76f1af6 backup: avoid hashing payloads during snapshot listing
+b92dfc8 backup: add append-only journal and directory cache for large plans
+ef7726d engine: add ignored performance benchmarks for scale and memory
+98e3b82 engine: add Stage 2.5 realistic fixture, edge-case, and canary tests
+7d515c3 docs: add self-contained backend handoff (HANDOFF-BACKEND.md)
 ```
+
+## 9. Takeover verification
+
+| Linux command | Result |
+|---|---|
+| `cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` | Formatting and strict Clippy passed. 133 tests passed. Workspace feature unification enabled `engine/mock` through the UI and ran its nine integration tests. |
+| `cargo test --locked -p engine --no-default-features` | 41 tests passed with the mock target excluded. |
+| `cargo test --locked -p engine --features mock` | 51 tests passed, including nine mock integration tests and the mock-only engine unit test. |
+
+All three runs passed without test failures. The existing three engine
+benchmarks stayed ignored in each run. The workspace also includes two
+ignored UI screenshot tests requiring Wayland and Spectacle. The two
+new filesystem link/unsafe-name fixtures use `cfg(unix)`. Windows and macOS
+require native verification for link and reparse-point behavior, path
+normalization, and the publication and locking cases described above.
