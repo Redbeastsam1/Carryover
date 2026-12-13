@@ -216,10 +216,10 @@ impl Builder<'_> {
 }
 
 pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview> {
-    let mods = plan.request.include == [Category::Mods];
+    let mods = plan.request.include.contains(&Category::Mods);
     let (id, new_root) = match &plan.request.to {
         Destination::Existing(id) if id != NEW_PARENT => (id.as_str(), None),
-        Destination::NewInstance { name, launcher, .. } if mods => {
+        Destination::NewInstance { name, launcher, .. } if !plan.request.include.is_empty() => {
             relative(Path::new(name))?;
             if name.contains(['/', '\\']) || name.len() > 120 {
                 return Err(bad("invalid instance name"));
@@ -237,7 +237,7 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
     }
     let source = registered(instances, &plan.request.from)?;
     let destination = registered(instances, id)?;
-    let inplace = id == plan.request.from && mods;
+    let inplace = id == plan.request.from && plan.request.include == [Category::Mods];
     if !inplace {
         separate(&source, &destination)?;
     }
@@ -282,7 +282,11 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
             inspect(&src, &a.source)?;
         }
         let mut retire = None;
-        if mods || matches!(a.kind, ActionKind::Download { .. }) {
+        if new_root.is_some() && !matches!(a.kind, ActionKind::Copy | ActionKind::Download { .. }) {
+            return Err(bad("unsupported new instance operation"));
+        }
+        if inplace || a.category == Category::Mods || matches!(a.kind, ActionKind::Download { .. })
+        {
             if !mods || a.category != Category::Mods {
                 return Err(bad("invalid mods request"));
             }
@@ -366,9 +370,26 @@ pub(crate) fn prepare(instances: &[Instance], plan: &Plan) -> io::Result<Preview
         .filter(|a| a.selected && a.kind != ActionKind::Skip)
         .map(|a| a.id.as_str())
         .collect();
-    builder
-        .records
-        .retain(|r| active.contains(r.action_id.as_str()) && !matches!(&r.input,Input::Retire(id) if !active.contains(id.as_str()) || !resolved.contains_key(id)));
+    let omitted_mod = plan.actions.iter().any(|a| {
+        a.category == Category::Mods
+            && !matches!(a.kind, ActionKind::Delete)
+            && !active.contains(a.id.as_str())
+    });
+    let suppressed: BTreeSet<_> = plan
+        .actions
+        .iter()
+        .filter(|a| mods && (a.category == Category::ModConfigs || a.source.starts_with("config")))
+        .filter_map(|a| {
+            let owner =
+                a.id.strip_prefix("linked/")
+                    .and_then(|s| s.split_once('/'))
+                    .map(|(id, _)| id);
+            owner
+                .map_or(omitted_mod, |id| !active.contains(id))
+                .then_some(a.id.as_str())
+        })
+        .collect();
+    builder.records.retain(|r|active.contains(r.action_id.as_str()) && !suppressed.contains(r.action_id.as_str()) && !matches!(&r.input,Input::Retire(id) if !active.contains(id.as_str()) || !resolved.contains_key(id)));
     builder.warnings.retain(|w|matches!(w,Warning::SymlinkSkipped{action_id,..} if active.contains(action_id.as_str())));
     resolved.retain(|id, _| builder.records.iter().any(|r| r.action_id == *id));
     Ok(Preview {

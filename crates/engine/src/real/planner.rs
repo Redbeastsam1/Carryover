@@ -21,6 +21,17 @@ pub(super) async fn plan<H: Http>(
     if request.include == [Category::Mods] && request.conflict_policy == ConflictPolicy::KeepBoth {
         request.conflict_policy = ConflictPolicy::Overwrite;
     }
+    if request.include.is_empty()
+        || request.include.iter().any(|c| {
+            matches!(
+                c,
+                Category::Xaero | Category::Litematica | Category::Schematics
+            )
+        })
+    {
+        return Err(failed("planning this category is not implemented yet"));
+    }
+    let mods = request.include.contains(&Category::Mods);
     let source = find(&request.from)?;
     let (mut target, inplace) = match &request.to {
         Destination::Existing(id) => (find(id)?, id == &source.id),
@@ -52,18 +63,35 @@ pub(super) async fn plan<H: Http>(
     if target.loader == Loader::Unknown {
         target.loader = source.loader;
     }
-    let installed = tokio::task::spawn_blocking(move || scan(&source.root, source.loader))
+    if inplace && request.include != [Category::Mods] {
+        return Err(EngineError::SameInstance);
+    }
+    let mut installed = Installed::default();
+    let mut rows = vec![];
+    let mut latest = providers::Versions::new();
+    if mods {
+        let input = source.clone();
+        installed = tokio::task::spawn_blocking(move || {
+            if backup::jar_exists(&input.root, Path::new("mods"))? {
+                scan(&input.root, input.loader).map_err(failed)
+            } else {
+                Ok(Installed::default())
+            }
+        })
         .await
-        .map_err(failed)?
-        .map_err(failed)?;
-    let (mut rows, latest) = client
-        .with_hashes(installed.hashes.clone())
-        .updates_with_versions(&target, &installed.rows)
-        .await?;
-    rows.extend(installed.unreadable.into_iter().map(|(_, r)| r));
+        .map_err(failed)??;
+        if !installed.rows.is_empty() {
+            (rows, latest) = client
+                .with_hashes(installed.hashes.clone())
+                .updates_with_versions(&target, &installed.rows)
+                .await?;
+        }
+        rows.extend(installed.unreadable.into_iter().map(|(_, r)| r));
+    }
     let instances = instances.to_vec();
     tokio::task::spawn_blocking(move || {
-        let destination_mods = if !inplace
+        let destination_mods = if mods
+            && !inplace
             && !target.root.as_os_str().is_empty()
             && backup::jar_exists(&target.root, Path::new("mods"))?
         {
@@ -78,6 +106,10 @@ pub(super) async fn plan<H: Http>(
             fingerprint: String::new(),
         };
         let projects: HashSet<_> = rows.iter().filter_map(|r| r.project_id.clone()).collect();
+        let owners: Vec<_> = rows
+            .iter()
+            .map(|r| (r.id.clone(), format!("mod:{}", r.file_name)))
+            .collect();
         let mut seen = HashSet::new();
         let mut bound = vec![];
         for (index, row) in rows.into_iter().enumerate() {
@@ -206,6 +238,7 @@ pub(super) async fn plan<H: Http>(
                 });
             }
         }
+        append_categories(&mut plan, &source, &target, &owners)?;
         plan.fingerprint = backup::fingerprint(&instances, &plan)?;
         // Reject a source that changed while the batch requests were in flight.
         // Execute independently rechecks the fingerprint made above.
@@ -222,4 +255,77 @@ pub(super) async fn plan<H: Http>(
     })
     .await
     .map_err(failed)?
+}
+
+fn append_categories(
+    plan: &mut Plan,
+    source: &Instance,
+    target: &Instance,
+    owners: &[(String, String)],
+) -> Result<(), EngineError> {
+    let includes = |c| plan.request.include.contains(&c);
+    let selected: HashSet<_> = plan
+        .actions
+        .iter()
+        .filter(|a| a.selected)
+        .map(|a| a.id.clone())
+        .collect();
+    let skipped = owners.iter().any(|(_, id)| !selected.contains(id));
+    for migrator in migrators::REGISTRY.iter().filter(|m| includes(m.id())) {
+        let fragment = migrator.plan(source, target, &plan.request)?;
+        let mut warned = false;
+        for mut a in fragment.actions {
+            if a.category == Category::ModConfigs
+                && includes(Category::ShaderPacks)
+                && shader_setting(&a.source)
+            {
+                continue;
+            }
+            if a.category == Category::ModConfigs || shader_setting(&a.source) {
+                if includes(Category::Mods) {
+                    let name = a
+                        .source
+                        .iter()
+                        .nth(1)
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_lowercase();
+                    let owner = owners
+                        .iter()
+                        .filter(|(id, _)| {
+                            name.strip_prefix(&id.to_lowercase()).is_some_and(|tail| {
+                                tail.is_empty() || tail.starts_with(['.', '-', '_'])
+                            })
+                        })
+                        .max_by_key(|(id, _)| id.len());
+                    match owner {
+                        Some((_, id)) if selected.contains(id) => {
+                            a.id = format!("linked/{id}/{}", a.id)
+                        }
+                        Some(_) => {
+                            a.kind = ActionKind::Skip;
+                            a.selected = false;
+                        }
+                        None if skipped => {
+                            a.kind = ActionKind::Skip;
+                            a.selected = false;
+                        }
+                        _ => {}
+                    }
+                }
+                if !warned {
+                    plan.warnings.push(Warning::ReviewCompatibility {
+                        category: Category::ModConfigs,
+                    });
+                    warned = true;
+                }
+            }
+            plan.actions.push(a);
+        }
+        plan.warnings.extend(fragment.warnings);
+    }
+    Ok(())
+}
+fn shader_setting(path: &Path) -> bool {
+    path == Path::new("config/iris.properties") || path == Path::new("config/oculus.properties")
 }

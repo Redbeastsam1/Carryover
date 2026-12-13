@@ -290,15 +290,10 @@ async fn handle<H: Http>(
             instance,
             target_version,
         } => (instance, Some(target_version)),
-        EngineCommand::Plan(request) if request.include == [Category::Mods] => {
+        EngineCommand::Plan(request) => {
             return Ok((
                 Event::PlanReady(planner::plan(instances, client, request).await?),
                 vec![],
-            ))
-        }
-        EngineCommand::Plan(_) => {
-            return Err(EngineError::Failed(
-                "real folder planning is not implemented yet".into(),
             ))
         }
         _ => {

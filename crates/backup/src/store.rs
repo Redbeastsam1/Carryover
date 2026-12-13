@@ -224,14 +224,18 @@ pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
         {
             return Err(bad("invalid instance root"));
         }
-        let mods = root.join("mods");
+
         if manifest.records.iter().any(|r| {
-            r.destination.parent() != Some(&mods) || !matches!(r.kind.as_str(), "download" | "copy")
-        }) || manifest
-            .created_dirs
-            .iter()
-            .any(|dir| !mods.starts_with(dir))
-        {
+            !r.destination.starts_with(root)
+                || r.destination == *root
+                || !matches!(r.kind.as_str(), "download" | "copy")
+        }) || manifest.created_dirs.iter().any(|dir| {
+            !root.starts_with(dir)
+                && !manifest
+                    .records
+                    .iter()
+                    .any(|r| r.destination.starts_with(dir))
+        }) {
             return Err(bad("manifest escapes new instance"));
         }
     }

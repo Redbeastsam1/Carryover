@@ -106,8 +106,10 @@ async fn stages_results_and_conflicted_undo() {
     let f = Fixture::new();
     fs::write(f.src.join("a"), b"123").unwrap();
     let p = f.plan(&["a"]);
+    let mut unsupported = p.request.clone();
+    unsupported.include = vec![Category::Xaero];
     assert!(
-        matches!(f.events(EngineCommand::Plan(p.request.clone())).await.as_slice(),[Event::Error(EngineError::Failed(s))] if s.contains("not implemented"))
+        matches!(f.events(EngineCommand::Plan(unsupported)).await.as_slice(),[Event::Error(EngineError::Failed(s))] if s.contains("not implemented"))
     );
     assert!(!f.store.exists());
     let mut tampered = p.clone();
