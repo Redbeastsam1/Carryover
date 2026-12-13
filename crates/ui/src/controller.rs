@@ -152,7 +152,7 @@ pub trait UiSink: Send + Sync + 'static {
 pub enum ControllerCommand {
     SetTheme(i32),
     ResetSettings,
-    Plan(MigrationDraft, Vec<Category>),
+    Plan(MigrationDraft, Vec<Category>, Vec<crate::RemapRow>),
     EditMigration,
     ToggleAction(String),
     Execute(bool, bool, i32),
@@ -1440,7 +1440,7 @@ impl WorkerState {
                     self.clear_review();
                 }
             }
-            ControllerCommand::Plan(draft, include) => {
+            ControllerCommand::Plan(draft, include, remap_rows) => {
                 #[cfg(test)]
                 let enforce_real_checks = !self.preserve_test_engine;
                 #[cfg(not(test))]
@@ -1448,7 +1448,13 @@ impl WorkerState {
                 if self.planning.is_some() || self.executing.is_some() || self.plan.is_some() {
                     return;
                 }
-                match migration::request(draft, include, &self.instances, &self.known_versions) {
+                match migration::request(
+                    draft,
+                    include,
+                    &self.instances,
+                    &self.known_versions,
+                    &remap_rows,
+                ) {
                     Ok(request) => {
                         if enforce_real_checks {
                             if matches!(
@@ -2793,6 +2799,7 @@ mod tests {
                 Category::Options,
                 Category::ModConfigs,
             ],
+            Vec::new(),
         ));
         drain_all(&mut state, &mut rx).await;
         let mut expected = state.plan.clone().unwrap();
@@ -2867,8 +2874,9 @@ mod tests {
             policy: 2,
             ..Default::default()
         };
-        let make =
-            |d, include| migration::request(d, include, &state.instances, &state.known_versions);
+        let make = |d, include| {
+            migration::request(d, include, &state.instances, &state.known_versions, &[])
+        };
         assert_eq!(
             make(draft.clone(), vec![Category::Worlds]),
             Err(EngineError::SameInstance)
@@ -2885,6 +2893,7 @@ mod tests {
         state.handle_command(ControllerCommand::Plan(
             draft.clone(),
             vec![Category::Worlds],
+            Vec::new(),
         ));
         state.handle_command(ControllerCommand::Navigate(Screen::Settings));
         assert!(state
@@ -4686,6 +4695,7 @@ mod tests {
                 Category::ShaderPacks,
                 Category::Screenshots,
             ],
+            Vec::new(),
         ));
         drain_all(&mut state, &mut disc_rx).await;
 
@@ -4751,6 +4761,7 @@ mod tests {
                 ..Default::default()
             },
             vec![Category::Worlds, Category::Mods],
+            Vec::new(),
         ));
         assert!(state.planning.is_none());
         assert!(sink.take().iter().any(|u| matches!(
@@ -4892,6 +4903,7 @@ mod tests {
                 ..Default::default()
             },
             vec![Category::Options, Category::Servers],
+            Vec::new(),
         ));
         drain_all(&mut state, &mut disc_rx).await;
 

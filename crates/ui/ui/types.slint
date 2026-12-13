@@ -49,6 +49,12 @@ export struct CategoryItem {
     found: bool,
 }
 
+export struct RemapRow {
+    old-key: string,
+    new-key: string,
+    error: string,
+}
+
 export struct MigrationDraft {
     source: string,
     destination: string,

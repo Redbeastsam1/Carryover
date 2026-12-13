@@ -17,6 +17,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 # Secure same-directory temporary files for atomic replacement and isolated tests.
 tempfile = "3"
+# Match the backend’s NFKC folding for portable Xaero folder names and duplicate targets.
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 engine = { path = "../engine", features = ["mock"] }

@@ -1,7 +1,7 @@
 import { ComboBox, LineEdit } from "std-widgets.slint";
 import { AppButton, StatusBanner, ConfirmOverlay } from "components.slint";
 import { Metrics, Theme } from "theme.slint";
-import { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, Screen, InstanceItem, ModRow } from "types.slint";
+import { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, RemapRow, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
 import { ReportScreen } from "screens/report.slint";
@@ -68,6 +68,13 @@ export component MainWindow inherits Window {
     in property <[CategoryItem]> categories;
     in property <bool> includes-mods;
     in property <int> category-count;
+    in property <string> remap-source;
+    in property <[RemapRow]> remap-rows;
+    in property <bool> remap-invalid;
+    in property <bool> migrate-includes-xaero;
+    callback add-remap();
+    callback remove-remap(int);
+    callback edit-remap(int, bool, string);
     in property <int> migrate-found-count;
     in property <bool> migrate-detect-loading;
     in property <string> migrate-detect-error;
@@ -416,6 +423,12 @@ export component MainWindow inherits Window {
                     categories: root.categories;
                     includes-mods: root.includes-mods;
                     category-count: root.category-count;
+                    includes-xaero: root.migrate-includes-xaero;
+                    remap-rows: root.remap-rows;
+                    remap-invalid: root.remap-invalid;
+                    add-remap => { root.add-remap(); }
+                    remove-remap(index) => { root.remove-remap(index); }
+                    edit-remap(index, source, key) => { root.edit-remap(index, source, key); }
                     found-count: root.migrate-found-count;
                     detect-loading: root.migrate-detect-loading;
                     detect-error: root.migrate-detect-error;

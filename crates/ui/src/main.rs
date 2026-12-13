@@ -20,7 +20,7 @@ slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
     export { Theme } from "../ui/theme.slint";
-    export { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, MigrationDraft, CategoryItem, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+    export { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, MigrationDraft, RemapRow, CategoryItem, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {

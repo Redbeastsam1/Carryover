@@ -66,6 +66,7 @@ async fn capture_demo() {
                 ..Default::default()
             },
             categories,
+            Vec::new(),
         ));
         drain_all(&mut state, &mut rx).await;
         let rev = state.review_revision;
@@ -835,6 +836,7 @@ async fn capture_phase2b() {
             ..Default::default()
         },
         vec![Category::Worlds, Category::Options, Category::ModConfigs],
+        Vec::new(),
     ));
     drain_all(&mut state, &mut disc_rx).await;
     capture(&ui, "phase2b-review");

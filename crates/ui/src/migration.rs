@@ -3,10 +3,15 @@ use carryover_types::{
     McVersion, PlanRequest,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::{Component, Path},
+    sync::Arc,
+};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::controller::{parse_mod_loader, AppController, ControllerCommand, MigrateDetectView};
-use crate::{CategoryItem, InstanceItem, MainWindow, MigrationDraft};
+use crate::{CategoryItem, InstanceItem, MainWindow, MigrationDraft, RemapRow};
 
 pub const VISIBLE_CATEGORIES: &[Category] = &[
     Category::Worlds,
@@ -189,10 +194,135 @@ pub fn apply_mods_prefill(items: &mut [CategoryItem]) -> i32 {
     checked
 }
 
+fn includes_xaero(items: &[CategoryItem]) -> bool {
+    items
+        .iter()
+        .zip(VISIBLE_CATEGORIES)
+        .any(|(item, category)| *category == Category::Xaero && item.checked && item.enabled)
+}
+
+// Match migrators::xaero::validate_remap_table and its portable-component rules.
+// The engine also checks that the source keys exist and that mapped folders do not collide on disk.
+fn portable_key(name: &str) -> String {
+    name.nfkc().flat_map(char::to_uppercase).collect()
+}
+
+fn portable_component(name: &str, normalized: &str) -> bool {
+    let stem = normalized.split('.').next().unwrap_or_default().trim_end();
+    let device = matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        });
+    matches!(
+        Path::new(name).components().collect::<Vec<_>>().as_slice(),
+        [Component::Normal(_)]
+    ) && !device
+        && !normalized.contains("..")
+        && !normalized.ends_with([' ', '.'])
+        && !normalized.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        && !normalized.chars().any(char::is_control)
+}
+
+fn remap_errors(rows: &[RemapRow]) -> Vec<&'static str> {
+    let mut sources = HashSet::new();
+    let mut targets = HashSet::new();
+    rows.iter().map(|row| {
+        let old = row.old_key.as_str();
+        let new = row.new_key.as_str();
+        if old.is_empty() || new.is_empty() {
+            return "Enter both keys or remove this row.";
+        }
+        if [old, new].iter().any(|key| !key.strip_prefix("Multiplayer_").is_some_and(|rest| !rest.is_empty())) {
+            return "Both keys must start with Multiplayer_ followed by an address.";
+        }
+        if old.len() > 255 || new.len() > 255 {
+            return "Each key must be at most 255 bytes.";
+        }
+        let target = portable_key(new);
+        if !portable_component(old, &portable_key(old)) || !portable_component(new, &target) {
+            return "Use one portable folder name per key. Avoid separators, double dots, and trailing spaces or dots.";
+        }
+        if !sources.insert(old) {
+            return "This old key is already listed.";
+        }
+        if !targets.insert(target) {
+            return "This new key is already used, including equivalent spellings.";
+        }
+        ""
+    }).collect()
+}
+
+fn remap_request(rows: &[RemapRow]) -> Result<BTreeMap<String, String>, EngineError> {
+    if let Some(error) = remap_errors(rows)
+        .into_iter()
+        .find(|error| !error.is_empty())
+    {
+        return Err(EngineError::Failed(error.into()));
+    }
+    Ok(rows
+        .iter()
+        .map(|row| (row.old_key.to_string(), row.new_key.to_string()))
+        .collect())
+}
+
+pub fn set_remap_rows(ui: &MainWindow, mut rows: Vec<RemapRow>) {
+    let errors = remap_errors(&rows);
+    ui.set_remap_invalid(errors.iter().any(|error| !error.is_empty()));
+    for (row, error) in rows.iter_mut().zip(errors) {
+        row.error = error.into();
+    }
+    ui.set_remap_rows(ModelRc::new(VecModel::from(rows)));
+}
+
+fn connect_remap(ui: &MainWindow) {
+    let weak = ui.as_weak();
+    ui.on_add_remap(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut rows: Vec<_> = ui.get_remap_rows().iter().collect();
+        rows.push(RemapRow::default());
+        set_remap_rows(&ui, rows);
+    });
+    let weak = ui.as_weak();
+    ui.on_remove_remap(move |index| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut rows: Vec<_> = ui.get_remap_rows().iter().collect();
+        if (index as usize) < rows.len() {
+            rows.remove(index as usize);
+            set_remap_rows(&ui, rows);
+        }
+    });
+    let weak = ui.as_weak();
+    ui.on_edit_remap(move |index, source, key| {
+        let Some(ui) = weak.upgrade() else { return };
+        let model = ui.get_remap_rows();
+        let mut rows: Vec<_> = model.iter().collect();
+        let Some(row) = rows.get_mut(index as usize) else {
+            return;
+        };
+        if source {
+            row.old_key = key;
+        } else {
+            row.new_key = key;
+        }
+        let errors = remap_errors(&rows);
+        ui.set_remap_invalid(errors.iter().any(|error| !error.is_empty()));
+        // Keep each editor mounted while the user types.
+        for (index, (mut row, error)) in rows.into_iter().zip(errors).enumerate() {
+            row.error = error.into();
+            if model.row_data(index).as_ref() != Some(&row) {
+                model.set_row_data(index, row);
+            }
+        }
+    });
+}
+
 pub fn prefill_mods(ui: &MainWindow, source_index: i32, target_version: &str) {
     let mut items: Vec<CategoryItem> = ui.get_categories().iter().collect();
     let count = apply_mods_prefill(&mut items);
     ui.set_categories(ModelRc::new(VecModel::from(items)));
+    ui.set_migrate_includes_xaero(false);
+    set_remap_rows(ui, Vec::new());
     ui.set_includes_mods(count > 0);
     ui.set_category_count(count);
     ui.set_migrate_source_index(source_index);
@@ -203,6 +333,12 @@ pub fn prefill_mods(ui: &MainWindow, source_index: i32, target_version: &str) {
 
 pub fn apply_detect(ui: &MainWindow, view: MigrateDetectView) {
     if let Some(index) = view.source_index {
+        if let Some(instance) = ui.get_instances().row_data(index as usize) {
+            if ui.get_remap_source() != instance.id {
+                set_remap_rows(ui, Vec::new());
+                ui.set_remap_source(instance.id);
+            }
+        }
         ui.set_migrate_source_index(index);
     }
     ui.set_migrate_detect_loading(view.loading);
@@ -214,6 +350,7 @@ pub fn apply_detect(ui: &MainWindow, view: MigrateDetectView) {
     let previous: Vec<CategoryItem> = ui.get_categories().iter().collect();
     let (items, checked_count, includes_mods, found_count) =
         category_items_from_detected(&view.categories, &previous, view.mods_only_default);
+    ui.set_migrate_includes_xaero(includes_xaero(&items));
     ui.set_categories(ModelRc::new(VecModel::from(items)));
     ui.set_category_count(checked_count);
     ui.set_includes_mods(includes_mods);
@@ -221,6 +358,7 @@ pub fn apply_detect(ui: &MainWindow, view: MigrateDetectView) {
 }
 
 pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
+    connect_remap(ui);
     let items = default_category_items();
     ui.set_categories(ModelRc::new(VecModel::from(items)));
     let weak = ui.as_weak();
@@ -239,11 +377,16 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
                     .zip(VISIBLE_CATEGORIES.iter())
                     .any(|(item, &c)| item.checked && c == Category::Mods),
             );
+            ui.set_migrate_includes_xaero(includes_xaero(&model.iter().collect::<Vec<_>>()));
             ui.set_category_count(model.iter().filter(|i| i.checked).count() as i32);
         }
     });
     let selector = Arc::clone(&controller);
+    let weak = ui.as_weak();
     ui.on_select_migrate_source(move |index| {
+        if let Some(ui) = weak.upgrade() {
+            set_remap_rows(&ui, Vec::new());
+        }
         selector.send(ControllerCommand::SelectMigrateSource(index));
     });
     let retrier = Arc::clone(&controller);
@@ -252,19 +395,22 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
     });
     let weak_plan = ui.as_weak();
     ui.on_create_plan(move |draft| {
-        let include: Vec<Category> = weak_plan
-            .upgrade()
-            .map(|ui| {
-                ui.get_categories()
-                    .iter()
-                    .zip(VISIBLE_CATEGORIES.iter())
-                    .filter_map(|(item, &category)| {
-                        (item.checked && item.enabled).then_some(category)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        controller.send(ControllerCommand::Plan(draft, include));
+        let Some(ui) = weak_plan.upgrade() else {
+            return;
+        };
+        let include: Vec<_> = ui
+            .get_categories()
+            .iter()
+            .zip(VISIBLE_CATEGORIES)
+            .filter_map(|(item, &category)| (item.checked && item.enabled).then_some(category))
+            .collect();
+        // Snapshot the Slint model on the UI thread before sending it to the worker.
+        let rows = if include.contains(&Category::Xaero) {
+            ui.get_remap_rows().iter().collect()
+        } else {
+            Vec::new()
+        };
+        controller.send(ControllerCommand::Plan(draft, include, rows));
     });
 }
 
@@ -273,6 +419,7 @@ pub fn request(
     include: Vec<Category>,
     instances: &[Instance],
     versions: &[McVersion],
+    remap_rows: &[RemapRow],
 ) -> Result<PlanRequest, EngineError> {
     let lookup = |id: &str| {
         instances
@@ -325,12 +472,16 @@ pub fn request(
     if draft.policy == 2 && include.contains(&Category::Mods) {
         return Err(EngineError::InvalidPlan);
     }
+    let server_remap = remap_request(remap_rows)?;
+    if !server_remap.is_empty() && !include.contains(&Category::Xaero) {
+        return Err(EngineError::InvalidPlan);
+    }
     Ok(PlanRequest {
         from: from.id.clone(),
         to,
         include,
         mod_selection: None,
-        server_remap: Default::default(),
+        server_remap,
         target_version: (!draft.target.trim().is_empty()).then(|| version(&draft.target)),
         conflict_policy: match draft.policy {
             0 => ConflictPolicy::Overwrite,
@@ -479,6 +630,7 @@ mod tests {
             vec![Category::Worlds, Category::Options, Category::ModConfigs],
             &instances,
             &versions,
+            &[],
         )
         .unwrap();
         assert_eq!(req.conflict_policy, ConflictPolicy::KeepBoth);
@@ -492,6 +644,7 @@ mod tests {
                 vec![Category::Worlds, Category::Mods],
                 &instances,
                 &versions,
+                &[],
             ),
             Err(EngineError::InvalidPlan)
         );

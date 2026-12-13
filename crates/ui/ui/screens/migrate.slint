@@ -1,7 +1,7 @@
 import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { AppButton, EmptyStateCard, ErrorStateCard, LoadingStateCard, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
 import { Metrics, Theme } from "../theme.slint";
-import { CategoryItem, InstanceItem, MigrationDraft } from "../types.slint";
+import { CategoryItem, InstanceItem, MigrationDraft, RemapRow } from "../types.slint";
 
 component Label inherits Text {
     color: Theme.text;
@@ -18,6 +18,12 @@ export component MigrateScreen inherits Rectangle {
     in property <string> versions-offline-note;
     in property <[CategoryItem]> categories;
     in property <bool> includes-mods;
+    in property <bool> includes-xaero;
+    in property <[RemapRow]> remap-rows;
+    in property <bool> remap-invalid;
+    callback add-remap();
+    callback remove-remap(int);
+    callback edit-remap(int, bool, string);
     in property <int> category-count;
     in property <int> found-count;
     in property <bool> detect-loading;
@@ -198,6 +204,68 @@ export component MigrateScreen inherits Rectangle {
             action-clicked => { root.retry-detect(); }
             save-details(text) => { root.save-error-details(text); }
         }
+        if root.instances.length > 0 && root.includes-xaero && !root.detect-loading && root.detect-error == "": SurfaceCard {
+            VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-xs;
+                HorizontalLayout {
+                    spacing: Metrics.space-md;
+                    Label {
+                        text: "Xaero’s maps · Server address changed";
+                        font-size: Metrics.font-section-title;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    AppButton { text: "Add mapping"; enabled: !root.busy; clicked => { root.add-remap(); } }
+                }
+                Text {
+                    text: "Only needed if a server's address changed. Map data is copied unchanged otherwise.";
+                    color: Theme.text-muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                if root.remap-rows.length > 0: ScrollView {
+                    height: min(root.remap-rows.length * 87px, 156px);
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        for row[i] in root.remap-rows: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                VerticalLayout {
+                                    Label { text: "Old key"; }
+                                    LineEdit {
+                                        text: row.old-key;
+                                        placeholder-text: "Multiplayer_old.example";
+                                        enabled: !root.busy;
+                                        edited(key) => { root.edit-remap(i, true, key); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    Label { text: "New key"; }
+                                    LineEdit {
+                                        text: row.new-key;
+                                        placeholder-text: "Multiplayer_new.example";
+                                        enabled: !root.busy;
+                                        edited(key) => { root.edit-remap(i, false, key); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: end;
+                                    AppButton { text: "Remove"; enabled: !root.busy; clicked => { root.remove-remap(i); } }
+                                }
+                            }
+                            if row.error != "": Text {
+                                text: row.error;
+                                color: Theme.danger;
+                                font-size: Metrics.font-caption;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if root.instances.length > 0 && !root.detect-loading && root.detect-error == "": SurfaceCard {
             vertical-stretch: 1;
             VerticalLayout {
@@ -291,7 +359,7 @@ export component MigrateScreen inherits Rectangle {
             AppButton {
                 text: root.executing ? "Running…" : root.busy ? "Creating plan…" : "Create plan";
                 primary: true;
-                enabled: !root.executing && !root.busy && !root.detect-loading && root.detect-error == "" && root.valid && root.category-count > 0;
+                enabled: !root.executing && !root.busy && !root.detect-loading && root.detect-error == "" && root.valid && root.category-count > 0 && (!root.includes-xaero || !root.remap-invalid);
                 clicked => {
                     root.create-plan({
                         source: root.instances[source.current-index].id,
