@@ -77,7 +77,9 @@ pub(crate) fn publish(
         |parent, temp, actual| {
             before_commit(parent, temp)?;
             if actual != expected {
-                return Err(bad("temporary file failed SHA-256 or size verification"));
+                return Err(verification(
+                    "temporary file failed SHA-256 or size verification",
+                ));
             }
             Ok(())
         },
@@ -117,7 +119,9 @@ fn stage(
     drop(file);
     ready(&parent, &tmp.name, &actual)?;
     if digest(&parent, &tmp.name)?.as_ref() != Some(&actual) {
-        return Err(bad("temporary file failed SHA-256 or size verification"));
+        return Err(verification(
+            "temporary file failed SHA-256 or size verification",
+        ));
     }
     if digest(&parent, name)?.as_ref() != previous {
         return Err(bad("destination changed during copy"));
@@ -167,7 +171,7 @@ impl Manifest {
                     check_cancel(events)?;
                     bytes = bytes.saturating_add(chunk.len() as u64);
                     if bytes > 256 * 1024 * 1024 || (size > 0 && bytes > size) {
-                        return Err(bad("download size verification failed"));
+                        return Err(verification("download size verification failed"));
                     }
                     file.write_all(chunk)?;
                     strong.update(chunk);
@@ -179,7 +183,7 @@ impl Manifest {
                     || (size > 0 && bytes != size)
                     || !format!("{:x}", strong.finalize()).eq_ignore_ascii_case(&sha)
                 {
-                    return Err(bad("download SHA-512 or size verification failed"));
+                    return Err(verification("download SHA-512 or size verification failed"));
                 }
                 Ok(DigestInfo {
                     bytes,

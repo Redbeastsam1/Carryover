@@ -214,6 +214,27 @@ pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
     if manifest.id != id {
         return Err(bad("snapshot ID mismatch"));
     }
+    if manifest.new_root.is_some() != (manifest.destination_id == NEW_PARENT) {
+        return Err(bad("inconsistent instance scope"));
+    }
+    if let Some(root) = &manifest.new_root {
+        relative(root)?;
+        if root.components().count() > 1
+            && !(root.components().count() == 2 && root.ends_with(".minecraft"))
+        {
+            return Err(bad("invalid instance root"));
+        }
+        let mods = root.join("mods");
+        if manifest.records.iter().any(|r| {
+            r.destination.parent() != Some(&mods) || !matches!(r.kind.as_str(), "download" | "copy")
+        }) || manifest
+            .created_dirs
+            .iter()
+            .any(|dir| !mods.starts_with(dir))
+        {
+            return Err(bad("manifest escapes new instance"));
+        }
+    }
     for (n, r) in manifest.records.iter().enumerate() {
         relative(&r.destination)?;
         if r.backup_file != r.before.as_ref().map(|_| PathBuf::from(format!("{n}.bak"))) {

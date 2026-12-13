@@ -17,6 +17,9 @@ use atomic::{digest, hash, publish, DigestInfo};
 fn bad(reason: impl Into<String>) -> io::Error {
     io::Error::other(reason.into())
 }
+fn verification(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
 fn failure(e: impl std::fmt::Display) -> EngineError {
     EngineError::Failed(e.to_string())
 }

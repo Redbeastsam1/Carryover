@@ -141,7 +141,14 @@ impl Store {
             }
             let action = record.action_id.clone();
             active = Some(action.clone());
-            let path = record.destination.clone();
+            let path = match &manifest.new_root {
+                Some(root) => record
+                    .destination
+                    .strip_prefix(root)
+                    .map_err(io::Error::other)?
+                    .to_owned(),
+                None => record.destination.clone(),
+            };
             let bytes = record.before.as_ref().map_or(0, |h| h.bytes);
             match record.restore(&dst, &snap) {
                 Ok(()) => {

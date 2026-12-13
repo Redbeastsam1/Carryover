@@ -144,7 +144,7 @@ impl Store {
                             }
                             if let Some(backup) = &r.backup_file {
                                 if digest(&snap, backup)? != r.before {
-                                    return Err(bad("backup verification failed"));
+                                    return Err(verification("backup verification failed"));
                                 }
                             }
                             check_cancel(events)?;
@@ -241,7 +241,7 @@ impl Store {
                     }
                     Err(error) => {
                         m.failed.push(FailedAction {
-                            kind: if error.to_string().contains("verification") {
+                            kind: if error.kind() == io::ErrorKind::InvalidData {
                                 FailureKind::VerificationFailed
                             } else {
                                 FailureKind::Failed
@@ -316,7 +316,9 @@ impl Record {
             digest(dst, &self.destination)? == self.after
         };
         if !valid {
-            return Err(bad("destination failed SHA-256 or size verification"));
+            return Err(verification(
+                "destination failed SHA-256 or size verification",
+            ));
         }
         Ok(())
     }
