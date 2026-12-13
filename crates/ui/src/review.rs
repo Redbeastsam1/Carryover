@@ -54,6 +54,7 @@ fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
             format!("A shortcut (symbolic link) at {} was not copied.", path(relative_path)),
             false,
         ),
+        Warning::MissingDependency{mod_name,dependency} => (format!("{mod_name} needs {dependency}, which isn't installed. Carryover doesn't install dependencies yet."),false),
         Warning::GameRunning => (
             "Minecraft is running. Close it before migrating to avoid changing open files.".into(),
             true,
