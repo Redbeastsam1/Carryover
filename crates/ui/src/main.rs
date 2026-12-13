@@ -370,7 +370,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     let delete = controller.clone();
     window.on_delete_backup(move |id, force, closed| {
-        delete.send(ControllerCommand::DeleteBackup(id.to_string(), force, closed))
+        delete.send(ControllerCommand::DeleteBackup(
+            id.to_string(),
+            force,
+            closed,
+        ))
     });
     let picker = controller.clone();
     window.on_choose_parent(move || picker.send(ControllerCommand::ChooseParent));

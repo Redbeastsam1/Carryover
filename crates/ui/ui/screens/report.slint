@@ -32,7 +32,7 @@ export component ReportScreen inherits Rectangle {
     callback request-undo(string, string);
     callback backups();
     callback save-details(string);
-    private property <bool> show-details: false;
+    in-out property <bool> show-details: false;
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;

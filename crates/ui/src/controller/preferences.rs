@@ -116,7 +116,7 @@ pub(super) struct Store {
 }
 
 pub(super) fn config_file() -> Option<PathBuf> {
-    directories::BaseDirs::new().map(|d| d.config_dir().join("carryover/settings.json"))
+    directories::BaseDirs::new().map(|d| d.config_dir().join("carryover").join("settings.json"))
 }
 
 impl Store {

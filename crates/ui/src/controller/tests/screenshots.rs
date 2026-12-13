@@ -864,3 +864,154 @@ async fn capture_phase2b() {
 
     ui.hide().unwrap();
 }
+
+#[tokio::test]
+#[ignore = "Requires a Wayland session and Spectacle"]
+async fn capture_phase2c() {
+    use carryover_types::{FailedAction, FailureKind};
+
+    struct Phase2cShotEngine;
+
+    impl Engine for Phase2cShotEngine {
+        fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+            let (tx, rx) = mpsc::channel(8);
+            match command {
+                EngineCommand::ListSnapshots => {
+                    let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
+                        id: "snap-20261213-unclean".into(),
+                        name: "dst".into(),
+                        created_at_unix_secs: 1_765_640_000,
+                        completed_count: 2,
+                        failed_count: 1,
+                        backup_bytes: 2_400_000,
+                        written_bytes: 1_200_000,
+                        can_undo: true,
+                    }]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                EngineCommand::ListMinecraftVersions => {
+                    let _ = tx.try_send(Event::MinecraftVersions(vec![MinecraftVersionInfo {
+                        version: McVersion {
+                            release: "1.21.4".into(),
+                            data_version: Some(4189),
+                        },
+                        kind: VersionKind::Release,
+                    }]));
+                    let _ = tx.try_send(Event::Completed);
+                }
+                _ => {
+                    let _ = tx.try_send(Event::Completed);
+                }
+            }
+            rx
+        }
+    }
+
+    fn flush_ui() {
+        slint::Timer::single_shot(Duration::from_millis(350), || {
+            slint::quit_event_loop().unwrap();
+        });
+        slint::run_event_loop_until_quit().unwrap();
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dst_dir = tmp.path().join("Survival-1.21.4");
+    std::fs::create_dir_all(dst_dir.join("mods")).unwrap();
+    let dst = Instance {
+        id: "dst".into(),
+        name: "Survival 1.21.4".into(),
+        root: dst_dir.clone(),
+        launcher: Launcher::Prism,
+        loader: Loader::Fabric,
+        version: McVersion {
+            release: "1.21.4".into(),
+            data_version: Some(4189),
+        },
+    };
+    let prefs_path = tmp.path().join("settings.json");
+
+    let ui = MainWindow::new().unwrap();
+    let sink = Arc::new(SlintUiSink {
+        window: ui.as_weak(),
+    });
+    let disc = vec![dst.clone()];
+    let (mut state, mut disc_rx) = test_state(
+        Arc::new(Phase2cShotEngine),
+        sink,
+        Arc::new(move || disc.clone()),
+    );
+    ui.show().unwrap();
+    flush_ui();
+
+    state.initialize(Some(prefs_path));
+    drain_all(&mut state, &mut disc_rx).await;
+
+    // Surface a friendly error banner alongside the Home startup notice.
+    let home_err = directories::BaseDirs::new()
+        .map(|d| d.home_dir().join("Minecraft/saves/World/session.lock"))
+        .unwrap_or_else(|| PathBuf::from("/home/user/Minecraft/saves/World/session.lock"));
+    state.report_error(EngineError::Failed(format!(
+        "session lock unavailable: {}",
+        home_err.display()
+    )));
+    flush_ui();
+    capture(&ui, "phase2c-home-startup-notice");
+
+    // Friendly Report failures + expanded redacted technical details + Save details button.
+    state.handle_command(ControllerCommand::DismissError);
+    let mut run = Run::restore("snap-20261213-unclean", review::path(&dst_dir));
+    run.outcome_details = Some(crate::errors::redact_home(&format!(
+        "operation failed: session lock unavailable: {}",
+        home_err.display()
+    )));
+    let report = Report {
+        completed: vec!["options.txt".into()],
+        failed: vec![
+            FailedAction {
+                kind: FailureKind::UndoConflict,
+                action_id: "servers.dat".into(),
+                reason: "conflict: file changed since execution".into(),
+            },
+            FailedAction {
+                kind: FailureKind::Failed,
+                action_id: "saves/Survival".into(),
+                reason: format!("permission denied at {}", home_err.display()),
+            },
+        ],
+        snapshot_id: Some("snap-20261213-unclean".into()),
+        resolved_destinations: Default::default(),
+    };
+    let view = result::build(
+        &run,
+        Some(&report),
+        "Finished with issues. Review the details below.",
+    );
+    ui.set_current_screen(Screen::Progress);
+    ui.set_executing(false);
+    ui.set_result(view);
+    ui.set_report_show_details(true);
+    flush_ui();
+    capture(&ui, "phase2c-report-friendly-errors");
+    ui.set_report_show_details(false);
+
+    // Undo destructive dialog (default Cancel focus + exact path + Minecraft closed checkbox).
+    state.handle_command(ControllerCommand::Navigate(Screen::Backups));
+    drain_all(&mut state, &mut disc_rx).await;
+    flush_ui();
+    ui.set_undo_path(review::path(&dst_dir).into());
+    ui.set_undo_id("snap-20261213-unclean".into());
+    flush_ui();
+    capture(&ui, "phase2c-undo-dialog");
+    ui.set_undo_id("".into());
+    ui.set_undo_path("".into());
+
+    // Delete backup destructive dialog (default Cancel focus + exact path + Minecraft closed checkbox).
+    ui.set_delete_path(review::path(&dst_dir).into());
+    ui.set_delete_id("snap-20261213-unclean".into());
+    flush_ui();
+    capture(&ui, "phase2c-delete-dialog");
+    ui.set_delete_id("".into());
+    ui.set_delete_path("".into());
+
+    ui.hide().unwrap();
+}

@@ -31,18 +31,27 @@ pub fn redact_home_with(text: &str, home: Option<&Path>) -> String {
         return text.to_owned();
     }
 
+    let mut result = redact_variant(text, trimmed);
+    if trimmed.contains('\\') {
+        let forward = trimmed.replace('\\', "/");
+        result = redact_variant(&result, &forward);
+    }
+    result
+}
+
+fn redact_variant(text: &str, needle: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(pos) = rest.find(trimmed) {
+    while let Some(pos) = rest.find(needle) {
         let (before, after_start) = rest.split_at(pos);
-        let tail = &after_start[trimmed.len()..];
+        let tail = &after_start[needle.len()..];
         let boundary = tail.is_empty()
             || tail.starts_with(['/', '\\', ' ', '"', '\'', ':', ',', ';', ')', ']']);
         out.push_str(before);
         if boundary {
             out.push('~');
         } else {
-            out.push_str(trimmed);
+            out.push_str(needle);
         }
         rest = tail;
     }
@@ -57,9 +66,7 @@ fn disk_space_summary(lower: &str, msg: &str) -> String {
             let needs_part = msg[needs_idx + "needs ".len()..has_idx]
                 .trim()
                 .trim_end_matches(',');
-            let has_part = msg[has_idx + "has ".len()..]
-                .trim()
-                .trim_end_matches('.');
+            let has_part = msg[has_idx + "has ".len()..].trim().trim_end_matches('.');
             if !needs_part.is_empty() && !has_part.is_empty() {
                 return format!("Not enough free disk space: needs {needs_part}, has {has_part}.");
             }
@@ -129,7 +136,8 @@ pub fn map_failed_message(msg: &str) -> String {
         return "Operation was cancelled. Any files copied so far stay in place and can be undone."
             .to_owned();
     }
-    if lower.contains("snapshot has outstanding changes") || lower.contains("snapshot still active") {
+    if lower.contains("snapshot has outstanding changes") || lower.contains("snapshot still active")
+    {
         return "This backup still protects changes that haven't been undone yet.".to_owned();
     }
     if lower.contains("orphaned delete") {
@@ -204,13 +212,9 @@ pub fn map_failed_action(failed: &FailedAction, label: &str) -> (String, String)
             } else if lower.contains("insufficient space") || lower.contains("no space left") {
                 format!("{label} — Not enough free disk space.")
             } else if lower.contains("permission denied") || lower.contains("access is denied") {
-                format!(
-                    "{label} — Carryover didn't have permission to access this file."
-                )
+                format!("{label} — Carryover didn't have permission to access this file.")
             } else if lower.contains("session lock") || lower.contains("running") {
-                format!(
-                    "{label} — Minecraft looks like it's running and locked this file."
-                )
+                format!("{label} — Minecraft looks like it's running and locked this file.")
             } else {
                 format!(
                     "{label} — This step did not finish. Open \"Show details\" below for technical details."
@@ -263,6 +267,18 @@ mod tests {
             redact_home_with("other /home/alexander/mods unchanged", Some(home)),
             "other /home/alexander/mods unchanged"
         );
+        let win_home = Path::new(r"C:\Users\Alice");
+        assert_eq!(
+            redact_home_with(
+                r"failed at C:\Users\Alice\AppData\.minecraft",
+                Some(win_home)
+            ),
+            r"failed at ~\AppData\.minecraft"
+        );
+        assert_eq!(
+            redact_home_with("failed at C:/Users/Alice/.minecraft", Some(win_home)),
+            "failed at ~/.minecraft"
+        );
     }
 
     #[test]
@@ -271,7 +287,9 @@ mod tests {
         let running = map_engine_error(&EngineError::Failed(
             "session lock unavailable: /home/alex/.minecraft/saves/World/session.lock".into(),
         ));
-        assert!(running.summary.contains("Minecraft looks like it's running"));
+        assert!(running
+            .summary
+            .contains("Minecraft looks like it's running"));
         assert!(!running.summary.contains("session lock unavailable"));
 
         let space = map_engine_error(&EngineError::Failed(

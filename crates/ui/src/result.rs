@@ -103,7 +103,9 @@ mod tests {
         assert!(!view.conflicts.contains("conflict: file changed"));
         assert!(!view.failures.contains("changed after the backup"));
         assert!(view.failures.contains("missing or damaged"));
-        assert!(view.details.contains("conflict: file changed since execution"));
+        assert!(view
+            .details
+            .contains("conflict: file changed since execution"));
         assert!(view.details.contains("missing or damaged backup"));
         assert_eq!((view.completed, view.failed), (1, 2));
     }

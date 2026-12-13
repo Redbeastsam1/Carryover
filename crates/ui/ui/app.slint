@@ -85,6 +85,7 @@ export component MainWindow inherits Window {
     in-out property <string> snapshot-request;
     callback refresh-snapshots();
     in property <ReportView> result;
+    in-out property <bool> report-show-details;
     in-out property <string> undo-id;
     in-out property <string> undo-path;
     in property <bool> recoverable;
@@ -467,6 +468,7 @@ export component MainWindow inherits Window {
                     width: 100%;
                     height: 100%;
                     result: root.result;
+                    show-details <=> root.report-show-details;
                     allow-undo: root.recoverable && !root.listing && !root.planning;
                     request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
                     backups => { root.navigate(Screen.backups); }

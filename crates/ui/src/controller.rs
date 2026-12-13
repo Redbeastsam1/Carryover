@@ -2161,9 +2161,10 @@ impl WorkerState {
         let last = self.errors.last();
         self.sink
             .dispatch(UiUpdate::Error(last.map(|e| e.summary.clone())));
-        self.sink.dispatch(UiUpdate::ErrorDetails(last.and_then(|e| {
-            (!e.details.is_empty() && e.details != e.summary).then(|| e.details.clone())
-        })));
+        self.sink
+            .dispatch(UiUpdate::ErrorDetails(last.and_then(|e| {
+                (!e.details.is_empty() && e.details != e.summary).then(|| e.details.clone())
+            })));
     }
 
     fn report_error(&mut self, err: EngineError) {
@@ -3896,14 +3897,22 @@ mod tests {
 
         // DeleteBackup requires closed == true; with force=false hits protection and marks snapshot protected; force=true removes it.
         sink.take();
-        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), false, false));
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-real".into(),
+            false,
+            false,
+        ));
         assert!(!stub
             .cmds
             .lock()
             .unwrap()
             .iter()
             .any(|c| matches!(c, EngineCommand::DeleteSnapshot { .. })));
-        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), false, true));
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-real".into(),
+            false,
+            true,
+        ));
         drain_all(&mut state, &mut disc_rx).await;
         assert_eq!(state.protected.as_deref(), Some("snap-real"));
         assert!(sink
@@ -3911,9 +3920,17 @@ mod tests {
             .iter()
             .any(|u| matches!(u, UiUpdate::Protected(id) if id == "snap-real")));
 
-        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), true, false));
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-real".into(),
+            true,
+            false,
+        ));
         assert!(!state.snapshots.is_empty());
-        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), true, true));
+        state.handle_command(ControllerCommand::DeleteBackup(
+            "snap-real".into(),
+            true,
+            true,
+        ));
         drain_all(&mut state, &mut disc_rx).await;
         assert!(state.snapshots.is_empty());
     }
@@ -4991,18 +5008,18 @@ mod tests {
         state.handle_command(ControllerCommand::RefreshSnapshots);
         drain_all(&mut state, &mut disc_rx).await;
         // Spawn blocking backups::rows resolves the exact path onto SnapshotRow.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        while let Ok(u) = disc_rx.try_recv() {
-            let _ = u;
-        }
-        let rows = sink
-            .take()
-            .into_iter()
-            .find_map(|u| match u {
+        let mut rows = None;
+        for _ in 0..80 {
+            if let Some(found) = sink.take().into_iter().find_map(|u| match u {
                 UiUpdate::Snapshots(_, rows) => Some(rows),
                 _ => None,
-            })
-            .unwrap();
+            }) {
+                rows = Some(found);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let rows = rows.expect("SnapshotRow list should be emitted after RefreshSnapshots");
         assert_eq!(rows[0].path, review::path(&dst_dir));
 
         // 1. Unticked safety gate rejected.
@@ -5027,12 +5044,9 @@ mod tests {
         state.snapshots[0].can_undo = true;
         state.handle_command(ControllerCommand::Undo("snap-audit".into(), true));
         drain_all(&mut state, &mut disc_rx).await;
-        assert!(engine
-            .submitted
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| matches!(c, EngineCommand::Undo { snapshot_id } if snapshot_id == "snap-audit")));
+        assert!(engine.submitted.lock().unwrap().iter().any(
+            |c| matches!(c, EngineCommand::Undo { snapshot_id } if snapshot_id == "snap-audit")
+        ));
     }
 
     #[tokio::test]
@@ -5159,10 +5173,12 @@ mod tests {
             true,
             false,
         ));
-        assert!(!engine.submitted.lock().unwrap().iter().any(|c| matches!(
-            c,
-            EngineCommand::DeleteSnapshot { force: true, .. }
-        )));
+        assert!(!engine
+            .submitted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, EngineCommand::DeleteSnapshot { force: true, .. })));
 
         state.handle_command(ControllerCommand::DeleteBackup(
             "snap-del".into(),
