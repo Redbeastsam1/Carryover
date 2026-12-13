@@ -29,4 +29,4 @@ cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test
 - Treat can_undo as a hint. Recheck hashes before restoration and preserve external edits. Never auto-delete snapshots. Keep the [Stage 1 safety matrix](STAGE-1.md) current.
 - Emit Started first on Execute and Undo. Keep the original receiver open for Cancel, Report and the terminal event. Preserve cumulative bytes_done and structured failure kinds.
 - Delete only a validated snapshot directory. Require explicit confirmation for force. Preserve pending recovery data by default.
-- Real planning supports exactly [Mods]. Keep CDN checks, byte limits, verification and backup order intact. Use fake HTTP and temporary game and snapshot roots for tests. See [Stage 2](STAGE-2.md).
+- Real plans combine Stage 3 categories in one snapshot. Only [Mods] permits in-place updates. KeepBoth never duplicates mod jars. Keep CDN checks, byte limits, verification and backup order intact. Use fake HTTP and temporary game and snapshot roots for tests. See [Stage 3](STAGE-3.md).

@@ -1,5 +1,7 @@
 # Carryover Stage 2 handoff
 
+> Historical reference. [Stage 3](STAGE-3.md) updates the category, conflict, timeout and retirement rules.
+
 Branch `feat/backend`. The isolated types commit is `7c02336`. The approved
 merge of main is `ad2c44a`. Commit `4448c2f` contains only the five UI lines
 needed to compile v0.5. No further shared contract or UI changes are required.

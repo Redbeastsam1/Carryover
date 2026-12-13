@@ -3,8 +3,9 @@
 A Rust 2021 workspace for a Minecraft mod updater and data migration app.
 Use `real-mods` for read-only checks of installed jars against Modrinth.
 RealEngine can plan and apply mod updates, list snapshots and undo changes.
-Real planning supports exactly `[Category::Mods]`. Other migrators remain stubs.
-See the [Stage 2 handoff](STAGE-2.md) for download limits and the
+Real plans can combine worlds, servers, options, mod configs, resource packs,
+shader packs, screenshots and mods in one snapshot. In-place updates remain
+mods-only. See the [Stage 3 handoff](STAGE-3.md) for rules and limits and the
 [Stage 1 handoff](STAGE-1.md) for snapshot storage.
 
 ## Run locally
@@ -73,8 +74,8 @@ commands can interleave, so keep each receiver with its request.
    Preserve the fingerprint supplied by PlanReady. The fingerprint helper is for trusted hand-built test plans.
    Execute rechecks filesystem state and aborts if backup fails.
 4. Back up, execute selected copies, then verify. Progress is per action.
-   CopyAs preserves the original. Only explicit in-place mod updates may
-   retire the old destination jar after the verified replacement is live.
+   CopyAs preserves the original. A paired retirement can remove a backed-up
+   destination jar only after its replacement is live and verified.
 5. Read Report for completed IDs and the snapshot ID. RealEngine emits Error after
    a report with failures. ListSnapshots returns persistent summaries.
    Undo restores unchanged files and reports conflicts. MockEngine simulates recovery.
@@ -95,7 +96,7 @@ Completed and Error are terminal. Keep draining the same receiver after Report.
 | Explicit Undo cancellation | Started → Undo → P* through current action → Verify → Report → Error(cancelled) |
 | Cancel command | Completed for an active ID, Error for an unknown ID |
 | DeleteSnapshot | Completed on removal, Error on refusal or failure |
-| Real mod plan | Warning* → PlanReady → Completed, or Error |
+| Real plan | Warning* → PlanReady → Completed, or Error |
 | Cancellation by receiver drop | Any observed prefix → receiver dropped. No further events can be received |
 | Invalid plan or ordinary preflight refusal | Started → Error |
 | GameRunning refusal on execute or undo | Started → Warning(GameRunning) → Error |
@@ -171,7 +172,7 @@ available through the engine API even when there is no CLI or UI control.
   An explicit `target_version` overrides the destination version for mod
   checks and downgrade warnings. The mock treats servers and options in
   existing destinations as conflicts. Choose Overwrite, Skip or KeepBoth.
-  KeepBoth chooses a distinct destination. Downloads keep their Download kind.
+  KeepBoth chooses a distinct destination for non-mod data. Mod jars use backed-up replacement instead.
 - `Download` carries a project ID, version ID, SHA and URL. Mock values are
   placeholders. `WriteFile` carries bytes. Delete is destination-only.
   Real execution supports both file operations. The mock never deletes, writes, downloads or probes running games.
