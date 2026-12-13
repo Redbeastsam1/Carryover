@@ -126,6 +126,13 @@ async fn stages_results_and_conflicted_undo() {
     assert!(action.selected);
     assert!(!plan.fingerprint.is_empty());
     assert!(!f.store.exists());
+    let mut empty = p.request.clone();
+    empty.include.clear();
+    assert!(
+        matches!(f.events(EngineCommand::Plan(empty)).await.as_slice(),
+            [Event::Error(EngineError::Failed(reason))] if reason.contains("select at least one migration category"))
+    );
+    assert!(!f.store.exists());
     let mut tampered = p.clone();
     tampered.actions[0].destination = "../escaped".into();
     assert_eq!(
