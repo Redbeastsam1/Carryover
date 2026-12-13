@@ -15,7 +15,7 @@ cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test
 
 - Use `cargo run -p carryover-cli -- instances` for the CLI smoke test. The binary is still `carryover`.
 - Preserve the plan fingerprint, request, warnings, action order and IDs through review. Only toggle selection on non-Skip actions. Reject stale plans before backup.
-- Apply mod changes through Plan and Execute. CopyAs preserves the original. Delete can only target a backed-up destination. Never delete source files.
+- Apply mod changes through Plan and Execute. CopyAs preserves the original. Delete can only target a backed-up destination. Never delete migration sources. In-place updates can retire only the paired, backed-up destination jar after the download verifies.
 - Check for receiver closure at action boundaries. Respect continue_on_error and inspect Report.failed even after Completed.
 - Keep settings and API keys out of logs, fixtures with real credentials and version control.
 
@@ -25,7 +25,8 @@ cargo fmt && cargo clippy --workspace --all-targets -- -D warnings && cargo test
 - Keep the download URL, version ID, filename and SHA-512 together from the same target build and primary file. Never substitute a secondary file.
 
 - Run Execute and Undo checks only in temporary fixtures, including a separate temporary snapshot store. Never test writes against a live instance or the user's app data.
-- Keep action paths relative to registered disjoint roots. Skip nested links with SymlinkSkipped and keep session locks local. Preserve reviewed fingerprints and report actual CopyAs paths in resolved_destinations.
+- Keep action paths relative to registered disjoint roots except for the restricted in-place mod mode. Skip nested links with SymlinkSkipped and keep session locks local. Preserve reviewed fingerprints and report actual CopyAs paths in resolved_destinations.
 - Treat can_undo as a hint. Recheck hashes before restoration and preserve external edits. Never auto-delete snapshots. Keep the [Stage 1 safety matrix](STAGE-1.md) current.
 - Emit Started first on Execute and Undo. Keep the original receiver open for Cancel, Report and the terminal event. Preserve cumulative bytes_done and structured failure kinds.
 - Delete only a validated snapshot directory. Require explicit confirmation for force. Preserve pending recovery data by default.
+- Real planning supports exactly [Mods]. Keep CDN checks, byte limits, verification and backup order intact. Use fake HTTP and temporary game and snapshot roots for tests. See [Stage 2](STAGE-2.md).

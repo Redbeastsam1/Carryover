@@ -2,9 +2,10 @@
 
 A Rust 2021 workspace for a Minecraft mod updater and data migration app.
 Use `real-mods` for read-only checks of installed jars against Modrinth.
-RealEngine can execute hand-built plans, list snapshots and undo changes.
-Real plan generation, migrators and mod downloads remain out of scope.
-See the [Stage 1 handoff](STAGE-1.md) before using the filesystem API.
+RealEngine can plan and apply mod updates, list snapshots and undo changes.
+Real planning supports exactly `[Category::Mods]`. Other migrators remain stubs.
+See the [Stage 2 handoff](STAGE-2.md) for download limits and the
+[Stage 1 handoff](STAGE-1.md) for snapshot storage.
 
 ## Run locally
 
@@ -63,17 +64,17 @@ immediately. Drain it asynchronously until Completed or Error. Independent
 commands can interleave, so keep each receiver with its request.
 
 1. Detect instances and inspect mods. Choose source, destination and categories.
-2. In MockEngine, submit Plan(PlanRequest). The dry run emits warnings and a PlanReady
+2. Submit Plan(PlanRequest). The dry run emits warnings and a PlanReady
    containing those same warnings for review. Display each warning once.
-   Downgrades are flagged using known Minecraft data versions.
+   The mock flags downgrades using known Minecraft data versions.
 3. Keep action order and IDs intact. Toggle only selected on non-Skip actions.
    Submit `Execute { plan, continue_on_error }`. The mock rebuilds the fixture plan
    and rejects mismatches before backup. For RealEngine, use existing registered roots and relative action paths.
-   Set `plan.fingerprint = engine.fingerprint(&plan)?` before review.
+   Preserve the fingerprint supplied by PlanReady. The fingerprint helper is for trusted hand-built test plans.
    Execute rechecks filesystem state and aborts if backup fails.
 4. Back up, execute selected copies, then verify. Progress is per action.
-   CopyAs means copying under a new destination name. Never move or remove
-   the source. Overwrites require a recoverable destination snapshot.
+   CopyAs preserves the original. Only explicit in-place mod updates may
+   retire the old destination jar after the verified replacement is live.
 5. Read Report for completed IDs and the snapshot ID. RealEngine emits Error after
    a report with failures. ListSnapshots returns persistent summaries.
    Undo restores unchanged files and reports conflicts. MockEngine simulates recovery.
@@ -90,6 +91,11 @@ Completed and Error are terminal. Keep draining the same receiver after Report.
 | Execute succeeds | Started → W* → Backup → Execute → P* → Verify → Report → Completed |
 | Action fails, continue_on_error true | Started → W* → Backup → Execute → P* including later attempts → Verify → Report → Error |
 | Action fails, continue_on_error false | Started → W* → Backup → Execute → P* through first failure → Verify → Report → Error |
+| Explicit Execute cancellation | Started → W* → Backup → Execute → P* through current action → Verify → Report → Error(cancelled) |
+| Explicit Undo cancellation | Started → Undo → P* through current action → Verify → Report → Error(cancelled) |
+| Cancel command | Completed for an active ID, Error for an unknown ID |
+| DeleteSnapshot | Completed on removal, Error on refusal or failure |
+| Real mod plan | Warning* → PlanReady → Completed, or Error |
 | Cancellation by receiver drop | Any observed prefix → receiver dropped. No further events can be received |
 | Invalid plan or ordinary preflight refusal | Started → Error |
 | GameRunning refusal on execute or undo | Started → Warning(GameRunning) → Error |
@@ -117,7 +123,7 @@ inspect Error even if that list is empty. An ID alone does not guarantee
 recoverability. Check ListSnapshots and can_undo before offering recovery.
 Fatal errors stop work regardless of continue_on_error. Final verification
 checks all applied records. Undo opens an existing snapshot and can fail before
-Undo starts (Error only) or terminate on a store error during Undo (Error after
+Undo starts (Started → Error) or terminate on a store error during Undo (Error after
 the progress so far). The guarantee covers runs that create a snapshot.
 
 During copies each streamed block emits byte progress. Intermediate records
@@ -148,8 +154,13 @@ available through the engine API even when there is no CLI or UI control.
   `Available` includes the target version, version ID, primary file name,
   download URL and SHA-512. `NoBuildForTarget` carries structured alternatives
   with project ID, title and optional URL. Live alternative discovery is out of scope.
-  Checking never installs anything. Include `Category::Mods` when planning
-  to preview a mock Sodium download for a supported Fabric or Quilt target.
+  Checking never installs anything. Real mod plans use the target loader
+  and version. For an in-place update set Existing to the source ID. For
+  NewInstance supply an existing dedicated directory through
+  `RealEngine::with_new_instance_parent`. Use that registration for undo too.
+  Required projects missing from the installed set yield MissingDependency.
+  Download URLs must use HTTPS on cdn.modrinth.com. The executor rejects
+  redirects and verifies size and SHA-512 before publication.
 - With `Category::Mods`, `PlanRequest.mod_selection` is optional. Null or
   missing means all eligible updates, and an empty array means none.
   Match both installed filename and project ID, for example
@@ -160,7 +171,7 @@ available through the engine API even when there is no CLI or UI control.
   An explicit `target_version` overrides the destination version for mod
   checks and downgrade warnings. The mock treats servers and options in
   existing destinations as conflicts. Choose Overwrite, Skip or KeepBoth.
-  KeepBoth emits CopyAs with a distinct destination.
+  KeepBoth chooses a distinct destination. Downloads keep their Download kind.
 - `Download` carries a project ID, version ID, SHA and URL. Mock values are
   placeholders. `WriteFile` carries bytes. Delete is destination-only.
   Real execution supports both file operations. The mock never deletes, writes, downloads or probes running games.
@@ -168,7 +179,7 @@ available through the engine API even when there is no CLI or UI control.
   rebuilds the canonical preview, including the request and instance data,
   and validates it before backup. A mismatch returns InvalidPlan. The mock
   fingerprint is local to the build and is unsuitable for authentication.
-- Drop the event receiver to cancel. Real execution rolls back the unfinished action.
+- Use Cancel to retain the report. Dropping the event receiver also cancels. Real execution rolls back the unfinished action.
   Mock execution stops at the next action boundary. The dropped receiver
   cannot deliver a report or terminal event.
 - By default execution stops on the first failed action. Use

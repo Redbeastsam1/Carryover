@@ -1,5 +1,7 @@
 # Stage 1 handoff • feat/backend
 
+> Historical handoff. See [Stage 2](STAGE-2.md) for v0.5 events, real mod planning and downloads.
+
 ## Scope and contract
 
 RealEngine accepts Execute, ListSnapshots and Undo through Engine::submit.

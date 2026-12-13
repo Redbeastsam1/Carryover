@@ -1,5 +1,7 @@
 # Carryover backend handoff
 
+> Historical handoff. See [Stage 2](STAGE-2.md) for v0.5 events, real mod planning and downloads.
+
 > Historical v0.3 note. The [Stage 1 handoff](STAGE-1.md) covers the approved v0.4.0 changes and filesystem implementation.
 
 **Branch** `feat/backend` · **Implementation through** `9b249bd` · **Shared contract** `carryover-types 0.3.0`
