@@ -139,6 +139,8 @@ export component ReviewScreen inherits Rectangle {
     in property <string> size;
     in property <int> replacements;
     in property <bool> has-worlds;
+    in property <bool> has-xaero;
+    in property <bool> has-schematics;
     in property <bool> inplace-mods;
     in property <string> confirm-summary;
     in property <bool> busy;
@@ -163,6 +165,24 @@ export component ReviewScreen inherits Rectangle {
                 text: "Edit migration";
                 enabled: !root.busy && !root.confirming;
                 clicked => { root.edit-migration(); }
+            }
+        }
+        if root.has-xaero || root.has-schematics: SurfaceCard {
+            VerticalLayout {
+                spacing: Metrics.space-xs;
+                padding: Metrics.space-md;
+                if root.has-xaero: Text {
+                    text: "After migrating, open the map in the game and check your waypoints. Undo is available in Backups.";
+                    color: Theme.text;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                if root.has-schematics: Text {
+                    text: "Schematics are copied as they are and never converted.";
+                    color: Theme.text;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
             }
         }
         ScrollView {

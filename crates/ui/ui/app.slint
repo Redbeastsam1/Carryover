@@ -113,6 +113,8 @@ export component MainWindow inherits Window {
     in property <int> review-count;
     in property <int> replacements;
     in property <bool> review-has-worlds;
+    in property <bool> review-has-xaero;
+    in property <bool> review-has-schematics;
     in property <bool> review-inplace-mods;
     in property <string> review-confirm-summary;
     in property <string> review-size;
@@ -456,6 +458,8 @@ export component MainWindow inherits Window {
                     route: root.review-route;
                     replacements: root.replacements;
                     has-worlds: root.review-has-worlds;
+                    has-xaero: root.review-has-xaero;
+                    has-schematics: root.review-has-schematics;
                     inplace-mods: root.review-inplace-mods;
                     confirm-summary: root.review-confirm-summary;
                     busy: root.planning || root.executing;

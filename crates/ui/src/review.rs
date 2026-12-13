@@ -20,6 +20,8 @@ pub struct Review {
     pub has_worlds: bool,
     pub inplace_mods: bool,
     pub confirm_summary: String,
+    pub has_xaero: bool,
+    pub has_schematics: bool,
 }
 
 pub fn size(bytes: u128) -> String {
@@ -52,7 +54,10 @@ fn category(c: Category) -> &'static str {
         .map_or("Other", |entry| entry.1)
 }
 
-fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
+// The engine emits up to this many named entries and a category-only warning for overflow.
+const COMPATIBILITY_WARNING_CAP: usize = 50;
+
+fn warning(w: &Warning, plan: &Plan, stream: &[Warning]) -> ReviewWarning {
     #[allow(unreachable_patterns)] // Keep future contract additions visible until their copy is reviewed.
     let (text, urgent) = match w {
         Warning::SymlinkSkipped { relative_path, .. } => (
@@ -79,6 +84,11 @@ fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
         }
         Warning::ReviewCompatibility { category: c, entry } => {
             let cat = category(*c);
+            let at_entry_cap = |warnings: &[Warning]| {
+                warnings.iter().filter(|w| matches!(
+                    w, Warning::ReviewCompatibility { category, entry: Some(_) } if category == c
+                )).take(COMPATIBILITY_WARNING_CAP).count() == COMPATIBILITY_WARNING_CAP
+            };
             let text = match entry.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(name) if *c == Category::Worlds => format!(
                     "World \"{name}\": check compatibility with the destination Minecraft version."
@@ -86,8 +96,14 @@ fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
                 Some(name) if *c == Category::ModConfigs => format!(
                     "Config \"{name}\": check manually for compatibility and mod ownership before continuing."
                 ),
+                Some(name) if *c == Category::Schematics => format!(
+                    "Schematic \"{name}\": check compatibility with the destination Minecraft version."
+                ),
                 Some(name) => format!(
                     "{cat} \"{name}\": check compatibility with the destination version and loader."
+                ),
+                None if at_entry_cap(&plan.warnings) || at_entry_cap(stream) => format!(
+                    "Check compatibility for the listed {cat} entries and others in this category. Up to {COMPATIBILITY_WARNING_CAP} entries are listed."
                 ),
                 None => format!(
                     "Check compatibility with the destination version and loader for {cat}."
@@ -214,7 +230,7 @@ pub fn build(
         .iter()
         .chain(stream)
         .filter(|w| seen.insert(*w))
-        .map(|w| warning(w, plan))
+        .map(|w| warning(w, plan, stream))
         .collect();
     let mut actions = Vec::new();
     let mut count = 0;
@@ -372,6 +388,8 @@ pub fn build(
         has_worlds,
         inplace_mods,
         confirm_summary,
+        has_xaero: plan.request.include.contains(&Category::Xaero),
+        has_schematics: plan.request.include.contains(&Category::Schematics),
         route: format!("{} → {to}", name(&plan.request.from)),
     }
 }
@@ -390,6 +408,8 @@ pub fn apply(ui: &MainWindow, view: Option<Box<Review>>) {
         ui.set_replacements(v.replacements);
         ui.set_review_has_worlds(v.has_worlds);
         ui.set_review_inplace_mods(v.inplace_mods);
+        ui.set_review_has_xaero(v.has_xaero);
+        ui.set_review_has_schematics(v.has_schematics);
         ui.set_review_confirm_summary(v.confirm_summary.into());
     }
 }
