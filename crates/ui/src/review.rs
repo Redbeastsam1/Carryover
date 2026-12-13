@@ -16,6 +16,9 @@ pub struct Review {
     pub count: i32,
     pub size: String,
     pub replacements: i32,
+    pub has_worlds: bool,
+    pub inplace_mods: bool,
+    pub confirm_summary: String,
 }
 
 pub fn size(bytes: u128) -> String {
@@ -62,7 +65,7 @@ fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
         ),
         Warning::Downgrade { from, to } => (
             format!(
-                "Moving from Minecraft {} to {} may damage newer worlds. Check compatibility before continuing.",
+                "Downgrading from Minecraft {} to {} moves to an older version. Worlds may become corrupt or lose newer blocks and items, and older mods or options may fail to load.",
                 from.release, to.release
             ),
             true,
@@ -73,10 +76,24 @@ fn warning(w: &Warning, plan: &Plan) -> ReviewWarning {
                 .unwrap_or_else(|| action_id.clone());
             (format!("{file} already exists in the destination. Check the action below."), false)
         }
-        Warning::ReviewCompatibility { category: c, .. } => (
-            format!("Check compatibility with the destination version and loader for {}.", category(*c)),
-            false,
-        ),
+        Warning::ReviewCompatibility { category: c, entry } => {
+            let cat = category(*c);
+            let text = match entry.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(name) if *c == Category::Worlds => format!(
+                    "World \"{name}\": check compatibility with the destination Minecraft version."
+                ),
+                Some(name) if *c == Category::ModConfigs => format!(
+                    "Config \"{name}\": check manually for compatibility and mod ownership before continuing."
+                ),
+                Some(name) => format!(
+                    "{cat} \"{name}\": check compatibility with the destination version and loader."
+                ),
+                None => format!(
+                    "Check compatibility with the destination version and loader for {cat}."
+                ),
+            };
+            (text, false)
+        }
         _ => (
             "The engine flagged another migration risk. Review the plan before continuing.".into(),
             true,
@@ -104,33 +121,50 @@ pub fn valid(plan: &Plan) -> bool {
     {
         return false;
     }
-    let mut actions = plan.actions.iter();
+    let mut actions = plan.actions.iter().peekable();
     while let Some(a) = actions.next() {
         if a.kind == ActionKind::Delete {
             return false;
         }
-        if !inplace(plan) {
-            continue;
-        }
-        if a.category != Category::Mods {
-            return false;
-        }
-        match a.kind {
-            ActionKind::Skip => continue,
-            ActionKind::Download { .. }
-                if a.source.file_name().is_some() && a.destination.file_name().is_some() => {}
-            _ => return false,
-        }
-        if a.source.as_os_str() != a.destination.as_os_str()
-            && !actions.next().is_some_and(|d| {
-                d.kind == ActionKind::Delete
-                    && d.category == Category::Mods
-                    && d.source.as_os_str().is_empty()
-                    && d.destination.as_os_str() == a.source.as_os_str()
-                    && d.selected == a.selected
-            })
+        if inplace(plan) {
+            if a.category != Category::Mods {
+                return false;
+            }
+            match a.kind {
+                ActionKind::Skip => continue,
+                ActionKind::Download { .. }
+                    if a.source.file_name().is_some() && a.destination.file_name().is_some() => {}
+                _ => return false,
+            }
+            if a.source.as_os_str() != a.destination.as_os_str()
+                && !actions.next().is_some_and(|d| {
+                    d.kind == ActionKind::Delete
+                        && d.category == Category::Mods
+                        && d.source.as_os_str().is_empty()
+                        && d.destination.as_os_str() == a.source.as_os_str()
+                        && d.selected == a.selected
+                })
+            {
+                return false;
+            }
+        } else if a.category == Category::Mods
+            && matches!(a.kind, ActionKind::Copy | ActionKind::Download { .. })
         {
-            return false;
+            if let Some(d) = actions.peek().copied() {
+                if d.kind == ActionKind::Delete {
+                    actions.next();
+                    let valid_pair = d.category == Category::Mods
+                        && d.source.as_os_str().is_empty()
+                        && d.destination.file_name().is_some()
+                        && d.selected == a.selected
+                        && a.id
+                            .strip_prefix("mod:")
+                            .is_some_and(|name| d.id == format!("retire:{name}"));
+                    if !valid_pair {
+                        return false;
+                    }
+                }
+            }
         }
     }
     true
@@ -185,6 +219,9 @@ pub fn build(
     let mut count = 0;
     let mut bytes = 0u128;
     let mut replacements = 0;
+    let mut has_worlds = false;
+    let mut selected_categories = Vec::new();
+    let inplace_mods = inplace(plan);
     // Group only the projection. Execute receives the original engine order.
     let mut groups = HashSet::new();
     for c in plan
@@ -193,10 +230,26 @@ pub fn build(
         .map(|a| a.category)
         .filter(|c| groups.insert(*c))
     {
-        for (index, a) in plan.actions.iter().filter(|a| a.category == c).enumerate() {
-            if inplace(plan) && a.kind == ActionKind::Delete {
+        let cat_actions: Vec<&carryover_types::Action> =
+            plan.actions.iter().filter(|a| a.category == c).collect();
+        let mut emitted = 0usize;
+        for (index, a) in cat_actions.iter().enumerate() {
+            if c == Category::Mods
+                && a.kind == ActionKind::Delete
+                && (inplace_mods
+                    || (index > 0
+                        && matches!(
+                            cat_actions[index - 1].kind,
+                            ActionKind::Copy | ActionKind::Download { .. }
+                        )))
+            {
                 continue;
             }
+            let has_paired_retire = c == Category::Mods
+                && matches!(a.kind, ActionKind::Copy | ActionKind::Download { .. })
+                && cat_actions
+                    .get(index + 1)
+                    .is_some_and(|next| next.kind == ActionKind::Delete);
             let title = if let ActionKind::Download {
                 project_id,
                 version_id,
@@ -229,17 +282,34 @@ pub fn build(
                 ActionKind::Delete => "Delete",
                 ActionKind::WriteFile { .. } => "WriteFile",
             };
-            let replaces = (inplace(plan) && matches!(a.kind, ActionKind::Download { .. }))
+            let replaces = (inplace_mods && matches!(a.kind, ActionKind::Download { .. }))
+                || has_paired_retire
                 || matches!(a.kind, ActionKind::Overwrite | ActionKind::Delete);
             if a.selected {
                 count += 1;
                 bytes += u128::from(a.size_bytes);
                 replacements += i32::from(replaces);
+                if c == Category::Worlds {
+                    has_worlds = true;
+                }
+                let cat_label = category(c);
+                if !selected_categories.contains(&cat_label) {
+                    selected_categories.push(cat_label);
+                }
             }
+            let (badge_text, badge_tooltip) = if c == Category::ModConfigs {
+                (
+                    "check manually".to_owned(),
+                    "Mod config ownership is guessed by matching mod IDs against top-level config names. Custom or shared config names may be ambiguous — check manually before continuing."
+                        .to_owned(),
+                )
+            } else {
+                (String::new(), String::new())
+            };
             actions.push(ReviewAction {
                 group: if let Some(title) = title {
                     title.into()
-                } else if index == 0 {
+                } else if emitted == 0 {
                     category(c).into()
                 } else {
                     Default::default()
@@ -252,16 +322,55 @@ pub fn build(
                 source: path(&a.source).into(),
                 destination: path(&a.destination).into(),
                 size: size(a.size_bytes.into()).into(),
+                badge_text: badge_text.into(),
+                badge_tooltip: badge_tooltip.into(),
+                prominent_size: c == Category::Worlds || a.size_bytes >= 10_000_000,
             });
+            emitted += 1;
         }
     }
+    let total_size = size(bytes);
+    let action_noun = if count == 1 { "action" } else { "actions" };
+    let confirm_summary = if inplace_mods {
+        let mod_noun = if count == 1 { "mod" } else { "mods" };
+        let file_noun = if count == 1 { "file" } else { "files" };
+        format!(
+            "Carryover will download {count} {file_noun} from Modrinth ({total_size}) and replace {count} {mod_noun}. Old files are backed up first and can be restored with Undo."
+        )
+    } else {
+        let cat_summary = if selected_categories.is_empty() {
+            "selected categories".to_owned()
+        } else {
+            selected_categories.join(", ")
+        };
+        let mut summary = format!(
+            "Carryover will run {count} {action_noun} ({total_size}) for {cat_summary}."
+        );
+        if replacements > 0 {
+            let replace_noun = if replacements == 1 {
+                "1 existing file will be replaced."
+            } else {
+                "Existing conflicting files will be replaced."
+            };
+            summary.push(' ');
+            summary.push_str(replace_noun);
+        }
+        if matches!(plan.request.to, Destination::NewInstance { .. }) {
+            summary.push_str(" The new destination folder will be created.");
+        }
+        summary.push_str(" Old files are backed up first and can be restored with Undo.");
+        summary
+    };
     Review {
         root: String::new(),
         actions,
         warnings,
         count,
-        size: size(bytes),
+        size: total_size,
         replacements,
+        has_worlds,
+        inplace_mods,
+        confirm_summary,
         route: format!("{} → {to}", name(&plan.request.from)),
     }
 }
@@ -277,6 +386,9 @@ pub fn apply(ui: &MainWindow, view: Option<Box<Review>>) {
         ui.set_review_size(v.size.into());
         ui.set_review_route(v.route.into());
         ui.set_replacements(v.replacements);
+        ui.set_review_has_worlds(v.has_worlds);
+        ui.set_review_inplace_mods(v.inplace_mods);
+        ui.set_review_confirm_summary(v.confirm_summary.into());
     }
 }
 

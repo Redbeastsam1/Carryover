@@ -93,6 +93,9 @@ export component MainWindow inherits Window {
     in property <[ReviewWarning]> review-warnings;
     in property <int> review-count;
     in property <int> replacements;
+    in property <bool> review-has-worlds;
+    in property <bool> review-inplace-mods;
+    in property <string> review-confirm-summary;
     in property <string> review-size;
     in property <string> review-route;
     callback toggle-action(string);
@@ -410,6 +413,9 @@ export component MainWindow inherits Window {
                     size: root.review-size;
                     route: root.review-route;
                     replacements: root.replacements;
+                    has-worlds: root.review-has-worlds;
+                    inplace-mods: root.review-inplace-mods;
+                    confirm-summary: root.review-confirm-summary;
                     busy: root.planning || root.executing;
                     toggle-action(id) => { root.toggle-action(id); }
                     edit-migration => { root.edit-migration(); }
