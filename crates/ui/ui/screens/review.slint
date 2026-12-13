@@ -77,15 +77,15 @@ export component ReviewScreen inherits Rectangle {
     in property <bool> busy;
     callback toggle-action(string);
     callback edit-migration();
-    callback execute-plan(bool);
-    private property <bool> confirming: false;
+    in property <string> run-path; callback execute-plan(bool,bool);
+    in-out property <bool> confirming: false;
 
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
             title: "Plan review";
-            badge-text: "Demo data";
+            badge-text: root.run-path == "" ? "Demo data" : "My folders";
             subtitle: root.route;
             AppButton {
                 text: "Edit migration";
@@ -141,7 +141,7 @@ export component ReviewScreen inherits Rectangle {
                 }
                 keep-going := CheckBox { text: "Continue on error"; }
                 AppButton {
-                    text: "Run migration";
+                    text: root.run-path == "" || root.replacements == 0 ? "Run migration" : "Run updates";
                     primary: true;
                     enabled: root.count > 0 && !root.busy;
                     clicked => { root.confirming = true; }
@@ -162,27 +162,33 @@ export component ReviewScreen inherits Rectangle {
                 padding: Metrics.space-xl;
                 spacing: Metrics.space-lg;
                 Text {
-                    text: "Run migration?";
+                    text: root.run-path == "" || root.replacements == 0 ? "Run migration?" : "Update mods?";
                     font-size: Metrics.font-section-title;
                     font-weight: Metrics.weight-semibold;
                     color: Theme.text;
                 }
                 Text {
-                    text: root.count + (root.count == 1 ? " action, " : " actions, ") + root.size + ". A backup is made first. Original files are never deleted.";
+                    text: root.run-path != "" && root.replacements > 0
+                        ? (root.count == 1
+                            ? "Carryover will download 1 file from Modrinth and replace 1 mod. Old files are backed up first and can be restored with Undo."
+                            : "Carryover will download " + root.count + " files from Modrinth and replace " + root.count + " mods. Old files are backed up first and can be restored with Undo.")
+                        : root.count + (root.count == 1 ? " action, " : " actions, ") + root.size + ". A backup is made first. Original files are never deleted.";
                     font-size: Metrics.font-body;
                     color: Theme.text;
                     wrap: word-wrap;
                 }
+                if root.run-path != "": Text { text: root.run-path; wrap: char-wrap; color: Theme.text; font-size: Metrics.font-body; }
+                closed := CheckBox { visible: root.run-path != ""; text: "I have closed Minecraft"; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: Metrics.space-sm;
                     AppButton { text: "Cancel"; clicked => { root.confirming = false; } }
                     AppButton {
-                        text: "Continue";
+                        text: "Continue"; enabled: root.run-path == "" || closed.checked;
                         primary: true;
                         clicked => {
                             root.confirming = false;
-                            root.execute-plan(keep-going.checked);
+                            root.execute-plan(keep-going.checked,closed.checked);
                         }
                     }
                 }

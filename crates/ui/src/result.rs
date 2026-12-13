@@ -6,17 +6,10 @@ fn basename(path: &Path) -> String {
     review::path(path.file_name().map(Path::new).unwrap_or(path))
 }
 
-// v0.4 embeds the undo conflict in the failure reason, after the affected path.
-fn modified(reason: &str) -> bool {
-    let lower = reason.to_ascii_lowercase();
-    lower.contains("conflict: file changed since execution")
-        || lower.ends_with("directory changed")
-        || lower.contains("modified since")
-        || lower.contains("changed since the run")
-}
-
 pub fn build(run: &Run, report: Option<&Report>, message: &str) -> ReportView {
     let mut view = ReportView {
+        duplicate: run.mod_update
+            && (run.cancelled || report.is_some_and(|r| !r.failed.is_empty())),
         undo: run.undo,
         outcome: message.into(),
         ..Default::default()
@@ -40,7 +33,7 @@ pub fn build(run: &Run, report: Option<&Report>, message: &str) -> ReportView {
     let mut failures = Vec::new();
     for f in &report.failed {
         let line = format!("{} — {}", label(&f.action_id), f.reason);
-        if run.undo && modified(&f.reason) {
+        if run.undo && f.kind == carryover_types::FailureKind::UndoConflict {
             conflicts.push(line);
         } else {
             failures.push(line);
@@ -79,7 +72,7 @@ mod tests {
             completed: vec!["a".into()],
             failed: vec![
                 FailedAction {
-                    kind: Default::default(),
+                    kind: carryover_types::FailureKind::UndoConflict,
                     action_id: "b".into(),
                     reason: "options.txt: conflict: file changed since execution".into(),
                 },

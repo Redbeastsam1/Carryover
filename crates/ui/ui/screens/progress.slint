@@ -4,6 +4,7 @@ import { Metrics, Theme } from "../theme.slint";
 import { RunView } from "../types.slint";
 
 export component ProgressScreen inherits Rectangle {
+    in property <bool> real;
     in property <RunView> run;
     in property <bool> active;
     callback cancel();
@@ -13,10 +14,10 @@ export component ProgressScreen inherits Rectangle {
         spacing: Metrics.space-lg;
         PageHeader {
             title: "Progress";
-            badge-text: "Demo data";
+            badge-text: root.real ? "My folders" : "Demo data";
             subtitle: root.active ? "You can visit other screens while this runs." : "Last operation";
             if root.active: AppButton {
-                text: "Cancel";
+                text: root.run.cancelling ? "Stopping…" : "Cancel"; enabled: !root.run.cancelling;
                 clicked => { root.confirming = true; }
             }
         }

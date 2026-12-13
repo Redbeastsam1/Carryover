@@ -61,7 +61,14 @@ export component MainWindow inherits Window {
     in property <[string]> sources;
     in property <[string]> destinations;
     in property <[CategoryItem]> categories;
+    in property <bool> includes-mods;
     in property <int> category-count;
+    in-out property <int> migrate-source-index: 0;
+    in-out property <string> migrate-target-version;
+    in-out property <string> migrate-instance-version;
+    in property <string> parent-path;
+    in property <bool> parent-ready;
+    callback choose-parent();
     in property <bool> real-planning-available;
     in property <bool> planning;
     in property <[SnapshotRow]> snapshots;
@@ -70,7 +77,12 @@ export component MainWindow inherits Window {
     callback refresh-snapshots();
     in property <ReportView> result;
     private property <string> undo-id;
-    callback undo(string);
+    in property <bool> recoverable;
+    in property <string> protected-id;
+    private property <string> delete-id;
+    private property <bool> irreversible;
+    callback delete-backup(string,bool);
+    callback undo(string,bool);
     in property <RunView> run-view;
     callback cancel-run();
     in property <bool> executing;
@@ -83,7 +95,7 @@ export component MainWindow inherits Window {
     in property <string> review-route;
     callback toggle-action(string);
     callback edit-migration();
-    callback execute-plan(bool);
+    in-out property <bool> confirm-run; in property <string> run-path; callback execute-plan(bool,bool);
     callback toggle-category(int);
     callback create-plan(MigrationDraft);
 
@@ -146,6 +158,10 @@ export component MainWindow inherits Window {
     callback cancel-hash-notice();
     callback select-all-updatable();
     callback select-no-mods();
+    in property<bool> can-update;
+    in property<bool> mods-target-differs;
+    callback update-selected();
+    callback migrate-mods();
     callback toggle-mod(string);
 
     HorizontalLayout {
@@ -338,16 +354,26 @@ export component MainWindow inherits Window {
                     cancel-hash-notice => { root.cancel-hash-notice(); }
                     select-all-updatable => { root.select-all-updatable(); }
                     select-no-mods => { root.select-no-mods(); }
+                    real: root.data-source == DataSource.my-folders;
+                    can-update: root.can-update && !root.planning && !root.executing && !root.reviewing;
+                    target-differs: root.mods-target-differs;
+                    update-selected => {root.update-selected();}
+                    migrate-mods => { root.migrate-mods(); }
                     toggle-mod(id) => { root.toggle-mod(id); }
                 }
 
                 MigrateScreen {
                     visible: root.current-screen == Screen.migrate && !root.reviewing;
-                    available: root.data-source == DataSource.demo || root.real-planning-available;
+                    real: root.data-source == DataSource.my-folders;
+                    available: root.data-source == DataSource.demo || root.real-planning-available || root.parent-ready;
                     instances: root.instances;
                     sources: root.sources;
                     destinations: root.destinations;
+                    source-index <=> root.migrate-source-index;
+                    target-text <=> root.migrate-target-version;
+                    instance-version <=> root.migrate-instance-version;
                     categories: root.categories;
+                    includes-mods: root.includes-mods;
                     category-count: root.category-count;
                     busy: root.planning;
                     executing: root.executing;
@@ -357,7 +383,7 @@ export component MainWindow inherits Window {
                     height: 100%;
                 }
 
-                if root.current-screen == Screen.migrate && root.reviewing && root.data-source == DataSource.demo: ReviewScreen {
+                if root.current-screen == Screen.migrate && root.reviewing: ReviewScreen {
                     width: 100%;
                     height: 100%;
                     actions: root.review-actions;
@@ -369,10 +395,10 @@ export component MainWindow inherits Window {
                     busy: root.planning || root.executing;
                     toggle-action(id) => { root.toggle-action(id); }
                     edit-migration => { root.edit-migration(); }
-                    execute-plan(keep-going) => { root.execute-plan(keep-going); }
+                    confirming <=> root.confirm-run; run-path: root.run-path; execute-plan(keep-going, closed) => { root.execute-plan(keep-going,closed); }
                 }
 
-                if root.current-screen == Screen.progress && root.executing: ProgressScreen {
+                if root.current-screen == Screen.progress && root.executing: ProgressScreen { real: root.data-source == DataSource.my-folders;
                     width: 100%;
                     height: 100%;
                     run: root.run-view;
@@ -380,11 +406,11 @@ export component MainWindow inherits Window {
                     cancel => { root.cancel-run(); }
                 }
 
-                if root.current-screen == Screen.progress && !root.executing: ReportScreen {
+                if root.current-screen == Screen.progress && !root.executing: ReportScreen { real: root.data-source == DataSource.my-folders;
                     width: 100%;
                     height: 100%;
                     result: root.result;
-                    allow-undo: root.data-source == DataSource.demo && !root.planning;
+                    allow-undo: (root.data-source == DataSource.demo || (root.recoverable && !root.listing)) && !root.planning;
                     request-undo(id) => { root.undo-id = id; }
                     backups => { root.navigate(Screen.backups); }
                 }
@@ -394,6 +420,7 @@ export component MainWindow inherits Window {
                     demo: root.data-source == DataSource.demo;
                     loading: root.listing;
                     busy: root.executing || root.planning;
+                    request-delete(id) => { root.irreversible = root.protected-id == id; root.delete-id = id; }
                     refresh => { root.refresh-snapshots(); }
                     request-undo(id) => { root.undo-id = id; }
                     width: 100%;
@@ -406,6 +433,7 @@ export component MainWindow inherits Window {
                     data-source: root.data-source;
                     select-data-source(source) => { root.select-data-source(source); }
                     set-theme(index) => { root.set-theme(index); }
+                    parent-path: root.parent-path; choose-parent => { root.choose-parent(); }
                     request-reset => { root.reset-open = true; }
                 }
             }
@@ -626,11 +654,19 @@ export component MainWindow inherits Window {
         accepted => { root.reset-open = false; root.reset-settings(); }
     }
 
-    if root.undo-id != "" && root.data-source == DataSource.demo: ConfirmOverlay {
+    if root.delete-id != "": ConfirmOverlay {
+        title: root.irreversible ? "Permanently delete this backup?" : "Delete backup?";
+        message: root.irreversible ? "Deleting " + root.delete-id + " is irreversible. You will lose the ability to undo its remaining changes." : "Remove snapshot " + root.delete-id + "? Backups that still protect changes will be kept.";
+        accept-label: root.irreversible ? "Delete permanently" : "Delete backup";
+        dismissed => { root.delete-id = ""; }
+        accepted => { root.delete-backup(root.delete-id,root.irreversible); root.delete-id = ""; }
+    }
+    if root.undo-id != "": ConfirmOverlay {
+        require-closed: root.data-source == DataSource.my-folders;
         title: "Undo migration?";
         message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched.";
         accept-label: "Undo";
         dismissed => { root.undo-id = ""; }
-        accepted => { root.undo(root.undo-id); root.undo-id = ""; }
+        accepted(closed) => { root.undo(root.undo-id,closed); root.undo-id = ""; }
     }
 }

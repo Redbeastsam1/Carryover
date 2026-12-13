@@ -79,6 +79,7 @@ export struct ReviewWarning {
 }
 
 export struct RunView {
+    cancelling:bool,
     undo: bool,
     stage: string,
     current: string,
@@ -88,6 +89,7 @@ export struct RunView {
 }
 
 export struct ReportView {
+    duplicate: bool,
     undo: bool,
     received: bool,
     snapshot: string,

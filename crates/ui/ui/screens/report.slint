@@ -27,6 +27,7 @@ component ResultSection inherits SurfaceCard {
 }
 
 export component ReportScreen inherits Rectangle {
+    in property <bool> real;
     in property <ReportView> result;
     in property <bool> allow-undo;
     callback request-undo(string);
@@ -36,9 +37,14 @@ export component ReportScreen inherits Rectangle {
         spacing: Metrics.space-lg;
         PageHeader {
             title: root.result.undo ? "Undo report" : "Migration report";
-            badge-text: "Demo data";
+            badge-text: root.real ? "My folders" : "Demo data";
             subtitle: root.result.outcome;
             AppButton { text: "View backups"; clicked => { root.backups(); } }
+        }
+        if root.result.duplicate: ResultSection {
+            title: "Check for duplicate mods";
+            ink: Theme.warning;
+            lines: "Some mods may now exist in two versions, which can stop Minecraft from starting. Use Undo (recommended) or remove the older file.";
         }
         if root.result.received: HorizontalLayout {
             spacing: Metrics.space-md;
@@ -101,7 +107,7 @@ export component ReportScreen inherits Rectangle {
                     Text { text: root.result.snapshot == "" ? "No snapshot" : root.result.snapshot; color: Theme.text; font-size: Metrics.font-body; wrap: char-wrap; }
                 }
                 if root.allow-undo && !root.result.undo && root.result.snapshot != "": AppButton {
-                    text: "Undo";
+                    text: root.result.duplicate ? "Undo (recommended)" : "Undo";
                     clicked => { root.request-undo(root.result.snapshot); }
                 }
             }

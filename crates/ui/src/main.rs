@@ -38,7 +38,15 @@ impl UiSink for SlintUiSink {
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
             UiUpdate::Review(view) => review::apply(&ui, view),
-            UiUpdate::Result(view) => ui.set_result(*view),
+            UiUpdate::Parent(path, ready) => {
+                ui.set_parent_path(path.into());
+                ui.set_parent_ready(ready)
+            }
+            UiUpdate::Protected(id) => ui.set_protected_id(id.into()),
+            UiUpdate::Result(view) => {
+                ui.set_recoverable(false);
+                ui.set_result(*view)
+            }
             UiUpdate::Listing(id) => {
                 ui.set_snapshot_request(id.to_string().into());
                 ui.set_listing(true);
@@ -46,6 +54,10 @@ impl UiSink for SlintUiSink {
             UiUpdate::Snapshots(id, rows) => {
                 // Ignore an older listing if a refresh or data source switch overtook it.
                 if ui.get_snapshot_request().as_str() == id.to_string() {
+                    ui.set_recoverable(
+                        rows.iter()
+                            .any(|s| s.can_undo && s.id == ui.get_result().snapshot),
+                    );
                     ui.set_snapshots(ModelRc::new(VecModel::from(rows)));
                     ui.set_listing(false);
                 }
@@ -54,6 +66,10 @@ impl UiSink for SlintUiSink {
             UiUpdate::Executing(busy) => ui.set_executing(busy),
             UiUpdate::Planning(busy) => ui.set_planning(busy),
             UiUpdate::Mods(view) => apply_mods_view(&ui, view),
+            UiUpdate::MigratePrefill {
+                source_index,
+                target_version,
+            } => migration::prefill_mods(&ui, source_index, &target_version),
             UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
             UiUpdate::ConfirmMetadataDialog(view) => apply_confirm_metadata_dialog(&ui, view),
         });
@@ -140,6 +156,8 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_mods_summary_line(view.summary_line.into());
     ui.set_mods_hash_notice_open(view.hash_notice_open);
     ui.set_mods_selected_count(view.selected_count);
+    ui.set_can_update(view.can_update);
+    ui.set_mods_target_differs(view.target_differs);
     ui.set_mods_updatable_count(view.updatable_count);
 }
 
@@ -316,7 +334,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let list_worker = Arc::clone(&controller);
     window.on_refresh_snapshots(move || list_worker.send(ControllerCommand::RefreshSnapshots));
     let undo_worker = Arc::clone(&controller);
-    window.on_undo(move |id| undo_worker.send(ControllerCommand::Undo(id.to_string())));
+    window.on_undo(move |id, closed| {
+        undo_worker.send(ControllerCommand::Undo(id.to_string(), closed))
+    });
+    let delete = controller.clone();
+    window.on_delete_backup(move |id, force| {
+        delete.send(ControllerCommand::DeleteBackup(id.to_string(), force))
+    });
+    let picker = controller.clone();
+    window.on_choose_parent(move || picker.send(ControllerCommand::ChooseParent));
+    let updater = Arc::clone(&controller);
+    window.on_update_selected(move || updater.send(ControllerCommand::UpdateSelected));
+    let migrator = Arc::clone(&controller);
+    window.on_migrate_mods(move || migrator.send(ControllerCommand::MigrateModsToNewInstance));
     window.on_cancel_run(move || worker.send(ControllerCommand::CancelRun));
     review::connect(&window, Arc::clone(&controller));
     migration::connect(&window, Arc::clone(&controller));

@@ -93,6 +93,8 @@ pub struct ModsView {
     pub summary_line: String,
     pub hash_notice_open: bool,
     pub selected_count: i32,
+    pub can_update: bool,
+    pub target_differs: bool,
     pub updatable_count: i32,
 }
 
@@ -101,6 +103,8 @@ pub enum UiUpdate {
     Theme(i32),
     Notice(&'static str),
     Listing(OpId),
+    Parent(String, bool),
+    Protected(String),
     Snapshots(OpId, Vec<crate::SnapshotRow>),
     Planning(bool),
     Review(Option<Box<review::Review>>),
@@ -112,6 +116,10 @@ pub enum UiUpdate {
     Error(Option<String>),
     Instances(InstancesView),
     Mods(ModsView),
+    MigratePrefill {
+        source_index: i32,
+        target_version: String,
+    },
     AddFolderDialog(AddFolderDialogView),
     ConfirmMetadataDialog(ConfirmMetadataDialogView),
 }
@@ -127,16 +135,18 @@ pub enum ControllerCommand {
     Plan(MigrationDraft, Vec<Category>),
     EditMigration,
     ToggleAction(String),
-    Execute(bool),
+    Execute(bool, bool),
     RefreshSnapshots,
     CancelRun,
-    Undo(String),
+    Undo(String, bool),
+    DeleteBackup(String, bool),
     Navigate(Screen),
     SelectDataSource(DataSource),
     DismissError,
     LoadInstances,
     CancelInstancesLoad,
     SelectInstance(InstanceId),
+    ChooseParent,
     BeginAddFolder,
     #[allow(dead_code)]
     PickedFolder(Option<PathBuf>),
@@ -161,11 +171,15 @@ pub enum ControllerCommand {
     CancelModrinthHashNotice,
     SelectAllUpdatableMods,
     SelectNoMods,
+    UpdateSelected,
+    MigrateModsToNewInstance,
     ToggleMod(String),
 }
 
 #[derive(Debug, Clone)]
 enum OpKind {
+    Delete(String, bool),
+    Cancel,
     Snapshots,
     Execute,
     Plan,
@@ -190,12 +204,16 @@ struct WorkerState {
     sink: Arc<dyn UiSink>,
     active_receivers: HashMap<OpId, ActiveOperation>,
     planning: Option<OpId>,
+    requested: Option<carryover_types::PlanRequest>,
     plan: Option<Plan>,
+    review_mods: Vec<ModInfo>,
     plan_warnings: Vec<Warning>,
     executing: Option<OpId>,
+    run_engine: Option<Arc<dyn Engine>>,
     run: Run,
     report: Option<Report>,
     listing: Option<OpId>,
+    protected: Option<String>,
     snapshots: Vec<SnapshotInfo>,
     next_op_id: OpId,
     round_robin: usize,
@@ -212,6 +230,8 @@ struct WorkerState {
     removed_instance_ids: HashSet<InstanceId>,
     pending_add_folder: Option<PathBuf>,
     pending_confirm_instance: Option<InstanceId>,
+    new_parent: Option<PathBuf>,
+    picking_parent: bool,
     folder_picker_open: bool,
     latest_discovery_op: Option<OpId>,
     instances: Vec<Instance>,
@@ -251,12 +271,16 @@ impl WorkerState {
             sink,
             active_receivers: HashMap::new(),
             planning: None,
+            requested: None,
             plan: None,
+            review_mods: vec![],
             plan_warnings: Vec::new(),
             executing: None,
+            run_engine: None,
             run: Run::default(),
             report: None,
             listing: None,
+            protected: None,
             snapshots: Vec::new(),
             next_op_id: 1,
             round_robin: 0,
@@ -272,6 +296,8 @@ impl WorkerState {
             removed_instance_ids: HashSet::new(),
             pending_add_folder: None,
             pending_confirm_instance: None,
+            new_parent: None,
+            picking_parent: false,
             folder_picker_open: false,
             latest_discovery_op: None,
             instances: Vec::new(),
@@ -297,6 +323,9 @@ impl WorkerState {
         let op_id = self.next_op_id;
         self.next_op_id += 1;
         let engine = Arc::clone(&*self.engine.read().unwrap());
+        if matches!(kind, OpKind::Execute) {
+            self.run_engine = Some(engine.clone());
+        }
         let rx = engine.submit(command);
         self.active_receivers
             .insert(op_id, ActiveOperation { kind, rx });
@@ -304,6 +333,9 @@ impl WorkerState {
     }
 
     fn swap_engine(&mut self, new_engine: Arc<dyn Engine>) {
+        if self.requested.is_some() {
+            self.clear_review();
+        }
         *self.engine.write().unwrap() = new_engine;
     }
 
@@ -346,7 +378,10 @@ impl WorkerState {
             .map(|inst| inst.id.clone())
             .collect();
         let combined = self.merge_real_instances();
-        let real = RealEngine::new(combined)?;
+        let mut real = RealEngine::new(combined)?;
+        if let Some(parent) = self.new_parent.as_ref().filter(|p| p.is_dir()) {
+            real = real.with_new_instance_parent(parent.clone())
+        }
         self.swap_engine(Arc::new(real));
         Ok(())
     }
@@ -403,6 +438,10 @@ impl WorkerState {
         }
     }
 
+    fn clear_protection(&mut self) {
+        self.protected = None;
+        self.sink.dispatch(UiUpdate::Protected(String::new()));
+    }
     fn switch_data_source(&mut self, source: DataSource) {
         if self.data_source == source {
             return;
@@ -413,6 +452,8 @@ impl WorkerState {
             self.report_error(err);
             return;
         }
+        self.report = None;
+        self.sink.dispatch(UiUpdate::Result(Box::default()));
         self.clear_review();
         self.planning = None;
         self.sink.dispatch(UiUpdate::Planning(false));
@@ -420,6 +461,8 @@ impl WorkerState {
         self.listing = None;
         self.sink.dispatch(UiUpdate::Listing(0));
         self.sink.dispatch(UiUpdate::Snapshots(0, Vec::new()));
+        self.clear_protection();
+        self.sink.dispatch(UiUpdate::Progress(Default::default()));
         self.data_source = source;
         self.instances.clear();
         self.instances_loading = false;
@@ -501,6 +544,48 @@ impl WorkerState {
         }
     }
 
+    fn update_request(&self) -> Option<carryover_types::PlanRequest> {
+        use carryover_types::{ConflictPolicy, Destination, ModSelection, PlanRequest};
+        if !migration::REAL_MOD_UPDATES_AVAILABLE
+            || self.data_source != DataSource::MyFolders
+            || self.mods_loading
+            || self.mods_error.is_some()
+            || !self.modrinth_hash_notice_accepted
+        {
+            return None;
+        }
+        let inst = self.current_instance()?;
+        let target = self.selected_target_version.clone()?;
+        if target.release != inst.version.release
+            || self.mods_loaded_for.as_ref() != Some(&(inst.id.clone(), target.clone()))
+            || self.is_instance_unresolved(inst)
+            || matches!(inst.loader, Loader::Vanilla | Loader::Unknown)
+        {
+            return None;
+        }
+        let selected: Vec<_> = self
+            .mods
+            .iter()
+            .filter(|m| {
+                self.checked_mods.contains(&mod_key(m))
+                    && matches!(m.status, UpdateStatus::Available { .. })
+            })
+            .filter_map(|m| {
+                Some(ModSelection {
+                    file_name: m.file_name.clone(),
+                    project_id: m.project_id.clone().filter(|s| !s.is_empty())?,
+                })
+            })
+            .collect();
+        (!selected.is_empty()).then(|| PlanRequest {
+            from: inst.id.clone(),
+            to: Destination::Existing(inst.id.clone()),
+            include: vec![Category::Mods],
+            target_version: Some(target),
+            mod_selection: Some(selected),
+            conflict_policy: ConflictPolicy::Overwrite,
+        })
+    }
     fn build_mods_view(&self) -> ModsView {
         let (has_current_instance, current_instance_name, current_instance_meta) =
             self.current_instance_summary();
@@ -570,6 +655,11 @@ impl WorkerState {
             .filter(|m| matches!(m.status, UpdateStatus::Available { .. }))
             .count() as i32;
 
+        let target_differs = self
+            .current_instance()
+            .zip(self.selected_target_version.as_ref())
+            .is_some_and(|(inst, target)| target.release != inst.version.release);
+
         ModsView {
             has_current_instance,
             current_instance_unresolved,
@@ -586,6 +676,8 @@ impl WorkerState {
             summary_line,
             hash_notice_open: self.hash_notice_open,
             selected_count,
+            can_update: self.update_request().is_some(),
+            target_differs,
             updatable_count,
         }
     }
@@ -672,8 +764,44 @@ impl WorkerState {
         self.emit_add_folder_dialog(false, String::new(), String::new(), None);
     }
 
+    fn emit_parent(&self) {
+        self.sink.dispatch(UiUpdate::Parent(
+            self.new_parent
+                .as_deref()
+                .map(review::path)
+                .unwrap_or_default(),
+            self.new_parent.as_ref().is_some_and(|p| p.is_dir()),
+        ));
+    }
     fn handle_picked_folder(&mut self, picked: Option<PathBuf>) {
         self.folder_picker_open = false;
+        if std::mem::take(&mut self.picking_parent) {
+            if let Some(path) = picked {
+                if !path.is_dir()
+                    || self.executing.is_some()
+                    || self.planning.is_some()
+                    || self.plan.is_some()
+                {
+                    self.report_error(EngineError::Failed(
+                        "Choose an existing dedicated directory after closing any active plan."
+                            .into(),
+                    ));
+                    return;
+                }
+                let previous = self.new_parent.replace(path);
+                if self.data_source == DataSource::MyFolders {
+                    if let Err(err) = self.rebuild_real_engine() {
+                        self.new_parent = previous;
+                        self.report_error(err);
+                        return;
+                    }
+                    self.handle_command(ControllerCommand::RefreshSnapshots);
+                }
+                self.emit_parent();
+                self.save_preferences();
+            }
+            return;
+        }
         let Some(path) = picked else {
             return;
         };
@@ -917,16 +1045,45 @@ impl WorkerState {
         }
     }
 
+    fn real_path(&self, p: &Plan) -> Option<PathBuf> {
+        if p.request.include != [Category::Mods]
+            || self.requested.as_ref() != Some(&p.request)
+            || p.actions.iter().any(|a| a.category != Category::Mods)
+        {
+            return None;
+        }
+        if review::inplace(p) {
+            return self
+                .instances
+                .iter()
+                .find(|i| i.id == p.request.from)
+                .map(|i| i.root.clone());
+        }
+        if let carryover_types::Destination::NewInstance { name, launcher, .. } = &p.request.to {
+            let mut path = self.new_parent.as_ref()?.join(name);
+            if *launcher == Launcher::Prism {
+                path.push(".minecraft")
+            }
+            return Some(path);
+        }
+        None
+    }
     fn emit_review(&self) {
-        let view = self
-            .plan
-            .as_ref()
-            .map(|p| Box::new(review::build(p, &self.plan_warnings, &self.instances)));
+        let view = self.plan.as_ref().map(|p| {
+            let mut view =
+                review::build(p, &self.plan_warnings, &self.instances, &self.review_mods);
+            if let Some(path) = self.real_path(p) {
+                view.root = review::path(&path)
+            }
+            Box::new(view)
+        });
         self.sink.dispatch(UiUpdate::Review(view));
     }
 
     fn clear_review(&mut self) {
+        self.requested = None;
         self.plan = None;
+        self.review_mods.clear();
         self.plan_warnings.clear();
         self.emit_review();
     }
@@ -938,16 +1095,77 @@ impl WorkerState {
             .dispatch(UiUpdate::ScreenChanged(Screen::Progress));
     }
 
+    fn send_cancel(&mut self) {
+        if let Some(engine) = &self.run_engine {
+            // Wait for Started if the user cancelled immediately after submission.
+            if let Some(operation_id) = self.run.operation.clone() {
+                let rx = engine.submit(EngineCommand::Cancel { operation_id });
+                self.active_receivers.insert(
+                    self.next_op_id,
+                    ActiveOperation {
+                        kind: OpKind::Cancel,
+                        rx,
+                    },
+                );
+                self.next_op_id += 1;
+            }
+        } else if let Some(op) = self
+            .executing
+            .and_then(|id| self.active_receivers.get_mut(&id))
+        {
+            op.rx.close();
+        }
+    }
     fn finish_run(&mut self, message: &str) {
         self.executing = None;
+        self.run_engine = None;
         let view = result::build(&self.run, self.report.as_ref(), message);
         self.sink.dispatch(UiUpdate::Result(Box::new(view)));
         self.sink.dispatch(UiUpdate::Executing(false));
+        if self.data_source == DataSource::MyFolders && self.report.is_some() {
+            self.handle_command(ControllerCommand::RefreshSnapshots);
+        }
         self.run.finish(message);
         self.show_progress();
     }
 
     fn handle_command(&mut self, cmd: ControllerCommand) {
+        if self
+            .active_receivers
+            .values()
+            .any(|op| matches!(op.kind, OpKind::Delete(..)))
+            && matches!(
+                cmd,
+                ControllerCommand::DeleteBackup(..)
+                    | ControllerCommand::Undo(..)
+                    | ControllerCommand::Execute(..)
+                    | ControllerCommand::SelectDataSource(_)
+                    | ControllerCommand::ResetSettings
+            )
+        {
+            self.report_error(EngineError::Failed(
+                "Wait for backup removal to finish.".into(),
+            ));
+            return;
+        }
+        if matches!(
+            cmd,
+            ControllerCommand::Navigate(_) | ControllerCommand::RefreshSnapshots
+        ) {
+            self.clear_protection()
+        }
+
+        if self.executing.is_some()
+            && matches!(
+                cmd,
+                ControllerCommand::ResetSettings | ControllerCommand::SelectDataSource(_)
+            )
+        {
+            self.report_error(EngineError::Failed(
+                "Wait for this run to finish before changing data sources.".into(),
+            ));
+            return;
+        }
         match cmd {
             ControllerCommand::EditMigration => {
                 if self.planning.is_none() {
@@ -955,12 +1173,8 @@ impl WorkerState {
                 }
             }
             ControllerCommand::ToggleAction(id) => {
-                if let Some(action) = self.plan.as_mut().and_then(|p| {
-                    p.actions
-                        .iter_mut()
-                        .find(|a| a.id == id && a.kind != ActionKind::Skip)
-                }) {
-                    action.selected = !action.selected;
+                if let Some(plan) = self.plan.as_mut() {
+                    review::toggle(plan, &id);
                     self.emit_review();
                 }
             }
@@ -970,8 +1184,25 @@ impl WorkerState {
                 self.snapshots.clear();
                 self.sink.dispatch(UiUpdate::Listing(id));
             }
-            ControllerCommand::Undo(id) => {
-                if self.data_source != DataSource::Demo
+            ControllerCommand::DeleteBackup(id, force) => {
+                if self.executing.is_some()
+                    || self.planning.is_some()
+                    || !self.snapshots.iter().any(|s| s.id == id)
+                    || (force && self.protected.as_ref() != Some(&id))
+                {
+                    return;
+                }
+                self.clear_protection();
+                self.submit(
+                    OpKind::Delete(id.clone(), force),
+                    EngineCommand::DeleteSnapshot {
+                        snapshot_id: id,
+                        force,
+                    },
+                );
+            }
+            ControllerCommand::Undo(id, closed) => {
+                if (self.data_source == DataSource::MyFolders && !closed)
                     || self.executing.is_some()
                     || self.planning.is_some()
                     || id.is_empty()
@@ -984,7 +1215,9 @@ impl WorkerState {
                     .snapshots
                     .iter()
                     .find(|s| s.id == id)
-                    .map_or(from_report, |s| s.can_undo);
+                    .map_or(from_report && self.data_source == DataSource::Demo, |s| {
+                        s.can_undo
+                    });
                 if !allowed {
                     return;
                 }
@@ -996,20 +1229,28 @@ impl WorkerState {
                 self.show_progress();
             }
             ControllerCommand::CancelRun => {
-                // Close only on explicit confirmation. Still drain any queued report and terminal.
-                if let Some(op) = self
-                    .executing
-                    .and_then(|id| self.active_receivers.get_mut(&id))
-                {
+                if self.executing.is_some() && !self.run.cancelled {
                     self.run.cancelled = true;
-                    op.rx.close();
+                    self.send_cancel();
+                    self.show_progress();
                 }
             }
-            ControllerCommand::Execute(continue_on_error) => {
-                if self.data_source != DataSource::Demo
-                    || self.planning.is_some()
-                    || self.executing.is_some()
+            ControllerCommand::Execute(continue_on_error, closed) => {
+                if self.data_source == DataSource::MyFolders
+                    && (!closed
+                        || !migration::REAL_MOD_UPDATES_AVAILABLE
+                        || !self
+                            .plan
+                            .as_ref()
+                            .is_some_and(|p| self.real_path(p).is_some()))
                 {
+                    return;
+                }
+                if self.planning.is_some() || self.executing.is_some() {
+                    return;
+                }
+                if self.plan.as_ref().is_some_and(|p| !review::valid(p)) {
+                    self.report_error(EngineError::Failed(review::UNSAFE.into()));
                     return;
                 }
                 if !self.plan.as_ref().is_some_and(|p| {
@@ -1039,12 +1280,38 @@ impl WorkerState {
                     || self.executing.is_some()
                     || self.plan.is_some()
                     || (self.data_source == DataSource::MyFolders
-                        && !migration::REAL_PLANNING_AVAILABLE)
+                        && !migration::REAL_PLANNING_AVAILABLE
+                        && (!migration::REAL_MOD_UPDATES_AVAILABLE
+                            || include != [Category::Mods]
+                            || !draft.destination.is_empty()))
                 {
                     return;
                 }
                 match migration::request(draft, include, &self.instances, &self.known_versions) {
                     Ok(request) => {
+                        if self.data_source == DataSource::MyFolders {
+                            if !self.modrinth_hash_notice_accepted {
+                                self.report_error(EngineError::Failed("First check for updates on Mods to review the Modrinth hash notice.".into()));
+                                return;
+                            }
+                            if !self.new_parent.as_ref().is_some_and(|p| p.is_dir()) {
+                                self.emit_parent();
+                                self.report_error(EngineError::Failed(
+                                    "Choose an existing folder for new instances in Settings."
+                                        .into(),
+                                ));
+                                return;
+                            }
+                            if !self.instances.iter().any(|i| {
+                                i.id == request.from
+                                    && !self.is_instance_unresolved(i)
+                                    && !matches!(i.loader, Loader::Unknown | Loader::Vanilla)
+                            }) {
+                                self.report_error(EngineError::Failed("Choose a source with a confirmed mod loader and Minecraft version.".into()));
+                                return;
+                            }
+                            self.requested = Some(request.clone());
+                        }
                         self.plan_warnings.clear();
                         self.planning =
                             Some(self.submit(OpKind::Plan, EngineCommand::Plan(request)));
@@ -1147,15 +1414,22 @@ impl WorkerState {
                     self.emit_mods();
                 }
             }
-            ControllerCommand::BeginAddFolder => {
-                if self.data_source != DataSource::MyFolders || self.folder_picker_open {
+            ControllerCommand::ChooseParent | ControllerCommand::BeginAddFolder => {
+                let parent = matches!(cmd, ControllerCommand::ChooseParent);
+                if (!parent && self.data_source != DataSource::MyFolders) || self.folder_picker_open
+                {
                     return;
                 }
+                self.picking_parent = parent;
                 self.folder_picker_open = true;
                 let tx = self.folder_pick_tx.clone();
                 tokio::spawn(async move {
                     let picked = rfd::AsyncFileDialog::new()
-                        .set_title("Choose Minecraft game folder")
+                        .set_title(if parent {
+                            "Choose a dedicated folder for new instances"
+                        } else {
+                            "Choose Minecraft game folder"
+                        })
                         .pick_folder()
                         .await
                         .map(|handle| handle.path().to_path_buf());
@@ -1233,6 +1507,41 @@ impl WorkerState {
                 self.checked_mods.clear();
                 self.emit_mods();
             }
+            ControllerCommand::UpdateSelected => {
+                if self.planning.is_none() && self.executing.is_none() && self.plan.is_none() {
+                    if let Some(request) = self.update_request() {
+                        self.requested = Some(request.clone());
+                        self.review_mods = self.mods.clone();
+                        self.plan_warnings.clear();
+                        self.planning =
+                            Some(self.submit(OpKind::Plan, EngineCommand::Plan(request)));
+                        self.sink.dispatch(UiUpdate::Planning(true));
+                    }
+                }
+            }
+            ControllerCommand::MigrateModsToNewInstance => {
+                let Some(inst) = self.current_instance() else {
+                    return;
+                };
+                let target_release = self
+                    .selected_target_version
+                    .as_ref()
+                    .map_or_else(|| inst.version.release.clone(), |v| v.release.clone());
+                let source_index = self
+                    .instances
+                    .iter()
+                    .position(|i| i.id == inst.id)
+                    .unwrap_or(0) as i32;
+                if self.planning.is_none() && self.executing.is_none() && self.plan.is_some() {
+                    self.clear_review();
+                }
+                self.sink.dispatch(UiUpdate::MigratePrefill {
+                    source_index,
+                    target_version: target_release,
+                });
+                self.current_screen = Screen::Migrate;
+                self.sink.dispatch(UiUpdate::ScreenChanged(Screen::Migrate));
+            }
             ControllerCommand::ToggleMod(id) => {
                 if !self.mods.iter().any(|m| mod_key(m) == id) {
                     return;
@@ -1251,6 +1560,20 @@ impl WorkerState {
             None => return,
         };
 
+        if let OpKind::Delete(id, force) = &kind {
+            match &event {
+                Event::Completed => self.handle_command(ControllerCommand::RefreshSnapshots),
+                Event::Error(e)
+                    if !force
+                        && (e.to_string().contains("outstanding changes")
+                            || e.to_string().contains("snapshot still active")) =>
+                {
+                    self.protected = Some(id.clone());
+                    self.sink.dispatch(UiUpdate::Protected(id.clone()));
+                }
+                _ => {}
+            }
+        }
         if self.listing == Some(op_id) && matches!(event, Event::Completed | Event::Error(_)) {
             self.listing = None;
             let snapshots = self.snapshots.clone();
@@ -1262,7 +1585,13 @@ impl WorkerState {
             });
         }
         if self.executing == Some(op_id) {
+            if matches!(event, Event::Warning(Warning::GameRunning)) {
+                self.run.game_running = true;
+            }
             if self.run.event(&event) {
+                if matches!(event, Event::Started { .. }) && self.run.cancelled {
+                    self.send_cancel();
+                }
                 self.sink.dispatch(UiUpdate::Progress(self.run.view()));
             }
             match &event {
@@ -1276,7 +1605,20 @@ impl WorkerState {
                     };
                     self.finish_run(message);
                 }
-                Event::Error(err) => self.finish_run(&err.to_string()),
+                Event::Error(err) => {
+                    if err.to_string().contains("cancelled") {
+                        self.run.cancelled = true;
+                    }
+                    let message = if self.run.game_running {
+                        format!(
+                            "Minecraft looks like it's running. Close it and try again. {}",
+                            err
+                        )
+                    } else {
+                        err.to_string()
+                    };
+                    self.finish_run(&message);
+                }
                 _ => {}
             }
         }
@@ -1300,6 +1642,17 @@ impl WorkerState {
                 }
             }
             Event::PlanReady(plan) if self.planning == Some(op_id) => {
+                if self.current_screen == Screen::Mods && self.data_source == DataSource::MyFolders
+                {
+                    self.handle_command(ControllerCommand::Navigate(Screen::Migrate));
+                }
+                if (self.data_source == DataSource::MyFolders && self.real_path(&plan).is_none())
+                    || !review::valid(&plan)
+                {
+                    self.clear_review();
+                    self.report_error(EngineError::Failed(review::UNSAFE.into()));
+                    return;
+                }
                 self.plan = Some(plan);
                 self.emit_review();
             }
@@ -1422,7 +1775,15 @@ impl WorkerState {
 
     fn report_error(&mut self, err: EngineError) {
         // Dismissing a newer error reveals any earlier, still-unacknowledged error.
-        self.errors.push(err.to_string());
+        let message = err.to_string();
+        self.errors.push(
+            if message.contains("outstanding changes") || message.contains("snapshot still active")
+            {
+                format!("This backup still protects changes that may be undone. {message}")
+            } else {
+                message
+            },
+        );
         self.sink
             .dispatch(UiUpdate::Error(self.errors.last().cloned()));
     }
@@ -1989,10 +2350,10 @@ mod tests {
         assert_eq!(state.snapshots.len(), 1);
         let id = state.snapshots[0].id.clone();
         state.snapshots[0].can_undo = false;
-        state.handle_command(ControllerCommand::Undo(id.clone()));
+        state.handle_command(ControllerCommand::Undo(id.clone(), false));
         assert!(state.executing.is_none());
         state.snapshots[0].can_undo = true;
-        state.handle_command(ControllerCommand::Undo(id.clone()));
+        state.handle_command(ControllerCommand::Undo(id.clone(), false));
         assert!(state.run.undo);
         drain_all(&mut state, &mut rx).await;
         assert_eq!(state.report.unwrap().snapshot_id, Some(id));
@@ -2027,7 +2388,7 @@ mod tests {
         assert_eq!(expected.warnings.len(), 4);
         let mut streamed = state.plan_warnings.clone();
         streamed.extend([Warning::GameRunning, Warning::GameRunning]);
-        let view = review::build(&expected, &streamed, &state.instances);
+        let view = review::build(&expected, &streamed, &state.instances, &[]);
         assert_eq!(view.warnings.len(), 5);
         assert_eq!(view.warnings.iter().filter(|w| w.urgent).count(), 2);
         assert_eq!((view.count, view.replacements), (3, 2));
@@ -2040,16 +2401,16 @@ mod tests {
         ));
         expected.actions[1].selected = false;
         assert_eq!(state.plan.as_ref(), Some(&expected));
-        let view = review::build(&expected, &[], &state.instances);
+        let view = review::build(&expected, &[], &state.instances, &[]);
         assert_eq!((view.count, view.replacements), (2, 1));
         expected.actions[1].kind = ActionKind::Delete;
         expected.actions[1].selected = true;
         assert_eq!(
-            review::build(&expected, &[], &state.instances).replacements,
+            review::build(&expected, &[], &state.instances, &[]).replacements,
             2
         );
-        state.handle_command(ControllerCommand::Execute(true));
-        state.handle_command(ControllerCommand::Execute(false));
+        state.handle_command(ControllerCommand::Execute(true, false));
+        state.handle_command(ControllerCommand::Execute(false, false));
         state.handle_command(ControllerCommand::Navigate(Screen::Home));
         assert!(state.plan.is_none());
         assert_eq!(state.active_receivers.len(), 1);
@@ -2065,7 +2426,7 @@ mod tests {
             action_id: "world".into(),
             relative_path: "saves/link".into(),
         };
-        let view = review::build(&expected, &[link], &state.instances);
+        let view = review::build(&expected, &[link], &state.instances, &[]);
         let warning = view.warnings.last().unwrap();
         assert!(!warning.urgent);
         assert_eq!(
@@ -2859,5 +3220,606 @@ mod tests {
                 .unwrap()
                 .checked
         );
+    }
+
+    #[tokio::test]
+    async fn phase0_real_mod_update_flow_gates_execution_pairs_delete_and_cancels_cleanly() {
+        use carryover_types::{
+            Action, ActionKind, ConflictPolicy, Destination, ModSelection, PlanRequest,
+        };
+
+        struct StubRealFlowEngine {
+            inst: Instance,
+            cmds: Mutex<Vec<EngineCommand>>,
+            cancelled: Mutex<bool>,
+            deleted: Mutex<bool>,
+        }
+
+        impl Engine for StubRealFlowEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                self.cmds.lock().unwrap().push(command.clone());
+                let (tx, rx) = mpsc::channel(16);
+                match command {
+                    EngineCommand::CheckModUpdates { .. } => {
+                        let _ = tx.try_send(Event::Mods(vec![ModInfo {
+                            id: "sodium".into(),
+                            name: "Sodium".into(),
+                            installed: "0.5.11".into(),
+                            file_name: "sodium-0.5.11.jar".into(),
+                            project_id: Some("AANobbMI".into()),
+                            installed_version_id: Some("old-ver".into()),
+                            status: UpdateStatus::Available {
+                                version: "0.6.0".into(),
+                                version_id: "new-ver".into(),
+                                file_name: "sodium-0.6.0.jar".into(),
+                                url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                                sha512: "a".repeat(128),
+                            },
+                        }]));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::Plan(request) => {
+                        let _ = tx.try_send(Event::PlanReady(Plan {
+                            fingerprint: "fp-1".into(),
+                            request,
+                            actions: vec![
+                                Action {
+                                    id: "mod:sodium-0.5.11.jar".into(),
+                                    category: Category::Mods,
+                                    kind: ActionKind::Download {
+                                        project_id: "AANobbMI".into(),
+                                        version_id: "new-ver".into(),
+                                        sha: "a".repeat(128),
+                                        url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                                    },
+                                    source: "mods/sodium-0.5.11.jar".into(),
+                                    destination: "mods/sodium-0.6.0.jar".into(),
+                                    size_bytes: 4096,
+                                    selected: true,
+                                },
+                                Action {
+                                    id: "retire:sodium-0.5.11.jar".into(),
+                                    category: Category::Mods,
+                                    kind: ActionKind::Delete,
+                                    source: PathBuf::new(),
+                                    destination: "mods/sodium-0.5.11.jar".into(),
+                                    size_bytes: 0,
+                                    selected: true,
+                                },
+                            ],
+                            warnings: vec![],
+                        }));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::Cancel { .. } => {
+                        *self.cancelled.lock().unwrap() = true;
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::ListSnapshots => {
+                        let rows = if *self.deleted.lock().unwrap() {
+                            Vec::new()
+                        } else {
+                            vec![SnapshotInfo {
+                                id: "snap-real".into(),
+                                name: self.inst.name.clone(),
+                                created_at_unix_secs: 1_700_000_000,
+                                completed_count: 1,
+                                failed_count: 0,
+                                backup_bytes: 4096,
+                                written_bytes: 4096,
+                                can_undo: true,
+                            }]
+                        };
+                        let _ = tx.try_send(Event::Snapshots(rows));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::Undo { snapshot_id } => {
+                        let _ = tx.try_send(Event::Started {
+                            operation_id: "op-undo".into(),
+                            total_actions: 1,
+                            total_bytes: 0,
+                        });
+                        let _ = tx.try_send(Event::Report(Report {
+                            completed: vec!["retire:sodium-0.5.11.jar".into()],
+                            failed: vec![],
+                            snapshot_id: Some(snapshot_id),
+                            resolved_destinations: Default::default(),
+                        }));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::DeleteSnapshot { force, .. } => {
+                        if !force {
+                            let _ = tx.try_send(Event::Error(EngineError::Failed(
+                                "snapshot has outstanding changes".into(),
+                            )));
+                        } else {
+                            *self.deleted.lock().unwrap() = true;
+                            let _ = tx.try_send(Event::Completed);
+                        }
+                    }
+                    _ => {
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                }
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let inst_dir = tmp.path().join("pack");
+        std::fs::create_dir_all(inst_dir.join("mods")).unwrap();
+        let inst = Instance {
+            id: "pack".into(),
+            name: "Pack".into(),
+            root: inst_dir.clone(),
+            launcher: Launcher::Folder,
+            version: McVersion {
+                release: "1.21.1".into(),
+                data_version: None,
+            },
+            loader: Loader::Fabric,
+        };
+        let sink = Arc::new(RecordingSink::new());
+        let inst_disc = inst.clone();
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || vec![inst_disc.clone()]),
+        );
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let stub = Arc::new(StubRealFlowEngine {
+            inst: inst.clone(),
+            cmds: Mutex::new(Vec::new()),
+            cancelled: Mutex::new(false),
+            deleted: Mutex::new(false),
+        });
+        state.swap_engine(stub.clone());
+
+        state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+        state.handle_command(ControllerCommand::SelectInstance(inst.id.clone()));
+        assert!(state.hash_notice_open);
+        state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        sink.take();
+        state.handle_command(ControllerCommand::UpdateSelected);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        // Plan navigated to Screen::Migrate and showed Review with 1 paired row + exact path.
+        assert_eq!(state.current_screen, Screen::Migrate);
+        let review_view = sink
+            .take()
+            .into_iter()
+            .rev()
+            .find_map(|u| match u {
+                UiUpdate::Review(Some(v)) => Some(v),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(review_view.actions.len(), 1);
+        assert_eq!(review_view.replacements, 1);
+        assert_eq!(review_view.root, review::path(&inst_dir));
+
+        let plan_req = stub
+            .cmds
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|c| match c {
+                EngineCommand::Plan(r) => Some(r.clone()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            plan_req,
+            PlanRequest {
+                from: "pack".into(),
+                to: Destination::Existing("pack".into()),
+                include: vec![Category::Mods],
+                target_version: Some(McVersion {
+                    release: "1.21.1".into(),
+                    data_version: None,
+                }),
+                mod_selection: Some(vec![ModSelection {
+                    file_name: "sodium-0.5.11.jar".into(),
+                    project_id: "AANobbMI".into(),
+                }]),
+                conflict_policy: ConflictPolicy::Overwrite,
+            }
+        );
+
+        // Execute requires closed == true in MyFolders mode.
+        state.handle_command(ControllerCommand::Execute(false, false));
+        assert!(state.executing.is_none());
+
+        // Inject a controlled Execute stream so we can verify EngineCommand::Cancel + Report + duplicate notice.
+        let (exec_tx, exec_rx) = mpsc::channel(8);
+        let exec_id = state.next_op_id;
+        state.next_op_id += 1;
+        state.run_engine = Some(stub.clone());
+        let plan = state.plan.take().unwrap();
+        state.run = Run::migration(&plan);
+        state.report = None;
+        state.executing = Some(exec_id);
+        state.active_receivers.insert(
+            exec_id,
+            ActiveOperation {
+                kind: OpKind::Execute,
+                rx: exec_rx,
+            },
+        );
+        state.clear_review();
+
+        exec_tx
+            .send(Event::Started {
+                operation_id: "op-real".into(),
+                total_actions: 2,
+                total_bytes: 4096,
+            })
+            .await
+            .unwrap();
+        let (id, ev) = poll_next_event(&mut state).await.unwrap();
+        state.handle_event(id, ev.unwrap());
+
+        state.handle_command(ControllerCommand::CancelRun);
+        // Original execute receiver must stay open while EngineCommand::Cancel is submitted.
+        assert!(!exec_tx.is_closed());
+        assert!(stub.cmds.lock().unwrap().iter().any(|c| matches!(
+            c,
+            EngineCommand::Cancel { operation_id } if operation_id == "op-real"
+        )));
+
+        exec_tx
+            .send(Event::Report(Report {
+                completed: vec!["mod:sodium-0.5.11.jar".into()],
+                failed: vec![],
+                snapshot_id: Some("snap-real".into()),
+                resolved_destinations: Default::default(),
+            }))
+            .await
+            .unwrap();
+        exec_tx
+            .send(Event::Error(EngineError::Failed(
+                "operation cancelled".into(),
+            )))
+            .await
+            .unwrap();
+        drop(exec_tx);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        assert!(stub
+            .cmds
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, EngineCommand::ListSnapshots)));
+        let report_view = sink
+            .take()
+            .into_iter()
+            .find_map(|u| match u {
+                UiUpdate::Result(v) => Some(v),
+                _ => None,
+            })
+            .unwrap();
+        assert!(report_view.duplicate);
+        assert_eq!(report_view.snapshot, "snap-real");
+
+        // Undo requires closed == true in MyFolders mode.
+        state.handle_command(ControllerCommand::Undo("snap-real".into(), false));
+        assert!(state.executing.is_none());
+        state.handle_command(ControllerCommand::Undo("snap-real".into(), true));
+        assert!(state.run.undo);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        // DeleteBackup with force=false hits protection and marks snapshot protected; force=true removes it.
+        sink.take();
+        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), false));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(state.protected.as_deref(), Some("snap-real"));
+        assert!(sink
+            .take()
+            .iter()
+            .any(|u| matches!(u, UiUpdate::Protected(id) if id == "snap-real")));
+
+        state.handle_command(ControllerCommand::DeleteBackup("snap-real".into(), true));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert!(state.snapshots.is_empty());
+    }
+
+    #[tokio::test]
+    async fn phase0_unsafe_update_plan_and_gamerunning_and_new_parent_are_handled() {
+        use carryover_types::{Action, ActionKind, ConflictPolicy, Destination, PlanRequest};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let inst_dir = tmp.path().join("pack");
+        let parent_dir = tmp.path().join("new-instances");
+        std::fs::create_dir_all(inst_dir.join("mods")).unwrap();
+        std::fs::create_dir_all(&parent_dir).unwrap();
+        let inst = Instance {
+            id: "pack".into(),
+            name: "Pack".into(),
+            root: inst_dir,
+            launcher: Launcher::Folder,
+            version: McVersion {
+                release: "1.21.1".into(),
+                data_version: None,
+            },
+            loader: Loader::Fabric,
+        };
+        let sink = Arc::new(RecordingSink::new());
+        let inst_disc = inst.clone();
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || vec![inst_disc.clone()]),
+        );
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        // Configure folder for new instances and verify RealEngine rebuild + emitted Parent update.
+        sink.take();
+        state.handle_command(ControllerCommand::ChooseParent);
+        state.handle_command(ControllerCommand::PickedFolder(Some(parent_dir.clone())));
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(state.new_parent.as_deref(), Some(parent_dir.as_path()));
+        assert!(sink.take().iter().any(|u| matches!(
+            u,
+            UiUpdate::Parent(p, true) if *p == review::path(&parent_dir)
+        )));
+
+        // Inject an orphaned Delete in an in-place Mods plan and verify UNSAFE block.
+        let bad_req = PlanRequest {
+            from: "pack".into(),
+            to: Destination::Existing("pack".into()),
+            include: vec![Category::Mods],
+            target_version: Some(inst.version.clone()),
+            mod_selection: None,
+            conflict_policy: ConflictPolicy::Overwrite,
+        };
+        let bad_plan = Plan {
+            fingerprint: "fp-bad".into(),
+            request: bad_req.clone(),
+            actions: vec![Action {
+                id: "retire:orphan.jar".into(),
+                category: Category::Mods,
+                kind: ActionKind::Delete,
+                source: PathBuf::new(),
+                destination: "mods/orphan.jar".into(),
+                size_bytes: 0,
+                selected: true,
+            }],
+            warnings: vec![],
+        };
+        let (plan_tx, plan_rx) = mpsc::channel(4);
+        let plan_id = state.next_op_id;
+        state.next_op_id += 1;
+        state.requested = Some(bad_req);
+        state.planning = Some(plan_id);
+        state.active_receivers.insert(
+            plan_id,
+            ActiveOperation {
+                kind: OpKind::Plan,
+                rx: plan_rx,
+            },
+        );
+        plan_tx.send(Event::PlanReady(bad_plan)).await.unwrap();
+        plan_tx.send(Event::Completed).await.unwrap();
+        drop(plan_tx);
+        sink.take();
+        drain_all(&mut state, &mut disc_rx).await;
+        assert!(state.plan.is_none());
+        assert!(sink.take().iter().any(|u| matches!(
+            u,
+            UiUpdate::Error(Some(msg)) if msg.contains(review::UNSAFE)
+        )));
+
+        // Verify GameRunning refusal adds clear user guidance in Result outcome.
+        let (exec_tx, exec_rx) = mpsc::channel(4);
+        let exec_id = state.next_op_id;
+        state.next_op_id += 1;
+        state.executing = Some(exec_id);
+        state.run = Run::default();
+        state.active_receivers.insert(
+            exec_id,
+            ActiveOperation {
+                kind: OpKind::Execute,
+                rx: exec_rx,
+            },
+        );
+        exec_tx
+            .send(Event::Warning(Warning::GameRunning))
+            .await
+            .unwrap();
+        exec_tx
+            .send(Event::Error(EngineError::Failed(
+                "instance lock active".into(),
+            )))
+            .await
+            .unwrap();
+        drop(exec_tx);
+        sink.take();
+        drain_all(&mut state, &mut disc_rx).await;
+        let result_view = sink
+            .take()
+            .into_iter()
+            .find_map(|u| match u {
+                UiUpdate::Result(v) => Some(v),
+                _ => None,
+            })
+            .unwrap();
+        assert!(result_view
+            .outcome
+            .starts_with("Minecraft looks like it's running. Close it and try again."));
+    }
+
+    #[tokio::test]
+    async fn mods_update_allows_same_version_and_blocks_cross_version_with_migrate_prefill() {
+        use carryover_types::{Action, ActionKind};
+
+        struct TargetGateEngine {
+            plans: Mutex<Vec<carryover_types::PlanRequest>>,
+        }
+
+        impl Engine for TargetGateEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                let (tx, rx) = mpsc::channel(8);
+                match command {
+                    EngineCommand::CheckModUpdates { .. } => {
+                        let _ = tx.try_send(Event::Mods(vec![ModInfo {
+                            id: "sodium".into(),
+                            name: "Sodium".into(),
+                            installed: "0.5.11".into(),
+                            file_name: "sodium-0.5.11.jar".into(),
+                            project_id: Some("AANobbMI".into()),
+                            installed_version_id: Some("old-ver".into()),
+                            status: UpdateStatus::Available {
+                                version: "0.6.0".into(),
+                                version_id: "new-ver".into(),
+                                file_name: "sodium-0.6.0.jar".into(),
+                                url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                                sha512: "a".repeat(128),
+                            },
+                        }]));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    EngineCommand::Plan(req) => {
+                        self.plans.lock().unwrap().push(req.clone());
+                        let _ = tx.try_send(Event::PlanReady(Plan {
+                            fingerprint: "fp-same".into(),
+                            request: req,
+                            actions: vec![
+                                Action {
+                                    id: "mod:sodium-0.5.11.jar".into(),
+                                    category: Category::Mods,
+                                    kind: ActionKind::Download {
+                                        project_id: "AANobbMI".into(),
+                                        version_id: "new-ver".into(),
+                                        sha: "a".repeat(128),
+                                        url: "https://example.invalid/sodium-0.6.0.jar".into(),
+                                    },
+                                    source: PathBuf::from("mods/sodium-0.5.11.jar"),
+                                    destination: PathBuf::from("mods/sodium-0.6.0.jar"),
+                                    size_bytes: 2048,
+                                    selected: true,
+                                },
+                                Action {
+                                    id: "retire:sodium-0.5.11.jar".into(),
+                                    category: Category::Mods,
+                                    kind: ActionKind::Delete,
+                                    source: PathBuf::new(),
+                                    destination: PathBuf::from("mods/sodium-0.5.11.jar"),
+                                    size_bytes: 0,
+                                    selected: true,
+                                },
+                            ],
+                            warnings: vec![],
+                        }));
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                    _ => {
+                        let _ = tx.try_send(Event::Completed);
+                    }
+                }
+                rx
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let first_dir = tmp.path().join("pack-a");
+        let second_dir = tmp.path().join("pack-b");
+        std::fs::create_dir_all(first_dir.join("mods")).unwrap();
+        std::fs::create_dir_all(second_dir.join("mods")).unwrap();
+        let first = Instance {
+            id: "pack-a".into(),
+            name: "Pack A".into(),
+            root: first_dir,
+            launcher: Launcher::Folder,
+            version: McVersion {
+                release: "1.20.4".into(),
+                data_version: None,
+            },
+            loader: Loader::Fabric,
+        };
+        let second = Instance {
+            id: "pack-b".into(),
+            name: "Pack B".into(),
+            root: second_dir,
+            launcher: Launcher::Folder,
+            version: McVersion {
+                release: "1.21.1".into(),
+                data_version: None,
+            },
+            loader: Loader::Fabric,
+        };
+
+        let sink = Arc::new(RecordingSink::new());
+        let disc = vec![first.clone(), second.clone()];
+        let (mut state, mut disc_rx) = test_state(
+            Arc::new(MockEngine::default()),
+            sink.clone(),
+            Arc::new(move || disc.clone()),
+        );
+
+        state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let engine = Arc::new(TargetGateEngine {
+            plans: Mutex::new(Vec::new()),
+        });
+        state.swap_engine(engine.clone());
+
+        // Case 1: target version equals instance release -> Update selected is offered and plans.
+        state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+        state.handle_command(ControllerCommand::SelectInstance(second.id.clone()));
+        state.handle_command(ControllerCommand::AcceptModrinthHashNotice);
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let same_view = state.build_mods_view();
+        assert!(!same_view.target_differs);
+        assert!(same_view.can_update);
+
+        state.handle_command(ControllerCommand::UpdateSelected);
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(engine.plans.lock().unwrap().len(), 1);
+        assert!(state.plan.is_some());
+
+        // Case 2: target version differs -> Update selected is blocked and Migrate opens pre-filled.
+        state.handle_command(ControllerCommand::Navigate(Screen::Mods));
+        state.handle_command(ControllerCommand::SelectTargetVersion("1.21.4".into()));
+        drain_all(&mut state, &mut disc_rx).await;
+
+        let diff_view = state.build_mods_view();
+        assert!(diff_view.target_differs);
+        assert!(!diff_view.can_update);
+
+        state.handle_command(ControllerCommand::UpdateSelected);
+        drain_all(&mut state, &mut disc_rx).await;
+        assert_eq!(engine.plans.lock().unwrap().len(), 1);
+
+        let expected_source_index = state
+            .instances
+            .iter()
+            .position(|i| i.id == second.id)
+            .unwrap() as i32;
+        sink.take();
+        state.handle_command(ControllerCommand::MigrateModsToNewInstance);
+        assert_eq!(state.current_screen, Screen::Migrate);
+        assert!(state.plan.is_none());
+
+        let updates = sink.take();
+        assert!(updates.iter().any(|u| matches!(
+            u,
+            UiUpdate::MigratePrefill {
+                source_index,
+                target_version,
+            } if *source_index == expected_source_index && target_version == "1.21.4"
+        )));
+        assert!(updates
+            .iter()
+            .any(|u| matches!(u, UiUpdate::ScreenChanged(Screen::Migrate))));
     }
 }

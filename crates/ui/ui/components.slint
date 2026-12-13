@@ -1,4 +1,4 @@
-import { Spinner } from "std-widgets.slint";
+import { Spinner, CheckBox } from "std-widgets.slint";
 import { Metrics, Theme } from "theme.slint";
 
 export component AppButton inherits Rectangle {
@@ -276,7 +276,7 @@ export component ConfirmOverlay inherits Rectangle {
     in property <string> message;
     in property <string> accept-label;
     in property <string> dismiss-label: "Cancel";
-    callback accepted();
+    in property <bool> require-closed; callback accepted(bool);
     callback dismissed();
     background: #00000077;
     TouchArea {}
@@ -290,11 +290,12 @@ export component ConfirmOverlay inherits Rectangle {
             spacing: Metrics.space-lg;
             Text { text: root.title; color: Theme.text; font-size: Metrics.font-section-title; font-weight: Metrics.weight-semibold; }
             Text { text: root.message; color: Theme.text; font-size: Metrics.font-body; wrap: word-wrap; }
+            closed := CheckBox { visible: root.require-closed; text: "I have closed Minecraft"; }
             HorizontalLayout {
                 alignment: end;
                 spacing: Metrics.space-sm;
                 AppButton { text: root.dismiss-label; clicked => { root.dismissed(); } }
-                AppButton { text: root.accept-label; primary: true; clicked => { root.accepted(); } }
+                AppButton { text: root.accept-label; primary: true; enabled: !root.require-closed || closed.checked; clicked => { root.accepted(closed.checked); } }
             }
         }
     }
