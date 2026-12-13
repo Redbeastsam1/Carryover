@@ -53,6 +53,16 @@ fn metadata(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
     Ok(None)
 }
 
+fn files(dir: &Dir, names: &[&str]) -> io::Result<Vec<PathBuf>> {
+    let mut result = vec![];
+    for name in names {
+        if metadata(dir, Path::new(name))?.is_some_and(|m| m.is_file()) {
+            result.push(PathBuf::from(name));
+        }
+    }
+    Ok(result)
+}
+
 fn children(dir: &Dir, parent: &str) -> io::Result<Vec<PathBuf>> {
     if !metadata(dir, Path::new(parent))?.is_some_and(|m| m.is_dir()) {
         return Ok(vec![]);

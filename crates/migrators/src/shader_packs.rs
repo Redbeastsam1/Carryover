@@ -6,9 +6,14 @@ impl Migrator for ShaderPacks {
     }
     fn paths(&self, dir: &Dir) -> io::Result<Vec<PathBuf>> {
         let mut packs = children(dir, "shaderpacks")?;
-        packs.push("optionsshaders.txt".into());
-        packs.push("config/iris.properties".into());
-        packs.push("config/oculus.properties".into());
+        packs.extend(files(
+            dir,
+            &[
+                "optionsshaders.txt",
+                "config/iris.properties",
+                "config/oculus.properties",
+            ],
+        )?);
         Ok(packs)
     }
 }

@@ -4,8 +4,8 @@ impl Migrator for Options {
     fn id(&self) -> Category {
         Category::Options
     }
-    fn paths(&self, _dir: &Dir) -> io::Result<Vec<PathBuf>> {
-        Ok(vec!["options.txt".into()])
+    fn paths(&self, dir: &Dir) -> io::Result<Vec<PathBuf>> {
+        files(dir, &["options.txt"])
     }
     fn warning(&self, dir: &Dir, path: &Path, target: &McVersion) -> Option<Warning> {
         version_warning(self.id(), read_version(dir, path), target)
