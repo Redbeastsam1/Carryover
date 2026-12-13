@@ -276,7 +276,7 @@ async fn capture_phase0() {
     let (exec_tx, exec_rx) = mpsc::channel(8);
     let exec_id = state.next_op_id;
     state.next_op_id += 1;
-    state.run = Run::migration(&plan, review::path(&inst.root));
+    state.run = Run::migration(&plan);
     state.run_engine = Some(shot_engine);
     state.executing = Some(exec_id);
     state.active_receivers.insert(
@@ -959,7 +959,7 @@ async fn capture_phase2c() {
 
     // Friendly Report failures + expanded redacted technical details + Save details button.
     state.handle_command(ControllerCommand::DismissError);
-    let mut run = Run::restore("snap-20261213-unclean", review::path(&dst_dir));
+    let mut run = Run::restore("snap-20261213-unclean");
     run.outcome_details = Some(crate::errors::redact_home(&format!(
         "operation failed: session lock unavailable: {}",
         home_err.display()

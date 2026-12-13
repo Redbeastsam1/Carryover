@@ -230,6 +230,8 @@ fn is_ui_message(msg: &str) -> bool {
     matches!(
         msg,
         crate::review::UNSAFE
+            | crate::controller::BACKUP_DESTINATION_UNAVAILABLE
+            | crate::controller::BACKUP_DESTINATION_CHANGED
             | "Choose at least one category."
             | "Enter a valid instance name and Minecraft version."
             | "Wait for backup removal to finish."

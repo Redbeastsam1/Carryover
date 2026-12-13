@@ -29,6 +29,8 @@ component ResultSection inherits SurfaceCard {
 export component ReportScreen inherits Rectangle {
     in property <ReportView> result;
     in property <bool> allow-undo;
+    in property <string> undo-path;
+    in property <bool> listing;
     callback request-undo(string, string);
     callback backups();
     callback save-details(string);
@@ -136,9 +138,16 @@ export component ReportScreen inherits Rectangle {
                     Text { text: "Snapshot ID"; color: Theme.text-muted; font-size: Metrics.font-pill; }
                     Text { text: root.result.snapshot == "" ? "No snapshot" : root.result.snapshot; color: Theme.text; font-size: Metrics.font-body; wrap: char-wrap; }
                 }
-                if root.allow-undo && !root.result.undo && root.result.snapshot != "" && root.result.destination-path != "": AppButton {
+                if !root.listing && !root.result.undo && root.result.snapshot != "" && root.undo-path == "": Text {
+                    text: "Undo unavailable. The backup’s destination is not registered or the backup is missing.";
+                    max-width: 260px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                if !root.result.undo && root.result.snapshot != "": AppButton {
+                    enabled: root.allow-undo && root.undo-path != "";
                     text: root.result.duplicate ? "Undo (recommended)" : "Undo";
-                    clicked => { root.request-undo(root.result.snapshot, root.result.destination-path); }
+                    clicked => { root.request-undo(root.result.snapshot, root.undo-path); }
                 }
             }
         }

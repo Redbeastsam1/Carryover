@@ -219,6 +219,13 @@ export component ReviewScreen inherits Rectangle {
                         wrap: word-wrap;
                     }
                 }
+                if root.run-path == "": Text {
+                    text: "Run unavailable. The destination folder is not registered. Choose a destination and create a new plan.";
+                    color: Theme.warning;
+                    font-size: Metrics.font-caption;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
+                }
                 keep-going := CheckBox { text: "Continue on error"; }
                 AppButton {
                     text: root.inplace-mods ? "Run updates" : "Run migration";

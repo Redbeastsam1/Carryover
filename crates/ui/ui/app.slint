@@ -89,12 +89,13 @@ export component MainWindow inherits Window {
     in-out property <string> undo-id;
     in-out property <string> undo-path;
     in property <bool> recoverable;
+    in property <string> report-undo-path;
     in property <string> protected-id;
     in-out property <string> delete-id;
     in-out property <string> delete-path;
     private property <bool> irreversible;
-    callback delete-backup(string, bool, bool);
-    callback undo(string, bool);
+    callback delete-backup(string, string, bool, bool);
+    callback undo(string, string, bool);
     in property <RunView> run-view;
     in-out property <bool> confirm-cancel;
     callback cancel-run();
@@ -469,7 +470,9 @@ export component MainWindow inherits Window {
                     height: 100%;
                     result: root.result;
                     show-details <=> root.report-show-details;
-                    allow-undo: root.recoverable && !root.listing && !root.planning;
+                    undo-path: root.report-undo-path;
+                    listing: root.listing || root.instances-loading;
+                    allow-undo: root.recoverable && !root.listing && !root.instances-loading && !root.planning;
                     request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
                     backups => { root.navigate(Screen.backups); }
                     save-details(text) => { root.save-error-details(text); }
@@ -479,7 +482,7 @@ export component MainWindow inherits Window {
                     has-instances: root.instances.length > 0;
                     rows: root.snapshots;
                     loading: root.listing;
-                    busy: root.executing || root.planning;
+                    busy: root.executing || root.planning || root.instances-loading;
                     go-to-home => { root.navigate(Screen.home); }
                     request-delete(id, path) => { root.irreversible = root.protected-id == id; root.delete-id = id; root.delete-path = path; }
                     refresh => { root.refresh-snapshots(); }
@@ -724,7 +727,7 @@ export component MainWindow inherits Window {
         init => { root.delete-cancel-focused = self.cancel-focused; }
         changed cancel-focused => { root.delete-cancel-focused = self.cancel-focused; }
         dismissed => { root.delete-id = ""; root.delete-path = ""; }
-        accepted(closed) => { root.delete-backup(root.delete-id, root.irreversible, closed); root.delete-id = ""; root.delete-path = ""; }
+        accepted(closed) => { root.delete-backup(root.delete-id, root.delete-path, root.irreversible, closed); root.delete-id = ""; root.delete-path = ""; }
     }
     if root.undo-id != "": ConfirmOverlay {
         require-closed: true;
@@ -735,6 +738,6 @@ export component MainWindow inherits Window {
         init => { root.undo-cancel-focused = self.cancel-focused; }
         changed cancel-focused => { root.undo-cancel-focused = self.cancel-focused; }
         dismissed => { root.undo-id = ""; root.undo-path = ""; }
-        accepted(closed) => { root.undo(root.undo-id, closed); root.undo-id = ""; root.undo-path = ""; }
+        accepted(closed) => { root.undo(root.undo-id, root.undo-path, closed); root.undo-id = ""; root.undo-path = ""; }
     }
 }

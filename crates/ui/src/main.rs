@@ -49,6 +49,7 @@ impl UiSink for SlintUiSink {
             UiUpdate::Protected(id) => ui.set_protected_id(id.into()),
             UiUpdate::Result(view) => {
                 ui.set_recoverable(false);
+                ui.set_report_undo_path("".into());
                 ui.set_result(*view)
             }
             UiUpdate::Listing(id) => {
@@ -58,10 +59,10 @@ impl UiSink for SlintUiSink {
             UiUpdate::Snapshots(id, rows) => {
                 // Ignore an older listing if a refresh or data source switch overtook it.
                 if ui.get_snapshot_request().as_str() == id.to_string() {
-                    ui.set_recoverable(
-                        rows.iter()
-                            .any(|s| s.can_undo && s.id == ui.get_result().snapshot),
-                    );
+                    let snapshot = ui.get_result().snapshot;
+                    let row = rows.iter().find(|row| row.id == snapshot);
+                    ui.set_recoverable(row.is_some_and(|row| row.can_undo && !row.path.is_empty()));
+                    ui.set_report_undo_path(row.map(|row| row.path.clone()).unwrap_or_default());
                     ui.set_snapshots(ModelRc::new(VecModel::from(rows)));
                     ui.set_listing(false);
                 }
@@ -365,13 +366,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let list_worker = Arc::clone(&controller);
     window.on_refresh_snapshots(move || list_worker.send(ControllerCommand::RefreshSnapshots));
     let undo_worker = Arc::clone(&controller);
-    window.on_undo(move |id, closed| {
-        undo_worker.send(ControllerCommand::Undo(id.to_string(), closed))
+    window.on_undo(move |id, path, closed| {
+        undo_worker.send(ControllerCommand::Undo(
+            id.to_string(),
+            path.to_string(),
+            closed,
+        ))
     });
     let delete = controller.clone();
-    window.on_delete_backup(move |id, force, closed| {
+    window.on_delete_backup(move |id, path, force, closed| {
         delete.send(ControllerCommand::DeleteBackup(
             id.to_string(),
+            path.to_string(),
             force,
             closed,
         ))

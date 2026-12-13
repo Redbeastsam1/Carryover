@@ -5,7 +5,6 @@ use std::collections::{HashMap, VecDeque};
 #[derive(Default)]
 pub struct Run {
     pub labels: HashMap<String, String>,
-    pub destination_path: String,
     pub outcome_details: Option<String>,
     pub operation: Option<String>,
     total_bytes: u64,
@@ -21,10 +20,9 @@ pub struct Run {
 }
 
 impl Run {
-    pub fn migration(plan: &Plan, destination_path: String) -> Self {
+    pub fn migration(plan: &Plan) -> Self {
         let mut run = Self {
             mod_update: review::inplace(plan),
-            destination_path,
             ..Default::default()
         };
         for action in plan.actions.iter().filter(|a| a.selected) {
@@ -46,10 +44,9 @@ impl Run {
         run
     }
 
-    pub fn restore(snapshot: &str, destination_path: String) -> Self {
+    pub fn restore(snapshot: &str) -> Self {
         let mut run = Self {
             undo: true,
-            destination_path,
             ..Default::default()
         };
         run.view.stage = "Undo".into();
