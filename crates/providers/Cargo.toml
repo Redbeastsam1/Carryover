@@ -7,10 +7,15 @@ repository = "https://example.invalid/carryover"
 
 [dependencies]
 carryover-types.workspace = true
+# Platform cache directory for Mojang version manifest caching.
+directories = "6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+# Atomic same-directory temp files for manifest cache writes and isolated tests.
+tempfile = "3"
 tokio.workspace = true
+tracing = "0.1"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

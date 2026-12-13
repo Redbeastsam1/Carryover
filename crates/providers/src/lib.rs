@@ -10,4 +10,6 @@ pub trait Modrinth: Provider {}
 pub trait CurseForge: Provider {}
 
 mod modrinth;
+mod mojang;
 pub use modrinth::*;
+pub use mojang::*;

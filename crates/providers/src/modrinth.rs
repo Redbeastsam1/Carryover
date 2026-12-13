@@ -37,6 +37,13 @@ pub trait Http: Send + Sync + 'static {
     ) -> impl Future<Output = Result<DownloadResponse, EngineError>> + Send {
         std::future::ready(Err(failure("downloads unsupported")))
     }
+    fn get_json(
+        &self,
+        _url: &str,
+        _agent: &str,
+    ) -> impl Future<Output = Result<Response, EngineError>> + Send {
+        std::future::ready(Err(failure("JSON GET unsupported")))
+    }
     fn post(
         &self,
         url: &str,
@@ -45,6 +52,7 @@ pub trait Http: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Response, EngineError>> + Send;
 }
 
+#[derive(Clone)]
 pub struct RustlsHttp(reqwest::Client);
 
 fn failure(error: impl std::fmt::Display) -> EngineError {
@@ -85,12 +93,55 @@ impl Http for RustlsHttp {
         })
     }
 
+    async fn get_json(&self, url: &str, agent: &str) -> Result<Response, EngineError> {
+        const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+        validate_allowlisted_host(url, &["piston-meta.mojang.com"])?;
+        let mut r = self
+            .0
+            .get(url)
+            .timeout(Duration::from_secs(30))
+            .header(reqwest::header::USER_AGENT, agent)
+            .send()
+            .await
+            .map_err(failure)?;
+        let number = |key: &str| r.headers().get(key)?.to_str().ok()?.parse().ok();
+        let status = r.status().as_u16();
+        let remaining = number("x-ratelimit-remaining");
+        let reset_seconds = number("x-ratelimit-reset");
+        let retry_after = number("retry-after");
+        if r.content_length()
+            .is_some_and(|n| n > MAX_JSON_BYTES as u64)
+        {
+            return Err(failure("metadata response too large"));
+        }
+        let body = if r.status().is_success() {
+            let mut bytes = Vec::new();
+            while let Some(chunk) = r.chunk().await.map_err(failure)? {
+                if bytes.len().saturating_add(chunk.len()) > MAX_JSON_BYTES {
+                    return Err(failure("metadata response too large"));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            serde_json::from_slice(&bytes).map_err(failure)?
+        } else {
+            Value::Null
+        };
+        Ok(Response {
+            status,
+            remaining,
+            reset_seconds,
+            retry_after,
+            body,
+        })
+    }
+
     async fn post(
         &self,
         url: &str,
         user_agent: &str,
         body: &Value,
     ) -> Result<Response, EngineError> {
+        validate_allowlisted_host(url, &["api.modrinth.com"])?;
         let response = self
             .0
             .post(url)
@@ -186,6 +237,10 @@ impl<H: Http> ModrinthClient<H> {
             next: Arc::new(Mutex::new(Instant::now())),
             hashes: vec![],
         }
+    }
+
+    pub fn http(&self) -> &Arc<H> {
+        &self.http
     }
 
     /// Bind one SHA-512 per installed row in scanner order. Duplicate hashes
@@ -325,18 +380,26 @@ pub struct DownloadResponse {
     pub body: DownloadBody,
 }
 
-pub fn validate_url(url: &str) -> Result<(), EngineError> {
+pub fn validate_allowlisted_host(url: &str, hosts: &[&str]) -> Result<(), EngineError> {
     let u = reqwest::Url::parse(url).map_err(failure)?;
+    let Some(host) = u.host_str() else {
+        return Err(failure("untrusted URL"));
+    };
     if u.scheme() != "https"
-        || u.host_str() != Some("cdn.modrinth.com")
+        || !hosts.contains(&host)
         || u.port().is_some()
         || !u.username().is_empty()
         || u.password().is_some()
         || u.fragment().is_some()
     {
-        return Err(failure("untrusted download URL"));
+        return Err(failure("untrusted URL"));
     }
     Ok(())
+}
+
+pub fn validate_url(url: &str) -> Result<(), EngineError> {
+    validate_allowlisted_host(url, &["cdn.modrinth.com"])
+        .map_err(|_| failure("untrusted download URL"))
 }
 
 fn rate(
