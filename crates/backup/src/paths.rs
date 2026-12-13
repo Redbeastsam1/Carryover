@@ -102,8 +102,7 @@ pub(crate) fn separate(a: &Path, b: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Session locks are existing files only. Use the OS exclusive lock and
-/// a POSIX record lock on Unix to interoperate with Java FileChannel.
+/// Lock existing files only, without creating or truncating session.lock.
 pub(crate) fn locks(dir: &Dir) -> io::Result<Vec<std::fs::File>> {
     let mut names = vec![PathBuf::from("session.lock")];
     if inspect(dir, Path::new("saves"))?.is_some() {
@@ -123,7 +122,10 @@ pub(crate) fn locks(dir: &Dir) -> io::Result<Vec<std::fs::File>> {
             .open_with(name, OpenOptions::new().read(true).write(true))?
             .into_std();
         file.try_lock().map_err(io::Error::from)?;
-        #[cfg(unix)]
+        // Darwin arbitrates flock and Java FileChannel's POSIX locks together.
+        // Taking both would conflict with our own exclusive lock. Linux needs
+        // both because its local flock and fcntl locks are independent.
+        #[cfg(all(unix, not(target_os = "macos")))]
         rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive)?;
         result.push(file);
     }

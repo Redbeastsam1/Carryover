@@ -158,7 +158,7 @@ and preservation of interrupted directories.
 | Operation | Linux and macOS | Windows |
 |---|---|---|
 | New name and overwrite | No-replace rename via rustix (macOS RENAME_EXCL). Replace via directory-relative rename | New files use hard-link publication and temporary name cleanup. Overwrites use rename. Filesystems without hard links can refuse new files |
-| Session lock | Standard exclusive lock and POSIX record lock. java_style_lock_blocks_a_second_process exercises the latter | Standard exclusive file lock. free_space_margin_and_busy_world exercises contention. No POSIX call |
+| Session lock | Exclusive file lock on both platforms plus a POSIX record lock on Linux. java_style_lock_blocks_a_second_process checks Java interoperability | Standard exclusive file lock. free_space_margin_and_busy_world exercises contention. No POSIX call |
 | Links | Unix symlink fixtures check source, destination and recursive skips | Reject reparse points including roots. windows_directory_links_and_separator_aliases tests symlinks when the account has creation privilege. Junctions and other reparse types lack direct fixtures |
 | Access permissions | Unix mode 0600 checked by fresh_publication_is_private_and_leaves_one_name | Inherited directory ACLs. No private-mode guarantee or explicit ACL preservation |
 | Path handling | Portable collision checks include normalization and case. macOS volume behavior needs native validation | Normalize separators for collision keys. Canonical roots and long Unicode paths need native validation |
@@ -174,7 +174,8 @@ tests use cfg(unix), including the post-allocation warning backpressure fixture.
 Execute checks both roots and undo checks the destination. Existing
 session.lock and saves/*/session.lock files are opened for locking without
 creation or truncation. The worker holds exclusive nonblocking file locks
-and, on Unix, POSIX record locks for Java FileChannel interoperability.
+and, on Linux, POSIX record locks for Java FileChannel interoperability.
+macOS checks both lock types together, so requesting both would block the worker on its own lock.
 Inspection, opening or locking errors emit GameRunning and refuse the operation.
 Recursive copies omit session.lock and direct session.lock targets are reserved.
 Missing locks, games starting later, custom world paths, noncooperating programs
