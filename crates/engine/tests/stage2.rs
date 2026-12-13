@@ -438,3 +438,17 @@ async fn existing_target_obeys_policy_and_undo_preserves_external_edits() {
         assert_eq!(fs::read(resolved).unwrap(), b"edited");
     }
 }
+
+#[tokio::test]
+async fn retirement_ids_use_the_installed_filename() {
+    let f = Fixture::new("good", &["a"]);
+    let p = f.plan(f.request("source")).await;
+    let [download, delete] = p.actions.as_slice() else {
+        panic!()
+    };
+    assert!(matches!(download.kind, ActionKind::Download { .. }));
+    assert_eq!(download.id, "mod:a.jar");
+    assert_eq!(delete.id, "retire:a.jar");
+    assert_eq!(delete.kind, ActionKind::Delete);
+    assert_eq!(delete.destination, download.source);
+}

@@ -193,3 +193,11 @@ available through the engine API even when there is no CLI or UI control.
   by action ID and source-relative path. `Report.resolved_destinations` maps
   action IDs to actual destination-relative paths, including CopyAs names.
   Reports saved before v0.4 deserialize with an empty map.
+
+### Mod action pairing
+
+For an in-place update from `old.jar` to a different filename, the Download
+ID is `mod:old.jar` and the immediately following Delete ID is
+`retire:old.jar`. Both suffixes are the exact local filename, including
+case and extension. Delete targets the Download source. A same-name update
+uses a single backed-up Download. Unticking Download suppresses its Delete.
