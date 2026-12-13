@@ -5,6 +5,7 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct Detection {
@@ -25,6 +26,12 @@ fn directory(i: &Instance) -> Result<Dir, EngineError> {
 }
 
 fn metadata(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
+    entry_metadata(dir, path, false)
+}
+
+// Reject a link at an action root or above it. Nested links inside a
+// directory action are skipped and reported by the executor.
+fn entry_metadata(dir: &Dir, path: &Path, reject_links: bool) -> io::Result<Option<Metadata>> {
     let mut part = PathBuf::new();
     for c in path.components() {
         part.push(c);
@@ -33,15 +40,12 @@ fn metadata(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        #[cfg(windows)]
-        {
-            use cap_std::fs::MetadataExt;
-            if m.file_attributes() & 0x400 != 0 {
-                return Ok(None);
-            }
-        }
-        if m.file_type().is_symlink() {
-            return Ok(None);
+        if is_link(&m) {
+            return if reject_links {
+                Err(io::Error::other(format!("link at {}", part.display())))
+            } else {
+                Ok(None)
+            };
         }
         if part == path {
             return Ok(Some(m));
@@ -51,6 +55,29 @@ fn metadata(dir: &Dir, path: &Path) -> io::Result<Option<Metadata>> {
         }
     }
     Ok(None)
+}
+
+fn is_link(m: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use cap_std::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    m.file_type().is_symlink()
+}
+
+fn phase_two_children(dir: &Dir, parent: &str) -> io::Result<Vec<PathBuf>> {
+    entry_metadata(dir, Path::new(parent), true)?;
+    children(dir, parent)
+}
+
+fn phase_two_files(dir: &Dir, names: &[&str]) -> io::Result<Vec<PathBuf>> {
+    for name in names {
+        entry_metadata(dir, Path::new(name), true)?;
+    }
+    files(dir, names)
 }
 
 fn files(dir: &Dir, names: &[&str]) -> io::Result<Vec<PathBuf>> {
@@ -75,7 +102,10 @@ fn children(dir: &Dir, parent: &str) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn measure(dir: &Dir, path: &Path) -> io::Result<Detection> {
+fn measure(dir: &Dir, path: &Path, strict_names: bool) -> io::Result<Detection> {
+    if strict_names {
+        entry_metadata(dir, path, true)?;
+    }
     let mut out = Detection::default();
     let mut stack = vec![path.to_owned()];
     while let Some(p) = stack.pop() {
@@ -87,6 +117,17 @@ fn measure(dir: &Dir, path: &Path) -> io::Result<Detection> {
         let Some(m) = metadata(dir, &p)? else {
             continue;
         };
+        if strict_names
+            && !p
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(portable_component)
+        {
+            return Err(io::Error::other(format!(
+                "unsafe file name at {}",
+                p.display()
+            )));
+        }
         if p == path {
             out.entries = 1
         }
@@ -116,7 +157,7 @@ pub trait Migrator: Send + Sync {
         let dir = directory(source)?;
         let mut total = Detection::default();
         for path in self.paths(&dir).map_err(error)? {
-            let entry = measure(&dir, &path).map_err(error)?;
+            let entry = measure(&dir, &path, false).map_err(error)?;
             total.entries += entry.entries;
             total.files += entry.files;
             total.bytes = total
@@ -128,6 +169,9 @@ pub trait Migrator: Send + Sync {
     }
     fn warning(&self, _dir: &Dir, _path: &Path, _target: &McVersion) -> Option<Warning> {
         None
+    }
+    fn warnings(&self, dir: &Dir, path: &Path, target: &McVersion) -> Vec<Warning> {
+        self.warning(dir, path, target).into_iter().collect()
     }
     fn plan(
         &self,
@@ -147,8 +191,14 @@ pub trait Migrator: Send + Sync {
             warnings: vec![],
             fingerprint: String::new(),
         };
+        let strict_names = matches!(category, Category::Litematica | Category::Schematics);
+        let version = request
+            .target_version
+            .as_ref()
+            .filter(|v| v.data_version.is_some() || v.release != target.version.release)
+            .unwrap_or(&target.version);
         for path in self.paths(&dir).map_err(error)? {
-            let measure = measure(&dir, &path).map_err(error)?;
+            let measure = measure(&dir, &path, strict_names).map_err(error)?;
             if measure.entries == 0 {
                 continue;
             }
@@ -172,13 +222,7 @@ pub trait Migrator: Send + Sync {
             } else {
                 ActionKind::Copy
             };
-            if let Some(w) = self.warning(
-                &dir,
-                &path,
-                request.target_version.as_ref().unwrap_or(&target.version),
-            ) {
-                plan.warnings.push(w);
-            }
+            plan.warnings.extend(self.warnings(&dir, &path, version));
             plan.actions.push(Action {
                 id,
                 selected: kind != ActionKind::Skip,
@@ -202,7 +246,39 @@ fn entry_name(path: &Path, prefix: &str) -> Option<String> {
     } else {
         path.strip_prefix(prefix).unwrap_or(path)
     };
-    rel.to_str().map(str::to_owned)
+    let mut parts = Vec::new();
+    for part in rel.components() {
+        if let std::path::Component::Normal(s) = part {
+            parts.push(s.to_str()?);
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+pub(crate) fn portable_component(name: &str) -> bool {
+    if name.is_empty() || name.len() > 255 {
+        return false;
+    }
+    let mut parts = Path::new(name).components();
+    if !matches!(parts.next(), Some(std::path::Component::Normal(_))) || parts.next().is_some() {
+        return false;
+    }
+    let upper = portable_key(name);
+    let stem = upper.split('.').next().unwrap_or_default().trim_end();
+    let device = matches!(stem, "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        });
+    !device
+        && !upper.contains("..")
+        && !upper.ends_with([' ', '.'])
+        && !upper.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+        && !upper.chars().any(char::is_control)
+}
+
+fn portable_key(name: &str) -> String {
+    name.nfkc().flat_map(char::to_uppercase).collect()
 }
 
 fn version_warning(
@@ -404,5 +480,164 @@ mod tests {
             worlds::collect_world_data_versions(&[instance_at("a", &a), instance_at("b", &b)]);
         assert_eq!(collected.get("1.21.4"), Some(&4189));
         assert_eq!(collected.get("26.4"), None);
+    }
+
+    fn write_nbt(path: &Path, raw: &[u8]) {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(raw).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, gz.finish().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn phase2_migrators_detect_and_check_schematic_headers_and_xaero_remaps() {
+        use std::collections::BTreeMap;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let dst = dir.path().join("dst");
+        fs::create_dir_all(&dst).unwrap();
+
+        fs::create_dir_all(src.join("xaero/minimap/Multiplayer_old.example.com_25565")).unwrap();
+        fs::write(
+            src.join("xaero/minimap/Multiplayer_old.example.com_25565/waypoints.txt"),
+            b"wp",
+        )
+        .unwrap();
+        fs::create_dir_all(src.join("xaero/world-map/SingleWorld")).unwrap();
+        fs::write(src.join("xaero/world-map/SingleWorld/map.zip"), b"map").unwrap();
+        fs::create_dir_all(src.join("XaeroWaypoints_BACKUP240807/old")).unwrap();
+        fs::write(src.join("XaeroWaypoints_BACKUP240807/old/a.txt"), b"bak").unwrap();
+        fs::create_dir_all(src.join("config/xaero/minimap")).unwrap();
+        fs::write(src.join("config/xaero/minimap/client.cfg"), b"cfg").unwrap();
+
+        fs::create_dir_all(src.join("config/litematica")).unwrap();
+        fs::write(src.join("config/litematica/area.json"), b"{}").unwrap();
+        fs::write(src.join("config/malilib.json"), b"{}").unwrap();
+
+        #[derive(Serialize)]
+        struct Litematic {
+            #[serde(rename = "MinecraftDataVersion")]
+            dv: i32,
+        }
+        #[derive(Serialize)]
+        struct SpongeV3Root {
+            #[serde(rename = "Schematic")]
+            schematic: SpongeV3Inner,
+        }
+        #[derive(Serialize)]
+        struct SpongeV3Inner {
+            #[serde(rename = "DataVersion")]
+            dv: i32,
+        }
+        #[derive(Serialize)]
+        struct SpongeV2 {
+            #[serde(rename = "DataVersion")]
+            dv: i32,
+        }
+        #[derive(Serialize)]
+        struct LegacySchematic {
+            #[serde(rename = "Materials")]
+            materials: String,
+        }
+
+        write_nbt(
+            &src.join("schematics/NewCastle.litematic"),
+            &fastnbt::to_bytes(&Litematic { dv: 5136 }).unwrap(),
+        );
+        write_nbt(
+            &src.join("schematics/sub/V3Farm.schem"),
+            &fastnbt::to_bytes(&SpongeV3Root {
+                schematic: SpongeV3Inner { dv: 5136 },
+            })
+            .unwrap(),
+        );
+        write_nbt(
+            &src.join("schematics/Older.schem"),
+            &fastnbt::to_bytes(&SpongeV2 { dv: 3465 }).unwrap(),
+        );
+        write_nbt(
+            &src.join("schematics/Old.schematic"),
+            &fastnbt::to_bytes(&LegacySchematic {
+                materials: "Alpha".into(),
+            })
+            .unwrap(),
+        );
+        fs::write(src.join("schematics/Corrupt.litematic"), b"not-nbt").unwrap();
+
+        let src_inst = instance_at("src", &src);
+        let dst_inst = instance_at("dst", &dst);
+        let detected = detect_all(&src_inst).unwrap();
+        let cats: Vec<_> = detected.iter().map(|d| d.category).collect();
+        assert!(cats.contains(&Category::Xaero));
+        assert!(cats.contains(&Category::Litematica));
+        assert!(cats.contains(&Category::Schematics));
+        let xaero_det = detected
+            .iter()
+            .find(|d| d.category == Category::Xaero)
+            .unwrap();
+        assert_eq!(xaero_det.files, 3);
+
+        let req = PlanRequest {
+            mod_selection: None,
+            server_remap: BTreeMap::new(),
+            from: "src".into(),
+            to: Destination::Existing("dst".into()),
+            target_version: Some(McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            }),
+            conflict_policy: ConflictPolicy::Overwrite,
+            include: vec![Category::Schematics],
+        };
+        let schem_plan = schematics::Schematics
+            .plan(&src_inst, &dst_inst, &req)
+            .unwrap();
+        assert_eq!(schem_plan.actions.len(), 5);
+        assert_eq!(
+            schem_plan.warnings,
+            vec![
+                Warning::ReviewCompatibility {
+                    category: Category::Schematics,
+                    entry: Some("Corrupt.litematic".into()),
+                },
+                Warning::ReviewCompatibility {
+                    category: Category::Schematics,
+                    entry: Some("NewCastle.litematic".into()),
+                },
+                Warning::ReviewCompatibility {
+                    category: Category::Schematics,
+                    entry: Some("Old.schematic".into()),
+                },
+                Warning::ReviewCompatibility {
+                    category: Category::Schematics,
+                    entry: Some("sub/V3Farm.schem".into()),
+                },
+            ]
+        );
+
+        let mut bad_req = req.clone();
+        bad_req.include = vec![Category::Xaero];
+        bad_req.server_remap = BTreeMap::from([("SingleWorld".into(), "Multiplayer_x".into())]);
+        assert!(xaero::Xaero.plan(&src_inst, &dst_inst, &bad_req).is_err());
+
+        bad_req.server_remap =
+            BTreeMap::from([("Multiplayer_missing".into(), "Multiplayer_x".into())]);
+        assert!(xaero::Xaero.plan(&src_inst, &dst_inst, &bad_req).is_err());
+
+        bad_req.server_remap = BTreeMap::from([(
+            "Multiplayer_old.example.com_25565".into(),
+            "Multiplayer_new.example.com_25565".into(),
+        )]);
+        let xaero_plan = xaero::Xaero.plan(&src_inst, &dst_inst, &bad_req).unwrap();
+        let remapped = xaero_plan
+            .actions
+            .iter()
+            .find(|a| a.source == Path::new("xaero/minimap/Multiplayer_old.example.com_25565"))
+            .unwrap();
+        assert_eq!(remapped.kind, ActionKind::CopyAs);
+        assert_eq!(
+            remapped.destination,
+            Path::new("xaero/minimap/Multiplayer_new.example.com_25565")
+        );
     }
 }

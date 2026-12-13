@@ -154,6 +154,7 @@ impl Fixture {
             target_version: Some(version()),
             include: vec![Category::Mods],
             mod_selection: None,
+            server_remap: Default::default(),
             conflict_policy: ConflictPolicy::Overwrite,
         }
     }

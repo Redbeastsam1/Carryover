@@ -448,16 +448,12 @@ pub fn resolve_versions(
 ) -> Vec<MinecraftVersionInfo> {
     manifest
         .iter()
-        .map(|entry| {
-            let data_version = curated_data_version(&entry.id)
-                .or_else(|| world_data_versions.get(&entry.id).copied());
-            MinecraftVersionInfo {
-                version: McVersion {
-                    release: entry.id.clone(),
-                    data_version,
-                },
-                kind: entry.kind,
-            }
+        .map(|entry| MinecraftVersionInfo {
+            version: McVersion {
+                release: entry.id.clone(),
+                data_version: lookup_data_version(&entry.id, world_data_versions),
+            },
+            kind: entry.kind,
         })
         .collect()
 }
@@ -466,7 +462,21 @@ pub fn lookup_data_version(
     release: &str,
     world_data_versions: &HashMap<String, i32>,
 ) -> Option<i32> {
-    curated_data_version(release).or_else(|| world_data_versions.get(release).copied())
+    let world = world_data_versions.get(release).copied();
+    let curated = curated_data_version(release);
+    match (world, curated) {
+        (Some(w), Some(c)) if w != c => {
+            tracing::warn!(
+                release,
+                world_data_version = w,
+                curated_data_version = c,
+                "world level.dat DataVersion disagrees with curated table; preferring world DataVersion"
+            );
+            Some(w)
+        }
+        (Some(w), _) => Some(w),
+        (None, c) => c,
+    }
 }
 
 fn unix_now() -> Result<u64, EngineError> {
@@ -639,5 +649,28 @@ mod tests {
         let refreshed = client.fetch_versions().await.unwrap();
         assert_eq!(refreshed[1].id, "26.4");
         assert_eq!(http.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn world_data_version_overrides_disagreeing_curated_entry() {
+        let mut worlds = HashMap::new();
+        worlds.insert("26.4".to_owned(), 5999);
+        assert_eq!(lookup_data_version("26.4", &worlds), Some(5999));
+
+        let resolved = resolve_versions(
+            &[
+                CachedVersion {
+                    id: "26.4".into(),
+                    kind: VersionKind::Release,
+                },
+                CachedVersion {
+                    id: "1.21.4".into(),
+                    kind: VersionKind::Release,
+                },
+            ],
+            &worlds,
+        );
+        assert_eq!(resolved[0].version.data_version, Some(5999));
+        assert_eq!(resolved[1].version.data_version, Some(4189));
     }
 }

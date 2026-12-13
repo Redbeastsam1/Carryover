@@ -674,7 +674,7 @@ dependencies = [
 
 [[package]]
 name = "carryover-types"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2865,6 +2865,7 @@ dependencies = [
  "flate2",
  "serde",
  "tempfile",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -239,6 +239,7 @@ async fn compatibility_warnings_populate_entries_and_cap_at_fifty_per_category()
         &engine,
         EngineCommand::Plan(PlanRequest {
             mod_selection: None,
+            server_remap: Default::default(),
             from: "src".into(),
             to: Destination::Existing("dst".into()),
             target_version: None,
@@ -291,6 +292,7 @@ async fn in_place_mods_plan_refuses_mismatched_target_version() {
         &engine,
         EngineCommand::Plan(PlanRequest {
             mod_selection: None,
+            server_remap: Default::default(),
             from: "src".into(),
             to: Destination::Existing("src".into()),
             target_version: Some(McVersion {
@@ -310,4 +312,25 @@ async fn in_place_mods_plan_refuses_mismatched_target_version() {
         ),
         "unexpected events: {events:?}"
     );
+}
+
+#[tokio::test]
+async fn world_data_version_preferred_over_curated_table_on_mismatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let inst_root = tmp.path().join("inst");
+    write_world(&inst_root, "CustomWorld", "26.4", 5999);
+    let http = FakeHttp::new(json!({
+        "latest": { "release": "26.4", "snapshot": "26.4" },
+        "versions": [
+            { "id": "26.4", "type": "release" }
+        ]
+    }));
+    let engine = RealEngine::with_http(vec![instance("src", &inst_root, "26.4")], http);
+    let events = collect(&engine, EngineCommand::ListMinecraftVersions).await;
+    let [Event::MinecraftVersions(list), Event::Completed] = events.as_slice() else {
+        panic!("unexpected events: {events:?}");
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].version.release, "26.4");
+    assert_eq!(list[0].version.data_version, Some(5999));
 }

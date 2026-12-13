@@ -73,6 +73,7 @@ fn request(actions: Vec<Action>) -> Plan {
             include: vec![Category::Worlds],
             conflict_policy: ConflictPolicy::Overwrite,
             mod_selection: None,
+            server_remap: Default::default(),
         },
         actions,
         warnings: vec![],

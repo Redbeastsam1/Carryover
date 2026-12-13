@@ -96,10 +96,11 @@ impl Store {
                         return Err(bad("stale destination"));
                     }
                     let name = PathBuf::from(format!("{i}.bak"));
+                    let backup_reader = retry_io(&r.destination, || dst.open(&r.destination))?;
                     publish(
                         &snap,
                         &name,
-                        dst.open(&r.destination)?,
+                        backup_reader,
                         before,
                         None,
                         |_| check_cancel(events),
@@ -110,6 +111,8 @@ impl Store {
                 }
             }
             m.save(&snap)?;
+            let mut tracker = store::Tracker::start(&m, &snap)?;
+            let mut known_dirs: BTreeSet<PathBuf> = m.created_dirs.iter().cloned().collect();
             check_cancel(events)?;
             events.emit(Event::Stage(Stage::Execute));
             if let Some(root) =
@@ -121,8 +124,9 @@ impl Store {
                         .ok_or_else(|| bad("missing instance name"))?,
                 );
                 dst.create_dir(&name)?;
-                m.created_dirs.push(name);
-                m.save(&snap)?;
+                m.created_dirs.push(name.clone());
+                known_dirs.insert(name.clone());
+                tracker.created_dir(&m, &snap, &name, true)?;
             }
             let mut start = 0;
             while start < m.records.len() && !events.stop_requested() {
@@ -159,9 +163,13 @@ impl Store {
                         let mut path = PathBuf::new();
                         for part in parent.components() {
                             path.push(part);
-                            if inspect(&dst, &path)?.is_none() {
-                                dst.create_dir(&path)?;
-                                m.created_dirs.push(path.clone());
+                            if !known_dirs.contains(&path) {
+                                if inspect(&dst, &path)?.is_none() {
+                                    dst.create_dir(&path)?;
+                                    m.created_dirs.push(path.clone());
+                                    tracker.created_dir(&m, &snap, &path, false)?;
+                                }
+                                known_dirs.insert(path.clone());
                             }
                         }
                         if !r.directory {
@@ -186,19 +194,19 @@ impl Store {
                                 downloaded.verify(&dst)?;
                             }
                             if matches!(r.input, Input::Download { .. }) {
-                                m.download(i, &dst, &snap, events)?;
+                                m.download(i, &dst, &snap, &mut tracker, events)?;
                                 total = m.records[i].output_bytes();
                             } else {
                                 // Persist intent before either atomic publication or unlink.
                                 m.records[i].state = State::Pending;
-                                m.save(&snap)?;
+                                tracker.record_state(&m, &snap, i, State::Pending)?;
                                 let r = &m.records[i];
                                 if let Some(expected) = &r.after {
                                     let input: Box<dyn Read + '_> = match &r.input {
                                         Input::Bytes(data) => Box::new(data.as_slice()),
                                         Input::File(p) => {
                                             inspect(&src, p)?;
-                                            Box::new(src.open(p)?)
+                                            Box::new(retry_io(p, || src.open(p))?)
                                         }
                                         _ => return Err(bad("missing input")),
                                     };
@@ -228,7 +236,7 @@ impl Store {
                                     )?;
                                     done += expected.bytes;
                                 } else {
-                                    dst.remove_file(&r.destination)?;
+                                    retry_io(&r.destination, || dst.remove_file(&r.destination))?;
                                 }
                             }
                         }
@@ -237,7 +245,7 @@ impl Store {
                             panic!("injected crash after publication");
                         }
                         m.records[i].state = State::Applied;
-                        m.save(&snap)?;
+                        tracker.record_state(&m, &snap, i, State::Applied)?;
                         m.records[i].verify(&dst)?;
                         check_cancel(events)?;
                         if i + 1 < end {
@@ -255,7 +263,7 @@ impl Store {
                 match result {
                     Ok(()) => {
                         m.completed.push(id.clone());
-                        m.save(&snap)?;
+                        tracker.completed_add(&m, &snap, &id)?;
                         progress(events, &id, ProgressUnit::Bytes, total, total);
                         progress(
                             events,
@@ -266,7 +274,7 @@ impl Store {
                         );
                     }
                     Err(error) => {
-                        m.failed.push(FailedAction {
+                        let failed = FailedAction {
                             kind: if error.kind() == io::ErrorKind::InvalidData {
                                 FailureKind::VerificationFailed
                             } else {
@@ -274,8 +282,11 @@ impl Store {
                             },
                             action_id: id.clone(),
                             reason: error.to_string(),
-                        });
-                        m.rollback(&dst, &snap, start, end, dirs)?;
+                        };
+                        m.failed.push(failed.clone());
+                        tracker.failed_add(&failed)?;
+                        m.rollback(&dst, &snap, &mut tracker, start, end, dirs)?;
+                        known_dirs = m.created_dirs.iter().cloned().collect();
                         if !keep_going || events.cancelled() {
                             break;
                         }
@@ -302,7 +313,7 @@ impl Store {
                     }
                 }
             }
-            m.save(&snap)?;
+            tracker.finish_execute(&m, &snap)?;
             Ok(())
         })();
         if let (Err(error), Some(action_id)) = (&outcome, active) {

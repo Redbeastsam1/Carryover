@@ -23,6 +23,7 @@ async fn collect(engine: &MockEngine, cmd: EngineCommand) -> Vec<Event> {
 async fn preview() -> Plan {
     let result = events(EngineCommand::Plan(PlanRequest {
         mod_selection: None,
+        server_remap: Default::default(),
         from: "vanilla".into(),
         to: Destination::Existing("prism".into()),
         target_version: None,
@@ -238,6 +239,7 @@ async fn updates_require_review() {
     assert!(rows.iter().any(|m|matches!(&m.status,UpdateStatus::NoBuildForTarget{alternatives} if !alternatives.is_empty())));
     let mut request = PlanRequest {
         mod_selection: None,
+        server_remap: Default::default(),
         from: "prism".into(),
         to: Destination::NewInstance {
             name: "新".into(),
@@ -296,6 +298,7 @@ async fn select_mod_by_both_installed_name_and_project() {
         conflict_policy: ConflictPolicy::Skip,
         include: vec![Category::Worlds, Category::Mods],
         mod_selection: None,
+        server_remap: Default::default(),
     };
     let all = planned(request.clone()).await;
     assert_eq!(all.actions.len(), 2);

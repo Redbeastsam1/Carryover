@@ -327,6 +327,7 @@ pub fn request(
         to,
         include,
         mod_selection: None,
+        server_remap: Default::default(),
         target_version: (!draft.target.trim().is_empty()).then(|| version(&draft.target)),
         conflict_policy: match draft.policy {
             0 => ConflictPolicy::Overwrite,

@@ -23,15 +23,11 @@ pub(super) async fn plan<H: Http>(
     if request.include == [Category::Mods] && request.conflict_policy == ConflictPolicy::KeepBoth {
         request.conflict_policy = ConflictPolicy::Overwrite;
     }
-    if request.include.is_empty()
-        || request.include.iter().any(|c| {
-            matches!(
-                c,
-                Category::Xaero | Category::Litematica | Category::Schematics
-            )
-        })
-    {
-        return Err(failed("planning this category is not implemented yet"));
+    if request.include.is_empty() {
+        return Err(failed("select at least one migration category"));
+    }
+    if !request.server_remap.is_empty() && !request.include.contains(&Category::Xaero) {
+        return Err(failed("server remapping requires the Xaero category"));
     }
     let mods = request.include.contains(&Category::Mods);
     let source = find(&request.from)?;
@@ -294,18 +290,31 @@ fn append_categories(
         .map(|a| a.id.clone())
         .collect();
     let skipped = owners.iter().any(|(_, id)| !selected.contains(id));
-    for migrator in migrators::REGISTRY.iter().filter(|m| includes(m.id())) {
-        let mut fragment = migrator.plan(source, target, &plan.request)?;
+    let fragments = migrators::REGISTRY
+        .iter()
+        .filter(|m| includes(m.id()))
+        .map(|m| m.plan(source, target, &plan.request))
+        .collect::<Result<Vec<_>, _>>()?;
+    // Dedicated migrators own their config paths when both categories are selected.
+    let dedicated_configs: HashSet<_> = fragments
+        .iter()
+        .flat_map(|fragment| &fragment.actions)
+        .filter(|a| matches!(a.category, Category::Xaero | Category::Litematica))
+        .filter(|a| a.source.starts_with("config"))
+        .map(|a| a.source.clone())
+        .collect();
+    for mut fragment in fragments {
         for mut a in fragment.actions {
             let original_id = a.id.clone();
             if a.category == Category::ModConfigs
-                && includes(Category::ShaderPacks)
-                && shader_setting(&a.source)
+                && (dedicated_configs.contains(&a.source)
+                    || includes(Category::ShaderPacks) && shader_setting(&a.source))
             {
                 fragment.warnings.retain(|w|!matches!(w,Warning::DestinationExists{action_id} if action_id==&original_id));
                 continue;
             }
-            if a.category == Category::ModConfigs || shader_setting(&a.source) {
+            let generic_config = a.category == Category::ModConfigs || shader_setting(&a.source);
+            if generic_config || dedicated_configs.contains(&a.source) {
                 if includes(Category::Mods) {
                     let name = a
                         .source
@@ -337,7 +346,7 @@ fn append_categories(
                         _ => {}
                     }
                 }
-                if a.kind != ActionKind::Skip {
+                if generic_config && a.kind != ActionKind::Skip {
                     let entry = a
                         .source
                         .strip_prefix("config")

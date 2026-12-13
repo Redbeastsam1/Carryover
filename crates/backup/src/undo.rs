@@ -1,6 +1,31 @@
 use super::*;
 
+fn metadata_matches(dir: &Dir, path: &Path, expected: Option<&DigestInfo>) -> io::Result<()> {
+    match (inspect(dir, path)?, expected) {
+        (None, None) => Ok(()),
+        (Some(meta), Some(expected)) if meta.is_file() && meta.len() == expected.bytes => Ok(()),
+        _ => Err(bad("conflict: file changed since execution")),
+    }
+}
+
 impl Record {
+    /// Hint-only check for snapshot listing: verifies types and exact byte sizes
+    /// without opening or hashing file payloads. `restore()` always verifies SHA-256.
+    pub(super) fn metadata_restorable(&self, dst: &Dir, snapshot: &Dir) -> io::Result<()> {
+        if self.directory {
+            if !inspect(dst, &self.destination)?.is_some_and(|m| m.is_dir()) {
+                return Err(bad("directory changed"));
+            }
+            return Ok(());
+        }
+        metadata_matches(dst, &self.destination, self.after.as_ref())?;
+        if let Some(path) = &self.backup_file {
+            metadata_matches(snapshot, path, self.before.as_ref())
+                .map_err(|_| bad("missing or damaged backup"))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn restorable(&self, dst: &Dir, snapshot: &Dir) -> io::Result<()> {
         if self.directory {
             if !inspect(dst, &self.destination)?.is_some_and(|m| m.is_dir()) {
@@ -23,16 +48,21 @@ impl Record {
         self.restorable(dst, snapshot)?;
         if !self.directory {
             match (&self.before, &self.backup_file) {
-                (Some(before), Some(path)) => publish(
-                    dst,
-                    &self.destination,
-                    snapshot.open(path)?,
-                    before,
-                    self.after.as_ref(),
-                    |_| Ok(()),
-                    |_, _| Ok(()),
-                )?,
-                (None, None) if self.after.is_some() => dst.remove_file(&self.destination)?,
+                (Some(before), Some(path)) => {
+                    let backup_reader = retry_io(path, || snapshot.open(path))?;
+                    publish(
+                        dst,
+                        &self.destination,
+                        backup_reader,
+                        before,
+                        self.after.as_ref(),
+                        |_| Ok(()),
+                        |_, _| Ok(()),
+                    )?
+                }
+                (None, None) if self.after.is_some() => {
+                    retry_io(&self.destination, || dst.remove_file(&self.destination))?
+                }
                 _ => return Err(bad("incomplete undo record")),
             }
             if digest(dst, &self.destination)? != self.before {
@@ -51,6 +81,7 @@ impl Manifest {
         &mut self,
         dst: &Dir,
         snapshot: &Dir,
+        tracker: &mut store::Tracker,
         start: usize,
         end: usize,
         dirs: usize,
@@ -63,15 +94,23 @@ impl Manifest {
                 record.restore(dst, snapshot)?;
             }
         }
+        if matches!(tracker, store::Tracker::Log(_)) {
+            for idx in start..end {
+                let state = self.records[idx].state;
+                if matches!(state, State::Planned | State::Undone) {
+                    tracker.record_state(self, snapshot, idx, state)?;
+                }
+            }
+        }
         self.clean_dirs(dst, dirs)?;
-        self.save(snapshot)
+        tracker.finish_rollback(self, snapshot)
     }
 
     pub(super) fn clean_dirs(&mut self, dst: &Dir, start: usize) -> io::Result<()> {
         for i in (start..self.created_dirs.len()).rev() {
             let path = &self.created_dirs[i];
             if inspect(dst, path)?.is_some_and(|m| m.is_dir()) {
-                match dst.remove_dir(path) {
+                match retry_io(path, || dst.remove_dir(path)) {
                     Ok(()) => {}
                     Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => continue,
                     Err(e) => return Err(e),
@@ -104,6 +143,7 @@ impl Store {
     ) -> io::Result<Report> {
         let (dir, _guard) = self.open(false)?;
         let (mut manifest, snap) = store::load(&dir, id)?;
+        let mut tracker = store::Tracker::start(&manifest, &snap)?;
         let active_records = manifest.records.iter().filter(|r| r.state.needs_undo());
         events.start(
             active_records
@@ -154,7 +194,7 @@ impl Store {
                 Ok(()) => {
                     restored.insert(action.clone());
                     result.resolved_destinations.insert(action.clone(), path);
-                    manifest.save(&snap)?;
+                    tracker.record_state(&manifest, &snap, i, State::Undone)?;
                     progress(events, &action, ProgressUnit::Bytes, bytes, bytes);
                     progress(events, &action, ProgressUnit::Items, 1, 1);
                 }
@@ -170,8 +210,8 @@ impl Store {
         }
         if !restored.is_empty() {
             manifest.clean_dirs(&dst, 0)?;
-            manifest.save(&snap)?;
         }
+        tracker.finish_undo(&manifest, &snap, !restored.is_empty())?;
         result.completed = restored.difference(&failed).cloned().collect();
         events.emit(Event::Stage(Stage::Verify));
         Ok(result)

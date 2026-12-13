@@ -44,10 +44,9 @@ struct Version {
     name: Option<String>,
 }
 
-fn read_version_named(dir: &Dir, path: &Path) -> Option<(Option<String>, i32)> {
+pub(crate) fn read_bounded_nbt(dir: &Dir, file: &Path) -> Option<Vec<u8>> {
     const LIMIT: u64 = 16 * 1024 * 1024;
-    let file = path.join("level.dat");
-    let m = metadata(dir, &file).ok()??;
+    let m = metadata(dir, file).ok()??;
     if !m.is_file() || m.len() > LIMIT {
         return None;
     }
@@ -60,6 +59,11 @@ fn read_version_named(dir: &Dir, path: &Path) -> Option<(Option<String>, i32)> {
         return None;
     }
     bounded_level(&bytes)?;
+    Some(bytes)
+}
+
+fn read_version_named(dir: &Dir, path: &Path) -> Option<(Option<String>, i32)> {
+    let bytes = read_bounded_nbt(dir, &path.join("level.dat"))?;
     let level: Level = fastnbt::from_bytes(&bytes).ok()?;
     let n = level.data.data_version;
     if n < 0 {

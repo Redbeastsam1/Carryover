@@ -5,6 +5,7 @@ mod planner;
 use providers::{Http, ModrinthClient, MojangClient, Provider, RustlsHttp};
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -117,6 +118,39 @@ impl RealEngine {
     }
 }
 
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
+
+struct ProgressThrottle {
+    now: fn() -> Instant,
+    interval: Duration,
+    last_emit: Cell<Option<Instant>>,
+}
+
+impl ProgressThrottle {
+    fn new(now: fn() -> Instant) -> Self {
+        Self {
+            now,
+            interval: PROGRESS_INTERVAL,
+            last_emit: Cell::new(None),
+        }
+    }
+
+    fn allow(&self, final_for_action: bool) -> bool {
+        let now = (self.now)();
+        if final_for_action {
+            self.last_emit.set(Some(now));
+            return true;
+        }
+        match self.last_emit.get() {
+            Some(prev) if now.saturating_duration_since(prev) < self.interval => false,
+            _ => {
+                self.last_emit.set(Some(now));
+                true
+            }
+        }
+    }
+}
+
 struct Sink<H> {
     client: Arc<ModrinthClient<H>>,
     tx: mpsc::Sender<Event>,
@@ -125,6 +159,7 @@ struct Sink<H> {
     bytes: Cell<u64>,
     last: Cell<u64>,
     undo: bool,
+    throttle: ProgressThrottle,
 }
 impl<H: Http> backup::Events for Sink<H> {
     fn download(
@@ -162,9 +197,11 @@ impl<H: Http> backup::Events for Sink<H> {
         }
     }
     fn emit(&self, mut event: Event) {
+        let mut forward = true;
         if let Event::Progress {
             unit,
             done,
+            total,
             bytes_done,
             ..
         } = &mut event
@@ -182,8 +219,11 @@ impl<H: Http> backup::Events for Sink<H> {
                 );
             }
             *bytes_done = self.bytes.get();
+            forward = self.throttle.allow(*done >= *total);
         }
-        let _ = self.tx.blocking_send(event);
+        if forward {
+            let _ = self.tx.blocking_send(event);
+        }
     }
     fn boundary(&self) {
         self.last.set(0);
@@ -255,6 +295,7 @@ impl<H: Http> Engine for RealEngine<H> {
                     bytes: Cell::default(),
                     last: Cell::default(),
                     undo: matches!(command, EngineCommand::Undo { .. }),
+                    throttle: ProgressThrottle::new(Instant::now),
                 };
                 let terminal = match disk_command(store, &instances, command, &sink) {
                     Ok(Event::Completed) => Event::Completed,
@@ -486,4 +527,152 @@ async fn check<H: Http>(
         installed.rows.push(row);
     }
     Ok((Event::Mods(installed.rows), installed.files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use backup::Events as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+
+    fn fake_now() -> Instant {
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        let base = *BASE.get_or_init(Instant::now);
+        base + Duration::from_millis(fake_clock_ms().load(Ordering::Relaxed))
+    }
+
+    fn fake_clock_ms() -> &'static AtomicU64 {
+        static CLOCK_MS: AtomicU64 = AtomicU64::new(0);
+        &CLOCK_MS
+    }
+
+    #[test]
+    fn progress_throttling_caps_rate_keeps_final_and_exact_bytes_with_fake_clock() {
+        let clock = fake_clock_ms();
+        clock.store(0, Ordering::Relaxed);
+
+        let (tx, mut rx) = mpsc::channel(256);
+        let ops = Operations::default();
+        let client = Arc::new(ModrinthClient::new(RustlsHttp::new().unwrap()));
+        let sink = Sink {
+            client,
+            tx,
+            op: ops.register(),
+            started: Cell::default(),
+            bytes: Cell::default(),
+            last: Cell::default(),
+            undo: false,
+            throttle: ProgressThrottle::new(fake_now),
+        };
+
+        // Simulate a 1 MiB file streamed in 16 x 64 KiB blocks over 120 ms, then a small action.
+        let chunk = 65_536u64;
+        let total1 = chunk * 16;
+        for step in 1..=16 {
+            clock.store(step * 8, Ordering::Relaxed); // 8 ms per block -> 128 ms total
+            sink.emit(Event::Progress {
+                action_id: "big".into(),
+                unit: ProgressUnit::Bytes,
+                done: step * chunk,
+                total: total1,
+                bytes_done: 0,
+            });
+        }
+        sink.emit(Event::Progress {
+            action_id: "big".into(),
+            unit: ProgressUnit::Items,
+            done: 1,
+            total: 1,
+            bytes_done: 0,
+        });
+        sink.boundary();
+
+        // Second action: 3 blocks all within 3 ms of "big"'s final event.
+        clock.store(130, Ordering::Relaxed);
+        sink.emit(Event::Progress {
+            action_id: "small".into(),
+            unit: ProgressUnit::Bytes,
+            done: 100,
+            total: 300,
+            bytes_done: 0,
+        });
+        clock.store(131, Ordering::Relaxed);
+        sink.emit(Event::Progress {
+            action_id: "small".into(),
+            unit: ProgressUnit::Bytes,
+            done: 200,
+            total: 300,
+            bytes_done: 0,
+        });
+        clock.store(132, Ordering::Relaxed);
+        sink.emit(Event::Progress {
+            action_id: "small".into(),
+            unit: ProgressUnit::Bytes,
+            done: 300,
+            total: 300,
+            bytes_done: 0,
+        });
+        sink.emit(Event::Progress {
+            action_id: "small".into(),
+            unit: ProgressUnit::Items,
+            done: 1,
+            total: 1,
+            bytes_done: 0,
+        });
+
+        drop(sink);
+        let mut emitted = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            emitted.push(event);
+        }
+
+        // At 8 ms/block over 128 ms, 50 ms throttling allows t=8, 64, 120, plus finals (t=128).
+        let big_bytes: Vec<(u64, u64)> = emitted
+            .iter()
+            .filter_map(|e| match e {
+                Event::Progress {
+                    action_id,
+                    unit: ProgressUnit::Bytes,
+                    done,
+                    bytes_done,
+                    ..
+                } if action_id == "big" => Some((*done, *bytes_done)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            big_bytes,
+            vec![
+                (chunk, chunk),
+                (chunk * 8, chunk * 8),
+                (chunk * 15, chunk * 15),
+                (total1, total1),
+            ]
+        );
+        assert_eq!(
+            emitted
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    Event::Progress {
+                        action_id,
+                        unit: ProgressUnit::Bytes,
+                        ..
+                    } if action_id == "small"
+                ))
+                .count(),
+            1
+        );
+        assert!(matches!(
+            emitted.last(),
+            Some(Event::Progress {
+                action_id,
+                unit: ProgressUnit::Items,
+                done: 1,
+                total: 1,
+                bytes_done,
+            }) if action_id == "small" && *bytes_done == total1 + 300
+        ));
+    }
 }

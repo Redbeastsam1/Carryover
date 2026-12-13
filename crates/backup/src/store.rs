@@ -135,7 +135,7 @@ impl Store {
                 manifest
                     .records
                     .iter()
-                    .any(|r| r.state.needs_undo() && r.restorable(&dst, &snap).is_ok())
+                    .any(|r| r.state.needs_undo() && r.metadata_restorable(&dst, &snap).is_ok())
             });
             summaries.push(SnapshotInfo {
                 id,
@@ -200,6 +200,170 @@ pub(super) fn valid_id(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
 }
 
+const JOURNAL_THRESHOLD: usize = 64;
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum JournalEntry {
+    State { index: usize, state: State },
+    After { index: usize, after: DigestInfo },
+    CreatedDir(PathBuf),
+    CreatedDirs(Vec<PathBuf>),
+    CompletedAdd(String),
+    Failed(FailedAction),
+}
+
+pub(super) struct Journal(cap_std::fs::File);
+
+impl Journal {
+    pub(super) fn create(snap: &Dir) -> io::Result<Self> {
+        let mut opts = cap_std::fs::OpenOptions::new();
+        opts.create(true).write(true).truncate(true);
+        let file = retry_io(Path::new("journal.log"), || {
+            snap.open_with("journal.log", &opts)
+        })?;
+        Ok(Self(file))
+    }
+
+    pub(super) fn append(&mut self, entry: &JournalEntry) -> io::Result<()> {
+        use std::io::Write;
+        let mut line = serde_json::to_vec(entry)?;
+        line.push(b'\n');
+        self.0.write_all(&line)?;
+        self.0.flush()
+    }
+
+    pub(super) fn compact(self, manifest: &Manifest, snap: &Dir) -> io::Result<()> {
+        manifest.save(snap)?;
+        drop(self);
+        match retry_io(Path::new("journal.log"), || snap.remove_file("journal.log")) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Switches from per-transition atomic manifest rewrites (small plans) to an
+/// append-only journal (large plans) so multi-thousand-file runs stay O(N).
+pub(super) enum Tracker {
+    Inline,
+    Log(Journal),
+}
+
+impl Tracker {
+    pub(super) fn start(manifest: &Manifest, snap: &Dir) -> io::Result<Self> {
+        if manifest.records.len() <= JOURNAL_THRESHOLD {
+            Ok(Self::Inline)
+        } else {
+            Ok(Self::Log(Journal::create(snap)?))
+        }
+    }
+
+    pub(super) fn record_state(
+        &mut self,
+        manifest: &Manifest,
+        snap: &Dir,
+        index: usize,
+        state: State,
+    ) -> io::Result<()> {
+        match self {
+            Self::Inline => manifest.save(snap),
+            Self::Log(journal) => journal.append(&JournalEntry::State { index, state }),
+        }
+    }
+
+    pub(super) fn download_pending(
+        &mut self,
+        manifest: &mut Manifest,
+        snap: &Dir,
+        index: usize,
+        after: DigestInfo,
+    ) -> io::Result<()> {
+        manifest.records[index].after = Some(after.clone());
+        manifest.records[index].state = State::Pending;
+        match self {
+            Self::Inline => manifest.save(snap),
+            Self::Log(journal) => {
+                journal.append(&JournalEntry::After { index, after })?;
+                journal.append(&JournalEntry::State {
+                    index,
+                    state: State::Pending,
+                })
+            }
+        }
+    }
+
+    pub(super) fn created_dir(
+        &mut self,
+        manifest: &Manifest,
+        snap: &Dir,
+        path: &Path,
+        save_inline: bool,
+    ) -> io::Result<()> {
+        match self {
+            Self::Inline => {
+                if save_inline {
+                    manifest.save(snap)?;
+                }
+                Ok(())
+            }
+            Self::Log(journal) => journal.append(&JournalEntry::CreatedDir(path.to_owned())),
+        }
+    }
+
+    pub(super) fn completed_add(
+        &mut self,
+        manifest: &Manifest,
+        snap: &Dir,
+        id: &str,
+    ) -> io::Result<()> {
+        match self {
+            Self::Inline => manifest.save(snap),
+            Self::Log(journal) => journal.append(&JournalEntry::CompletedAdd(id.to_owned())),
+        }
+    }
+
+    pub(super) fn failed_add(&mut self, failed: &FailedAction) -> io::Result<()> {
+        if let Self::Log(journal) = self {
+            journal.append(&JournalEntry::Failed(failed.clone()))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_rollback(&mut self, manifest: &Manifest, snap: &Dir) -> io::Result<()> {
+        match self {
+            Self::Inline => manifest.save(snap),
+            Self::Log(journal) => {
+                journal.append(&JournalEntry::CreatedDirs(manifest.created_dirs.clone()))
+            }
+        }
+    }
+
+    pub(super) fn finish_execute(self, manifest: &Manifest, snap: &Dir) -> io::Result<()> {
+        match self {
+            Self::Inline => manifest.save(snap),
+            Self::Log(journal) => journal.compact(manifest, snap),
+        }
+    }
+
+    pub(super) fn finish_undo(
+        self,
+        manifest: &Manifest,
+        snap: &Dir,
+        restored_any: bool,
+    ) -> io::Result<()> {
+        match self {
+            Self::Inline => {
+                if restored_any {
+                    manifest.save(snap)?;
+                }
+                Ok(())
+            }
+            Self::Log(journal) => journal.compact(manifest, snap),
+        }
+    }
+}
+
 pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
     if !valid_id(id) {
         return Err(bad("invalid snapshot ID"));
@@ -207,7 +371,8 @@ pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
     inspect(dir, Path::new(id))?;
     let snap = dir.open_dir(id)?;
     inspect(&snap, Path::new("manifest.json"))?;
-    let mut json: serde_json::Value = serde_json::from_reader(snap.open("manifest.json")?)?;
+    let manifest_file = retry_io(Path::new("manifest.json"), || snap.open("manifest.json"))?;
+    let mut json: serde_json::Value = serde_json::from_reader(manifest_file)?;
     // Read original Stage 1 manifests without guessing whether an untouched
     // planned file was published. Only new records can have pending intent.
     if let Some(records) = json.get_mut("records").and_then(|v| v.as_array_mut()) {
@@ -223,9 +388,21 @@ pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
             }
         }
     }
-    let manifest: Manifest = serde_json::from_value(json)?;
+    let mut manifest: Manifest = serde_json::from_value(json)?;
     if manifest.id != id {
         return Err(bad("snapshot ID mismatch"));
+    }
+    if inspect(&snap, Path::new("journal.log"))?.is_some() {
+        let data = retry_io(Path::new("journal.log"), || snap.read("journal.log"))?;
+        if let Some(end) = data.iter().rposition(|&b| b == b'\n') {
+            for line in data[..=end]
+                .split(|&b| b == b'\n')
+                .filter(|l| !l.is_empty())
+            {
+                let entry: JournalEntry = serde_json::from_slice(line)?;
+                manifest.apply_journal(entry)?;
+            }
+        }
     }
     if manifest.new_root.is_some() != (manifest.destination_id == NEW_PARENT) {
         return Err(bad("inconsistent instance scope"));
@@ -268,6 +445,30 @@ pub(super) fn load(dir: &Dir, id: &str) -> io::Result<(Manifest, Dir)> {
 }
 
 impl Manifest {
+    fn apply_journal(&mut self, entry: JournalEntry) -> io::Result<()> {
+        match entry {
+            JournalEntry::State { index, state } => {
+                let r = self
+                    .records
+                    .get_mut(index)
+                    .ok_or_else(|| bad("invalid journal record index"))?;
+                r.state = state;
+            }
+            JournalEntry::After { index, after } => {
+                let r = self
+                    .records
+                    .get_mut(index)
+                    .ok_or_else(|| bad("invalid journal record index"))?;
+                r.after = Some(after);
+            }
+            JournalEntry::CreatedDir(path) => self.created_dirs.push(path),
+            JournalEntry::CreatedDirs(paths) => self.created_dirs = paths,
+            JournalEntry::CompletedAdd(id) => self.completed.push(id),
+            JournalEntry::Failed(f) => self.failed.push(f),
+        }
+        Ok(())
+    }
+
     pub(super) fn destination(&self, instances: &[Instance]) -> io::Result<Dir> {
         let path = registered(instances, &self.destination_id)?;
         if path != self.destination_root {
@@ -314,6 +515,154 @@ impl Store {
                 return Err(failure("snapshot has outstanding changes"));
             }
         }
-        dir.remove_dir_all(id).map_err(failure)
+        retry_io(Path::new(id), || dir.remove_dir_all(id)).map_err(failure)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    struct Noop;
+    impl Events for Noop {
+        fn emit(&self, _: Event) {}
+        fn cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    fn inst(id: &str, root: PathBuf) -> Instance {
+        Instance {
+            id: id.into(),
+            name: id.into(),
+            root,
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.21.4".into(),
+                data_version: Some(4189),
+            },
+        }
+    }
+
+    #[test]
+    fn list_checks_metadata_only_while_undo_verifies_hashes() {
+        let root = tempdir().unwrap();
+        let src = root.path().join("src");
+        let dst = root.path().join("dst");
+        let store_path = root.path().join("store");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("a"), b"hello").unwrap();
+        let instances = [inst("src", src), inst("dst", dst.clone())];
+        let mut plan = Plan {
+            fingerprint: String::new(),
+            request: PlanRequest {
+                from: "src".into(),
+                to: Destination::Existing("dst".into()),
+                include: vec![Category::ResourcePacks],
+                conflict_policy: ConflictPolicy::Overwrite,
+                target_version: None,
+                mod_selection: None,
+                server_remap: Default::default(),
+            },
+            actions: vec![Action {
+                id: "a".into(),
+                category: Category::ResourcePacks,
+                kind: ActionKind::Copy,
+                source: PathBuf::from("a"),
+                destination: PathBuf::from("a"),
+                size_bytes: 5,
+                selected: true,
+            }],
+            warnings: vec![],
+        };
+        plan.fingerprint = fingerprint(&instances, &plan).unwrap();
+
+        let store = Store::at(store_path);
+        let report = store.execute(&instances, &plan, false, &Noop).unwrap();
+        assert_eq!(report.completed, vec!["a"]);
+        let snapshot_id = report.snapshot_id.as_deref().unwrap();
+
+        // Same-length modification does not read or hash contents during list().
+        fs::write(dst.join("a"), b"world").unwrap();
+        let snaps = store.list(&instances).unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].can_undo);
+
+        // Undo rechecks SHA-256 and refuses to overwrite external edits.
+        let undo_report = store.undo(&instances, snapshot_id, &Noop).unwrap();
+        assert!(undo_report.completed.is_empty());
+        assert_eq!(undo_report.failed.len(), 1);
+        assert_eq!(undo_report.failed[0].kind, FailureKind::UndoConflict);
+        assert_eq!(fs::read(dst.join("a")).unwrap(), b"world");
+
+        // Changing byte length flips metadata can_undo to false.
+        fs::write(dst.join("a"), b"longer!").unwrap();
+        let snaps = store.list(&instances).unwrap();
+        assert!(!snaps[0].can_undo);
+    }
+
+    #[test]
+    fn journal_crash_recovery_replays_pending_records_above_threshold() {
+        let root = tempdir().unwrap();
+        let src = root.path().join("src");
+        let dst = root.path().join("dst");
+        let store_path = root.path().join("store");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+
+        let count = JOURNAL_THRESHOLD + 6;
+        let mut actions = Vec::new();
+        for i in 0..count {
+            let name = format!("f_{i:03}.txt");
+            fs::write(src.join(&name), format!("data-{i}")).unwrap();
+            actions.push(Action {
+                id: format!("act-{i:03}"),
+                category: Category::Screenshots,
+                kind: ActionKind::Copy,
+                source: PathBuf::from(&name),
+                destination: PathBuf::from(&name),
+                size_bytes: format!("data-{i}").len() as u64,
+                selected: true,
+            });
+        }
+        let instances = [inst("src", src), inst("dst", dst.clone())];
+        let mut plan = Plan {
+            fingerprint: String::new(),
+            request: PlanRequest {
+                from: "src".into(),
+                to: Destination::Existing("dst".into()),
+                include: vec![Category::Screenshots],
+                conflict_policy: ConflictPolicy::Overwrite,
+                target_version: None,
+                mod_selection: None,
+                server_remap: Default::default(),
+            },
+            actions,
+            warnings: vec![],
+        };
+        plan.fingerprint = fingerprint(&instances, &plan).unwrap();
+
+        let mut store = Store::at(store_path.clone());
+        store.crash_after_publish = true;
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = store.execute(&instances, &plan, false, &Noop);
+        }));
+        assert!(panic.is_err());
+        assert!(dst.join("f_000.txt").exists());
+
+        let reopened = Store::at(store_path.clone());
+        let snaps = reopened.list(&instances).unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].can_undo);
+        assert!(store_path.join(&snaps[0].id).join("journal.log").exists());
+
+        let undo_report = reopened.undo(&instances, &snaps[0].id, &Noop).unwrap();
+        assert_eq!(undo_report.completed, vec!["act-000"]);
+        assert!(!dst.join("f_000.txt").exists());
+        // Compaction on clean finish removes the temporary journal.
+        assert!(!store_path.join(&snaps[0].id).join("journal.log").exists());
     }
 }
