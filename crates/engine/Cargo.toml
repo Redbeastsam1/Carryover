@@ -7,10 +7,6 @@ publish = false
 [features]
 mock = []
 
-[[test]]
-name = "mock"
-required-features = ["mock"]
-
 [dependencies]
 carryover-types.workspace = true
 tokio.workspace = true
@@ -21,6 +17,7 @@ migrators = {path="../migrators"}
 providers = { path = "../providers" }
 
 [dev-dependencies]
+engine = { path = ".", features = ["mock"] }
 flate2 = "1"
 serde_json.workspace = true
 tempfile = "3"
