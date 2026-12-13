@@ -95,7 +95,13 @@ impl<H: Http> backup::Events for Sink<H> {
         let (tx, mut rx) = mpsc::channel(2);
         let client = self.client.clone();
         let url = url.to_owned();
-        let task = tokio::spawn(async move { client.download(&url, tx).await });
+        let events = self.tx.clone();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                _=events.closed()=>Err(EngineError::Failed("cancelled".into())),
+                result=tokio::time::timeout(std::time::Duration::from_secs(90),client.download(&url,tx))=>result.map_err(|_|EngineError::Failed("download timed out".into()))?,
+            }
+        });
         while let Some(chunk) = rx.blocking_recv() {
             if let Err(error) = write(&chunk) {
                 task.abort();

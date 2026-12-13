@@ -67,6 +67,7 @@ pub(super) async fn plan<H: Http>(
         };
         let projects: HashSet<_> = rows.iter().filter_map(|r| r.project_id.clone()).collect();
         let mut seen = HashSet::new();
+        let mut bound = vec![];
         for (index, row) in rows.into_iter().enumerate() {
             if plan
                 .request
@@ -132,6 +133,7 @@ pub(super) async fn plan<H: Http>(
                     continue;
                 }
             }
+            bound.push(index);
             let download = matches!(action.kind, ActionKind::Download { .. });
             let same = inplace && local == action.destination;
             let conflict = !target.root.as_os_str().is_empty()
@@ -181,6 +183,17 @@ pub(super) async fn plan<H: Http>(
             }
         }
         plan.fingerprint = backup::fingerprint(&instances, &plan)?;
+        // Reject a source that changed while the batch requests were in flight.
+        // Execute independently rechecks the fingerprint made above.
+        for i in bound {
+            if scanner::read_jar(&installed.files[i])
+                .map_err(failed)?
+                .sha512
+                != installed.hashes[i]
+            {
+                return Err(EngineError::InvalidPlan);
+            }
+        }
         Ok(plan)
     })
     .await
