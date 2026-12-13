@@ -6,7 +6,6 @@ import { SnapshotRow } from "../types.slint";
 export component BackupsScreen inherits Rectangle {
     in property <[SnapshotRow]> rows;
     in property <bool> loading;
-    in property <bool> demo;
     in property <bool> busy;
     callback refresh();
     callback request-undo(string); callback request-delete(string);
@@ -15,7 +14,6 @@ export component BackupsScreen inherits Rectangle {
         spacing: Metrics.space-lg;
         PageHeader {
             title: "Backups";
-            badge-text: root.demo ? "Demo data" : "My folders";
             subtitle: "Undo rechecks each file and leaves later edits in place.";
             AppButton { text: "Refresh"; enabled: !root.loading; clicked => { root.refresh(); } }
         }

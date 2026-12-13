@@ -1,7 +1,7 @@
 import { ComboBox, LineEdit } from "std-widgets.slint";
 import { AppButton, StatusBanner, ConfirmOverlay } from "components.slint";
 import { Metrics, Theme } from "theme.slint";
-import { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, DataSource, Screen, InstanceItem, ModRow } from "types.slint";
+import { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
 import { ReportScreen } from "screens/report.slint";
@@ -51,7 +51,6 @@ export component MainWindow inherits Window {
     background: Theme.bg;
 
     in-out property <Screen> current-screen: Screen.home;
-    in property <DataSource> data-source: DataSource.demo;
     in property <string> error-message;
     in-out property <string> settings-notice;
     private property <bool> reset-open;
@@ -69,7 +68,6 @@ export component MainWindow inherits Window {
     in property <string> parent-path;
     in property <bool> parent-ready;
     callback choose-parent();
-    in property <bool> real-planning-available;
     in property <bool> planning;
     in property <[SnapshotRow]> snapshots;
     in property <bool> listing;
@@ -138,7 +136,6 @@ export component MainWindow inherits Window {
     in property <string> confirm-meta-error;
 
     callback navigate(Screen);
-    callback select-data-source(DataSource);
     callback dismiss-error();
     callback refresh-instances();
     callback cancel-instances-load();
@@ -312,7 +309,6 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.home: HomeScreen {
                     width: 100%;
                     height: 100%;
-                    data-source: root.data-source;
                     instances: root.instances;
                     loading: root.instances-loading;
                     load-error: root.instances-error;
@@ -354,7 +350,6 @@ export component MainWindow inherits Window {
                     cancel-hash-notice => { root.cancel-hash-notice(); }
                     select-all-updatable => { root.select-all-updatable(); }
                     select-no-mods => { root.select-no-mods(); }
-                    real: root.data-source == DataSource.my-folders;
                     can-update: root.can-update && !root.planning && !root.executing && !root.reviewing;
                     target-differs: root.mods-target-differs;
                     update-selected => {root.update-selected();}
@@ -364,8 +359,7 @@ export component MainWindow inherits Window {
 
                 MigrateScreen {
                     visible: root.current-screen == Screen.migrate && !root.reviewing;
-                    real: root.data-source == DataSource.my-folders;
-                    available: root.data-source == DataSource.demo || root.real-planning-available || root.parent-ready;
+                    available: root.parent-ready;
                     instances: root.instances;
                     sources: root.sources;
                     destinations: root.destinations;
@@ -398,7 +392,7 @@ export component MainWindow inherits Window {
                     confirming <=> root.confirm-run; run-path: root.run-path; execute-plan(keep-going, closed) => { root.execute-plan(keep-going,closed); }
                 }
 
-                if root.current-screen == Screen.progress && root.executing: ProgressScreen { real: root.data-source == DataSource.my-folders;
+                if root.current-screen == Screen.progress && root.executing: ProgressScreen {
                     width: 100%;
                     height: 100%;
                     run: root.run-view;
@@ -406,18 +400,17 @@ export component MainWindow inherits Window {
                     cancel => { root.cancel-run(); }
                 }
 
-                if root.current-screen == Screen.progress && !root.executing: ReportScreen { real: root.data-source == DataSource.my-folders;
+                if root.current-screen == Screen.progress && !root.executing: ReportScreen {
                     width: 100%;
                     height: 100%;
                     result: root.result;
-                    allow-undo: (root.data-source == DataSource.demo || (root.recoverable && !root.listing)) && !root.planning;
+                    allow-undo: root.recoverable && !root.listing && !root.planning;
                     request-undo(id) => { root.undo-id = id; }
                     backups => { root.navigate(Screen.backups); }
                 }
 
                 if root.current-screen == Screen.backups: BackupsScreen {
                     rows: root.snapshots;
-                    demo: root.data-source == DataSource.demo;
                     loading: root.listing;
                     busy: root.executing || root.planning;
                     request-delete(id) => { root.irreversible = root.protected-id == id; root.delete-id = id; }
@@ -430,8 +423,6 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.settings: SettingsScreen {
                     width: 100%;
                     height: 100%;
-                    data-source: root.data-source;
-                    select-data-source(source) => { root.select-data-source(source); }
                     set-theme(index) => { root.set-theme(index); }
                     parent-path: root.parent-path; choose-parent => { root.choose-parent(); }
                     request-reset => { root.reset-open = true; }
@@ -648,7 +639,7 @@ export component MainWindow inherits Window {
 
     if root.reset-open: ConfirmOverlay {
         title: "Reset settings?";
-        message: "Forget saved folders, loader and version confirmations, and Modrinth consent. Restore System theme and Demo data. Minecraft files and backups will stay untouched.";
+        message: "Forget saved folders, loader and version confirmations, and Modrinth consent. Restore System theme. Minecraft files and backups will stay untouched.";
         accept-label: "Reset settings";
         dismissed => { root.reset-open = false; }
         accepted => { root.reset-open = false; root.reset-settings(); }
@@ -662,7 +653,7 @@ export component MainWindow inherits Window {
         accepted => { root.delete-backup(root.delete-id,root.irreversible); root.delete-id = ""; }
     }
     if root.undo-id != "": ConfirmOverlay {
-        require-closed: root.data-source == DataSource.my-folders;
+        require-closed: true;
         title: "Undo migration?";
         message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched.";
         accept-label: "Undo";

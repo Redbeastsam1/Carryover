@@ -7,9 +7,6 @@ use std::sync::Arc;
 use crate::controller::{parse_mod_loader, AppController, ControllerCommand};
 use crate::{CategoryItem, InstanceItem, MainWindow, MigrationDraft};
 
-pub const REAL_MOD_UPDATES_AVAILABLE: bool = true;
-pub const REAL_PLANNING_AVAILABLE: bool = false;
-
 pub const CATEGORIES: &[(Category, &str, &str)] = &[
     (Category::Worlds, "Worlds", "Saved worlds and player data"),
     (
@@ -112,7 +109,6 @@ pub fn prefill_mods(ui: &MainWindow, source_index: i32, target_version: &str) {
 }
 
 pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
-    ui.set_real_planning_available(REAL_PLANNING_AVAILABLE);
     let items = default_category_items();
     ui.set_categories(ModelRc::new(VecModel::from(items)));
     let weak = ui.as_weak();
@@ -131,20 +127,8 @@ pub fn connect(ui: &MainWindow, controller: Arc<AppController>) {
             ui.set_category_count(model.iter().filter(|i| i.checked).count() as i32);
         }
     });
-    let weak = ui.as_weak();
     ui.on_create_plan(move |draft| {
-        let Some(ui) = weak.upgrade() else { return };
-        let include = if ui.get_data_source() == crate::DataSource::MyFolders {
-            vec![Category::Mods]
-        } else {
-            ui.get_categories()
-                .iter()
-                .zip(CATEGORIES)
-                .filter(|(item, _)| item.checked)
-                .map(|(_, entry)| entry.0)
-                .collect()
-        };
-        controller.send(ControllerCommand::Plan(draft, include));
+        controller.send(ControllerCommand::Plan(draft, vec![Category::Mods]));
     });
 }
 

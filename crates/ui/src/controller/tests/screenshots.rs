@@ -33,7 +33,7 @@ async fn capture_demo() {
         window: ui.as_weak(),
     });
     let engine = MockEngine::failing_action("prism/vanilla/shaderpacks/Sun.zip");
-    let (mut state, mut rx) = test_state(Arc::new(engine), sink, Arc::new(Vec::new));
+    let (mut state, mut rx) = test_state_mock(Arc::new(engine), sink, Arc::new(Vec::new));
     ui.show().unwrap();
     state.handle_command(ControllerCommand::LoadInstances);
     drain_all(&mut state, &mut rx).await;
@@ -68,7 +68,7 @@ async fn capture_demo() {
             categories,
         ));
         drain_all(&mut state, &mut rx).await;
-        state.handle_command(ControllerCommand::Execute(true, false));
+        state.handle_command(ControllerCommand::Execute(true, true));
         // The current-thread runtime pauses at this event while Slint renders both themes.
         if policy == 0 {
             while state.run.view().percent < 55 {
@@ -236,13 +236,13 @@ async fn capture_phase0() {
     });
     let inst_disc = inst.clone();
     let (mut state, mut disc_rx) = test_state(
-        Arc::new(MockEngine::default()),
+        Arc::new(RealEngine::new(Vec::new()).unwrap()),
         sink.clone(),
         Arc::new(move || vec![inst_disc.clone()]),
     );
     ui.show().unwrap();
 
-    state.handle_command(ControllerCommand::SelectDataSource(DataSource::MyFolders));
+    state.handle_command(ControllerCommand::LoadInstances);
     drain_all(&mut state, &mut disc_rx).await;
 
     state.handle_command(ControllerCommand::ChooseParent);

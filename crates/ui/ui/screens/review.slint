@@ -85,7 +85,6 @@ export component ReviewScreen inherits Rectangle {
         spacing: Metrics.space-lg;
         PageHeader {
             title: "Plan review";
-            badge-text: root.run-path == "" ? "Demo data" : "My folders";
             subtitle: root.route;
             AppButton {
                 text: "Edit migration";

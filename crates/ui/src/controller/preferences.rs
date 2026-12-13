@@ -1,5 +1,5 @@
 //! Only the allow-listed UI preferences below reach disk. Engine settings never do.
-use super::{DataSource, Instance, InstanceId, Launcher, Loader, McVersion, UiUpdate, WorkerState};
+use super::{Instance, InstanceId, Launcher, Loader, McVersion, UiUpdate, WorkerState};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Choice {
     #[default]
     System,
@@ -16,12 +16,13 @@ pub(super) enum Choice {
     Dark,
 }
 
-#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-enum Source {
-    #[default]
-    Demo,
-    #[serde(rename = "My folders")]
-    MyFolders,
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct LegacyField;
+
+impl<'de> Deserialize<'de> for LegacyField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer).map(|_| Self)
+    }
 }
 
 // Keep common paths readable and use Serde's native OsString representation
@@ -58,7 +59,8 @@ struct Preferences {
     #[serde(default)]
     new_parent: Option<FolderPath>,
     theme: Choice,
-    data_source: Source,
+    #[serde(default, skip_serializing)]
+    data_source: LegacyField,
     manual_folders: Vec<Folder>,
     confirmations: HashMap<InstanceId, (Loader, McVersion)>,
     accepted_modrinth_hash_notice: bool,
@@ -95,11 +97,7 @@ impl Preferences {
                 None => FolderPath::Native(p.as_os_str().to_owned()),
             }),
             theme: state.theme,
-            data_source: if state.data_source == DataSource::Demo {
-                Source::Demo
-            } else {
-                Source::MyFolders
-            },
+            data_source: LegacyField,
             manual_folders: state
                 .manual_instances
                 .iter()
@@ -201,17 +199,10 @@ impl WorkerState {
                     launcher: Launcher::Folder,
                 })
                 .collect();
-            let real = saved.data_source == Source::MyFolders;
             self.store = Some(store);
             self.sink.dispatch(UiUpdate::Theme(self.theme as i32));
             if let Some(msg) = notice {
                 self.sink.dispatch(UiUpdate::Notice(msg));
-            }
-            if real {
-                self.switch_data_source(DataSource::MyFolders);
-                if self.data_source == DataSource::MyFolders {
-                    return;
-                }
             }
         } else {
             self.sink.dispatch(UiUpdate::Notice(
@@ -252,11 +243,11 @@ impl WorkerState {
         self.confirmed_overrides.clear();
         self.removed_instance_ids.clear();
         self.modrinth_hash_notice_accepted = false;
-        self.switch_data_source(DataSource::Demo);
         self.sink.dispatch(UiUpdate::Theme(0));
         self.sink.dispatch(UiUpdate::Notice(
             "Settings reset. Your Minecraft files and backups are unchanged.",
         ));
+        self.handle_command(super::ControllerCommand::LoadInstances);
     }
 }
 
@@ -290,7 +281,6 @@ mod tests {
         let mut prefs = Preferences {
             new_parent: Some(FolderPath::Text(dir.path().to_str().unwrap().into())),
             theme: Choice::Dark,
-            data_source: Source::MyFolders,
             accepted_modrinth_hash_notice: true,
             ..Default::default()
         };
@@ -324,6 +314,30 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(fs::read(neighbor).unwrap(), b"keep");
         assert!(!reopened.save(Preferences::default()).unwrap());
+    }
+
+    #[test]
+    fn loads_legacy_settings_files_with_data_source_and_drops_field_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let legacy = serde_json::json!({
+            "theme": "Dark",
+            "data_source": "My folders",
+            "manual_folders": [],
+            "confirmations": {},
+            "accepted_modrinth_hash_notice": true,
+        });
+        fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let (mut store, notice) = Store::open(path.clone());
+        assert!(notice.is_none());
+        assert_eq!(store.saved.theme, Choice::Dark);
+        assert!(store.saved.accepted_modrinth_hash_notice);
+
+        let mut updated = store.saved.clone();
+        updated.theme = Choice::Light;
+        assert!(store.save(updated).unwrap());
+        let saved_json = fs::read_to_string(&path).unwrap();
+        assert!(!saved_json.contains("data_source"));
     }
 
     #[cfg(unix)]

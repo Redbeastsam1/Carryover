@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 carryover-types.workspace = true
 tokio.workspace = true
-engine = { path = "../engine", features = ["mock"] }
+engine.workspace = true
 launchers = { path = "../launchers" }
 rfd = "0.15"
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
@@ -17,3 +17,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 # Secure same-directory temporary files for atomic replacement and isolated tests.
 tempfile = "3"
+
+[dev-dependencies]
+engine = { path = "../engine", features = ["mock"] }

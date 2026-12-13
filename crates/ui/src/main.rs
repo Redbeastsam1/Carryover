@@ -7,7 +7,7 @@ mod run;
 
 use std::sync::Arc;
 
-use engine::{Engine, MockEngine};
+use engine::{Engine, RealEngine};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::controller::{
@@ -19,7 +19,7 @@ slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
     export { Theme } from "../ui/theme.slint";
-    export { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, MigrationDraft, CategoryItem, DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+    export { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, MigrationDraft, CategoryItem, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {
@@ -32,7 +32,6 @@ impl UiSink for SlintUiSink {
             UiUpdate::Theme(index) => ui.global::<Theme>().set_choice(index),
             UiUpdate::Notice(message) => ui.set_settings_notice(message.into()),
             UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
-            UiUpdate::DataSourceChanged(source) => ui.set_data_source(source),
             UiUpdate::Error(message) => {
                 ui.set_error_message(message.unwrap_or_default().into());
             }
@@ -163,7 +162,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = MainWindow::new()?;
-    let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
+    let engine: Arc<dyn Engine> = Arc::new(RealEngine::new(Vec::new())?);
     let sink = Arc::new(SlintUiSink {
         window: window.as_weak(),
     });
@@ -173,13 +172,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_navigate(move |screen| {
             controller.send(ControllerCommand::Navigate(screen));
-        });
-    }
-
-    {
-        let controller = Arc::clone(&controller);
-        window.on_select_data_source(move |source| {
-            controller.send(ControllerCommand::SelectDataSource(source));
         });
     }
 

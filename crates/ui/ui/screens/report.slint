@@ -27,7 +27,6 @@ component ResultSection inherits SurfaceCard {
 }
 
 export component ReportScreen inherits Rectangle {
-    in property <bool> real;
     in property <ReportView> result;
     in property <bool> allow-undo;
     callback request-undo(string);
@@ -37,7 +36,6 @@ export component ReportScreen inherits Rectangle {
         spacing: Metrics.space-lg;
         PageHeader {
             title: root.result.undo ? "Undo report" : "Migration report";
-            badge-text: root.real ? "My folders" : "Demo data";
             subtitle: root.result.outcome;
             AppButton { text: "View backups"; clicked => { root.backups(); } }
         }
