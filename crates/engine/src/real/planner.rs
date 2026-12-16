@@ -91,6 +91,7 @@ pub(super) async fn plan<H: Http>(
         if !installed.rows.is_empty() {
             (rows, latest) = client
                 .with_hashes(installed.hashes.clone())
+                .with_release_channel(request.release_channel)
                 .updates_with_versions(&target, &installed.rows)
                 .await?;
         }

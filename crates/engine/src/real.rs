@@ -357,7 +357,7 @@ async fn handle<H: Http>(
     mojang: &MojangClient<H>,
     command: EngineCommand,
 ) -> Result<(Event, Vec<PathBuf>), EngineError> {
-    let (id, target) = match command {
+    let (id, target, release_channel) = match command {
         EngineCommand::Instances => {
             return Ok((
                 Event::Instances(
@@ -419,12 +419,13 @@ async fn handle<H: Http>(
                 .map_err(|e| EngineError::Failed(format!("detect task: {e}")))??;
             return Ok((Event::Detected(detected), vec![]));
         }
-        EngineCommand::Mods { instance } => (instance, None),
+        EngineCommand::Mods { instance } => (instance, None, ReleaseChannel::Release),
         EngineCommand::CheckModUpdates {
             instance,
             target_version,
+            release_channel,
             ..
-        } => (instance, Some(target_version)),
+        } => (instance, Some(target_version), release_channel),
         EngineCommand::Plan(request) => {
             return Ok((
                 Event::PlanReady(planner::plan(instances, client, request).await?),
@@ -441,7 +442,7 @@ async fn handle<H: Http>(
         .iter()
         .find(|item| item.id == id && id != backup::NEW_PARENT)
         .ok_or(EngineError::UnknownInstance(id))?;
-    check(instance, client, target).await
+    check(instance, client, target, release_channel).await
 }
 
 #[derive(Default)]
@@ -506,6 +507,7 @@ async fn check<H: Http>(
     instance: &Instance,
     client: &ModrinthClient<H>,
     target: Option<McVersion>,
+    release_channel: ReleaseChannel,
 ) -> Result<(Event, Vec<PathBuf>), EngineError> {
     let root = instance.root.clone();
     let loader = instance.loader;
@@ -520,6 +522,7 @@ async fn check<H: Http>(
         };
         installed.rows = client
             .with_hashes(installed.hashes)
+            .with_release_channel(release_channel)
             .updates(&target, &installed.rows)
             .await?;
     }

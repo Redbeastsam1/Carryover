@@ -1,6 +1,6 @@
 //! Modrinth v2. Only archive hashes and compatibility filters leave the client.
 use super::{Modrinth, Provider};
-use carryover_types::{EngineError, Instance, Loader, ModInfo, UpdateStatus};
+use carryover_types::{EngineError, Instance, Loader, ModInfo, ReleaseChannel, UpdateStatus};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
@@ -180,6 +180,8 @@ pub struct Version {
     pub project_id: String,
     pub version_number: String,
     #[serde(default)]
+    version_type: ReleaseChannel,
+    #[serde(default)]
     pub files: Vec<VersionFile>,
 }
 
@@ -228,6 +230,7 @@ pub struct ModrinthClient<H = RustlsHttp> {
     http: Arc<H>,
     next: Arc<Mutex<Instant>>,
     hashes: Vec<String>,
+    release_channel: ReleaseChannel,
 }
 
 impl<H: Http> ModrinthClient<H> {
@@ -236,6 +239,7 @@ impl<H: Http> ModrinthClient<H> {
             http: Arc::new(http),
             next: Arc::new(Mutex::new(Instant::now())),
             hashes: vec![],
+            release_channel: ReleaseChannel::Release,
         }
     }
 
@@ -250,6 +254,21 @@ impl<H: Http> ModrinthClient<H> {
             http: self.http.clone(),
             next: self.next.clone(),
             hashes,
+            release_channel: self.release_channel,
+        }
+    }
+
+    pub fn with_release_channel(mut self, channel: ReleaseChannel) -> Self {
+        self.release_channel = channel;
+        self
+    }
+
+    fn allowed_channels(&self) -> &[ReleaseChannel] {
+        use ReleaseChannel::*;
+        match self.release_channel {
+            Release => &[Release],
+            Beta => &[Release, Beta],
+            Alpha => &[Release, Beta, Alpha],
         }
     }
 
@@ -308,11 +327,17 @@ impl<H: Http> ModrinthClient<H> {
                 };
                 body["loaders"] = json!([loader]);
                 body["game_versions"] = json!([instance.version.release]);
+                body["version_types"] = json!(self.allowed_channels());
                 UPDATE
             } else {
                 LOOKUP
             };
-            versions.extend(self.request(url, body).await?);
+            let mut response = self.request(url, body).await?;
+            if target.is_some() {
+                response
+                    .retain(|_, version| self.allowed_channels().contains(&version.version_type));
+            }
+            versions.extend(response);
         }
         Ok(versions)
     }

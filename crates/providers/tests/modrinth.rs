@@ -135,7 +135,7 @@ async fn matches_by_hash_and_version_id() {
     );
     assert_eq!(
         calls[1].1,
-        json!({"algorithm":"sha512","hashes":hashes[..4],"loaders":["neoforge"],"game_versions":["1.21.1"]})
+        json!({"algorithm":"sha512","hashes":hashes[..4],"loaders":["neoforge"],"game_versions":["1.21.1"],"version_types":["release"]})
     );
 }
 
@@ -246,6 +246,64 @@ async fn slow_cdn_uses_per_jar_budget() {
                 .await
                 .is_ok(),
             ok
+        );
+    }
+}
+
+#[tokio::test]
+async fn release_filter_finds_older_stable_build_when_newest_is_beta() {
+    #[derive(Clone)]
+    struct Releases;
+
+    impl Http for Releases {
+        async fn post(&self, url: &str, _: &str, body: &Value) -> Result<Response, EngineError> {
+            let hash = "a".repeat(128);
+            let catalog = [("latest-beta", "beta"), ("older-release", "release")];
+            let (id, channel) = if url.ends_with("/update") {
+                catalog
+                    .into_iter()
+                    .find(|(_, channel)| {
+                        body["version_types"]
+                            .as_array()
+                            .is_none_or(|types| types.iter().any(|value| value == channel))
+                    })
+                    .unwrap()
+            } else {
+                ("installed", "release")
+            };
+            Ok(response(
+                200,
+                json!({(hash): {
+                    "id": id, "project_id": "p", "version_number": id, "version_type": channel,
+                    "files": [{
+                        "primary": true, "filename": "mod.jar", "url": "https://cdn.modrinth.com/mod.jar",
+                        "hashes": { "sha512": "b".repeat(128) }
+                    }]
+                }}),
+            ))
+        }
+    }
+    let row = ModInfo {
+        file_name: "mod.jar".into(),
+        project_id: None,
+        installed_version_id: None,
+        id: "mod".into(),
+        name: "Mod".into(),
+        installed: "installed".into(),
+        status: UpdateStatus::Unknown,
+    };
+    for (channel, expected) in [
+        (ReleaseChannel::Release, "older-release"),
+        (ReleaseChannel::Beta, "latest-beta"),
+    ] {
+        let rows = ModrinthClient::new(Releases)
+            .with_hashes(vec!["a".repeat(128)])
+            .with_release_channel(channel)
+            .updates(&target(), std::slice::from_ref(&row))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&rows[0].status, UpdateStatus::Available { version_id, .. } if version_id == expected)
         );
     }
 }
