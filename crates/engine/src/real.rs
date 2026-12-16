@@ -3,6 +3,7 @@ use super::{Engine, Operation, Operations};
 use carryover_types::*;
 mod analysis;
 mod config_diff;
+mod diagnostics;
 mod planner;
 use providers::{Http, ModrinthClient, MojangClient, Provider, RustlsHttp};
 use std::cell::Cell;
@@ -19,6 +20,7 @@ pub struct RealEngine<H = RustlsHttp> {
     client: Arc<ModrinthClient<H>>,
     mojang: Arc<MojangClient<H>>,
     store: Option<backup::Store>,
+    log: Option<diagnostics::Log>,
     ops: Operations,
 }
 
@@ -46,6 +48,9 @@ impl<H: Http> RealEngine<H> {
                 data_version: None,
             },
         });
+        if self.log.is_some() {
+            self.log = diagnostics::Log::default_location(&all);
+        }
         self.instances = all.into();
         self
     }
@@ -90,7 +95,14 @@ impl<H: Http> RealEngine<H> {
         &self,
         command: EngineCommand,
     ) -> Result<(Event, Vec<PathBuf>), EngineError> {
-        handle(&self.instances, &self.client, &self.mojang, command).await
+        handle(
+            &self.instances,
+            &self.client,
+            &self.mojang,
+            self.log.as_ref(),
+            command,
+        )
+        .await
     }
 
     pub fn with_http(instances: Vec<Instance>, http: H) -> Self {
@@ -98,6 +110,7 @@ impl<H: Http> RealEngine<H> {
         let mojang = Arc::new(MojangClient::new(client.http().clone()).with_cache_path(None));
         Self {
             store: None,
+            log: None,
             ops: Operations::default(),
             instances: instances.into(),
             client,
@@ -112,6 +125,7 @@ impl RealEngine {
         let mojang = Arc::new(MojangClient::new(client.http().clone()));
         Self {
             store: None,
+            log: diagnostics::Log::default_location(&instances),
             ops: Operations::default(),
             instances: instances.into(),
             client,
@@ -274,6 +288,8 @@ impl<H: Http> Engine for RealEngine<H> {
             return rx;
         }
         let instances = self.instances.clone();
+        let log = self.log.clone();
+        let label = diagnostics::command_label(&command);
         if matches!(
             command,
             EngineCommand::Execute { .. }
@@ -319,6 +335,9 @@ impl<H: Http> Engine for RealEngine<H> {
                 if stream {
                     backup::Events::start(&sink, 0, 0);
                 }
+                if let Some(log) = &log {
+                    log.record(label, matches!(terminal, Event::Completed));
+                }
                 let _ = sink.tx.blocking_send(terminal);
             });
             return rx;
@@ -329,7 +348,7 @@ impl<H: Http> Engine for RealEngine<H> {
             let result = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                response = handle(&instances, &client, &mojang, command) => response,
+                response = handle(&instances, &client, &mojang, log.as_ref(), command) => response,
             };
             let terminal = match result {
                 Ok((event, _)) => {
@@ -347,6 +366,10 @@ impl<H: Http> Engine for RealEngine<H> {
                 }
                 Err(e) => Event::Error(e),
             };
+            if let Some(log) = log {
+                let success = matches!(terminal, Event::Completed);
+                let _ = tokio::task::spawn_blocking(move || log.record(label, success)).await;
+            }
             let _ = tx.send(terminal).await;
         });
         rx
@@ -357,6 +380,7 @@ async fn handle<H: Http>(
     instances: &[Instance],
     client: &ModrinthClient<H>,
     mojang: &MojangClient<H>,
+    log: Option<&diagnostics::Log>,
     command: EngineCommand,
 ) -> Result<(Event, Vec<PathBuf>), EngineError> {
     let (id, target, release_channel) = match command {
@@ -409,6 +433,15 @@ async fn handle<H: Http>(
                 }
             };
             return Ok((Event::MinecraftVersions(versions), vec![]));
+        }
+        EngineCommand::Diagnostics => {
+            let instances = instances.to_vec();
+            let log = log.cloned();
+            let result =
+                tokio::task::spawn_blocking(move || diagnostics::report(&instances, log.as_ref()))
+                    .await
+                    .map_err(|e| EngineError::Failed(format!("diagnostics task: {e}")))?;
+            return Ok((Event::Diagnostics(result), vec![]));
         }
         EngineCommand::ConfigDiff { from, to } => {
             let find = |id: InstanceId| {

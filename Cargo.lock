@@ -1225,6 +1225,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "carryover-types",
+ "directories",
  "engine",
  "flate2",
  "migrators",
