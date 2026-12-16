@@ -2,6 +2,7 @@
 use super::{Engine, Operation, Operations};
 use carryover_types::*;
 mod analysis;
+mod config_diff;
 mod planner;
 use providers::{Http, ModrinthClient, MojangClient, Provider, RustlsHttp};
 use std::cell::Cell;
@@ -408,6 +409,21 @@ async fn handle<H: Http>(
                 }
             };
             return Ok((Event::MinecraftVersions(versions), vec![]));
+        }
+        EngineCommand::ConfigDiff { from, to } => {
+            let find = |id: InstanceId| {
+                instances
+                    .iter()
+                    .find(|i| i.id == id && id != backup::NEW_PARENT)
+                    .cloned()
+                    .ok_or(EngineError::UnknownInstance(id))
+            };
+            let from = find(from)?;
+            let to = find(to)?;
+            let result = tokio::task::spawn_blocking(move || config_diff::compare(&from, &to))
+                .await
+                .map_err(|e| EngineError::Failed(format!("config diff task: {e}")))??;
+            return Ok((Event::ConfigDiff(result), vec![]));
         }
         EngineCommand::Analyze {
             instance,
