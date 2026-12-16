@@ -47,9 +47,26 @@ component ActionRow inherits VerticalLayout {
                 }
             }
         }
+        if root.item.renamed: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 70px;
+                height: Metrics.pill-height;
+                border-radius: Metrics.radius-pill;
+                background: Theme.accent-soft;
+                Text {
+                    text: "renamed";
+                    color: Theme.accent-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-size: Metrics.font-pill;
+                }
+            }
+        }
         Text {
             horizontal-stretch: 1;
-            text: root.item.source + "  →  " + root.item.destination;
+            text: root.item.renamed ? root.item.rename-label : root.item.source + "  →  " + root.item.destination;
+            font-weight: root.item.renamed ? Metrics.weight-semibold : 400;
             color: root.item.skip ? Theme.text-muted : Theme.text;
             vertical-alignment: center;
             font-size: Metrics.font-body;

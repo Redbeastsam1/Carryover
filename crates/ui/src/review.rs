@@ -323,6 +323,18 @@ pub fn build(
             } else {
                 (String::new(), String::new())
             };
+            let rename = a
+                .source
+                .file_name()
+                .zip(a.destination.file_name())
+                .filter(|(source, destination)| source != destination);
+            let rename_label = rename.map(|(source, destination)| {
+                format!(
+                    "{} → {}",
+                    path(Path::new(source)),
+                    path(Path::new(destination))
+                )
+            });
             actions.push(ReviewAction {
                 group: if let Some(title) = title {
                     title.into()
@@ -338,6 +350,8 @@ pub fn build(
                 kind: kind.into(),
                 source: path(&a.source).into(),
                 destination: path(&a.destination).into(),
+                renamed: rename_label.is_some(),
+                rename_label: rename_label.unwrap_or_default().into(),
                 size: size(a.size_bytes.into()).into(),
                 badge_text: badge_text.into(),
                 badge_tooltip: badge_tooltip.into(),
@@ -429,6 +443,40 @@ mod tests {
     use super::*;
     use carryover_types::{Action, ConflictPolicy, McVersion, PlanRequest};
     use std::path::PathBuf;
+
+    #[test]
+    fn rename_uses_file_names_and_preserves_the_kind() {
+        use carryover_types::{Action, ConflictPolicy, PlanRequest};
+        let plan = Plan {
+            fingerprint: "test".into(),
+            request: PlanRequest {
+                from: "source".into(),
+                to: Destination::Existing("destination".into()),
+                include: vec![Category::Xaero],
+                target_version: None,
+                mod_selection: None,
+                conflict_policy: ConflictPolicy::Overwrite,
+                server_remap: Default::default(),
+            },
+            actions: vec![Action {
+                id: "rename".into(),
+                kind: ActionKind::Copy,
+                category: Category::Xaero,
+                source: "XaeroWorldMap/Multiplayer_old.example".into(),
+                destination: "XaeroWorldMap/Multiplayer_new.example".into(),
+                size_bytes: 1,
+                selected: true,
+            }],
+            warnings: vec![],
+        };
+        let view = build(&plan, &[], &[], &[]);
+        assert!(view.actions[0].renamed);
+        assert_eq!(
+            view.actions[0].rename_label,
+            "Multiplayer_old.example → Multiplayer_new.example"
+        );
+        assert_eq!(view.actions[0].kind, "Copy");
+    }
 
     #[test]
     fn review_lists_capped_schematic_entries_once_with_overflow() {
