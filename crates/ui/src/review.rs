@@ -450,6 +450,7 @@ mod tests {
         let plan = Plan {
             fingerprint: "test".into(),
             request: PlanRequest {
+                release_channel: Default::default(),
                 from: "source".into(),
                 to: Destination::Existing("destination".into()),
                 include: vec![Category::Xaero],
@@ -494,6 +495,7 @@ mod tests {
         let plan = Plan {
             fingerprint: "test".into(),
             request: PlanRequest {
+                release_channel: Default::default(),
                 from: "source".into(),
                 to: Destination::Existing("destination".into()),
                 include: vec![Category::Schematics, Category::Xaero],
@@ -518,6 +520,7 @@ mod tests {
         let mut plan = Plan {
             fingerprint: "fp-stage3".into(),
             request: PlanRequest {
+                release_channel: Default::default(),
                 from: "src".into(),
                 to: Destination::Existing("dst".into()),
                 target_version: Some(McVersion {

@@ -887,6 +887,8 @@ async fn capture_phase2c() {
                 }
                 EngineCommand::ListSnapshots => {
                     let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
+                        destination_root: None,
+                        created_new_instance: false,
                         id: "snap-20261213-unclean".into(),
                         name: "dst".into(),
                         created_at_unix_secs: 1_765_640_000,
@@ -1133,6 +1135,7 @@ async fn capture_phase4() {
     let plan = Plan {
         fingerprint: "fixture".into(),
         request: PlanRequest {
+            release_channel: Default::default(),
             from: state.instances[0].id.clone(),
             to: Destination::Existing(state.instances[1].id.clone()),
             include: categories.to_vec(),

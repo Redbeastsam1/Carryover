@@ -4847,6 +4847,7 @@ mod tests {
         let issued = Plan {
             fingerprint: "engine-retained-fp".into(),
             request: PlanRequest {
+                release_channel: Default::default(),
                 from: "src".into(),
                 to: Destination::Existing("dst".into()),
                 target_version: Some(McVersion {
@@ -5001,6 +5002,8 @@ mod tests {
                 match command {
                     EngineCommand::ListSnapshots => {
                         let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
+                            destination_root: None,
+                            created_new_instance: false,
                             id: "snap-audit".into(),
                             name: "dst".into(),
                             created_at_unix_secs: 1_700_000_000,
@@ -5141,6 +5144,8 @@ mod tests {
                 match command {
                     EngineCommand::ListSnapshots => {
                         let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
+                            destination_root: None,
+                            created_new_instance: false,
                             id: "snap-del".into(),
                             name: "dst".into(),
                             created_at_unix_secs: 1_700_000_000,
@@ -5499,6 +5504,8 @@ mod tests {
                 },
             };
             let snapshot = SnapshotInfo {
+                destination_root: None,
+                created_new_instance: false,
                 id: "interrupted".into(),
                 name: instance.id.clone(),
                 created_at_unix_secs: 1,
@@ -5565,6 +5572,8 @@ mod tests {
         let engine = Arc::new(StartupStubEngine {
             snapshots: Mutex::new(vec![
                 SnapshotInfo {
+                    destination_root: None,
+                    created_new_instance: false,
                     id: "snap-old-clean".into(),
                     name: "dst".into(),
                     created_at_unix_secs: 100,
@@ -5575,6 +5584,8 @@ mod tests {
                     can_undo: false,
                 },
                 SnapshotInfo {
+                    destination_root: None,
+                    created_new_instance: false,
                     id: "snap-failed".into(),
                     name: "dst".into(),
                     created_at_unix_secs: 200,
@@ -5632,6 +5643,8 @@ mod tests {
         state2.save_preferences();
 
         engine.snapshots.lock().unwrap().push(SnapshotInfo {
+            destination_root: None,
+            created_new_instance: false,
             id: "snap-cancelled".into(),
             name: "dst".into(),
             created_at_unix_secs: 300,
