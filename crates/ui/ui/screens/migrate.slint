@@ -70,6 +70,7 @@ export component MigrateScreen inherits Rectangle {
         && dest.current-index >= 0 && !root.same-instance
         && (root.creating ? root.available && root.instance-name != "" && root.instance-version != "" : dest.current-index < root.instances.length);
 
+    ScrollView {
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
@@ -280,9 +281,7 @@ export component MigrateScreen inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
-                list := ScrollView {
-                    vertical-stretch: 1;
-                    VerticalLayout {
+                VerticalLayout {
                         spacing: Metrics.space-xs;
                         for item[i] in root.categories: Rectangle {
                             height: Metrics.row-height + Metrics.space-sm;
@@ -337,7 +336,6 @@ export component MigrateScreen inherits Rectangle {
                                 }
                             }
                         }
-                    }
                 }
             }
         }
@@ -371,4 +369,5 @@ export component MigrateScreen inherits Rectangle {
             }
         }
     }
+}
 }

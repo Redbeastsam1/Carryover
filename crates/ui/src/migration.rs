@@ -550,6 +550,21 @@ mod tests {
     }
 
     #[test]
+    fn xaero_card_follows_checked_category() {
+        let mut items = default_category_items();
+        let index = VISIBLE_CATEGORIES
+            .iter()
+            .position(|c| *c == Category::Xaero)
+            .unwrap();
+        items[index].enabled = true;
+        assert!(!includes_xaero(&items));
+        items[index].checked = true;
+        assert!(includes_xaero(&items));
+        items[index].checked = false;
+        assert!(!includes_xaero(&items));
+    }
+
+    #[test]
     fn prefill_mods_ticks_only_mods_category() {
         let mut items = default_category_items();
         items[0].checked = true;
