@@ -1085,6 +1085,14 @@ async fn capture_phase4() {
     capture(&ui, "task4-xaero-remap");
     ui.set_migrate_scroll_y(-1000.0);
     capture(&ui, "task4b-xaero-ticked-checklist");
+    let model = ui.get_categories();
+    let index = migration::VISIBLE_CATEGORIES
+        .iter()
+        .position(|c| *c == Category::Xaero)
+        .unwrap();
+    let mut item = model.row_data(index).unwrap();
+    item.checked = false;
+    model.set_row_data(index, item);
     ui.set_migrate_includes_xaero(false);
     ui.set_migrate_scroll_y(-1000.0);
     capture(&ui, "task4b-xaero-unticked-checklist");
