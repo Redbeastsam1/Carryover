@@ -104,6 +104,7 @@ async fn realistic_tree_roundtrips_all_enabled_categories_including_corrupt_and_
     let plan_events = collect_events(
         &engine,
         EngineCommand::Plan(PlanRequest {
+            release_channel: Default::default(),
             from: "src".into(),
             to: Destination::Existing("dst".into()),
             include: vec![
@@ -244,6 +245,7 @@ async fn realistic_populated_destination_roundtrips_under_all_conflict_policies(
         let plan_events = collect_events(
             &engine,
             EngineCommand::Plan(PlanRequest {
+                release_channel: Default::default(),
                 from: "src".into(),
                 to: Destination::Existing("dst".into()),
                 include: vec![
@@ -378,6 +380,7 @@ fn phase2_categories_realistic_roundtrip_and_canary() {
         "Multiplayer_new.example.net".into(),
     );
     let req = PlanRequest {
+        release_channel: Default::default(),
         from: "src".into(),
         to: Destination::Existing("dst".into()),
         include: vec![Category::Xaero, Category::Litematica, Category::Schematics],
@@ -483,6 +486,7 @@ async fn messy_edge_cases_readonly_changing_source_trailing_space_and_long_names
             &collect_events(
                 &engine,
                 EngineCommand::Plan(PlanRequest {
+                    release_channel: Default::default(),
                     from: "src".into(),
                     to: Destination::Existing("dst".into()),
                     include: vec![Category::ResourcePacks],
@@ -552,6 +556,7 @@ async fn messy_edge_cases_readonly_changing_source_trailing_space_and_long_names
             &collect_events(
                 &engine,
                 EngineCommand::Plan(PlanRequest {
+                    release_channel: Default::default(),
                     from: "src".into(),
                     to: Destination::Existing("dst".into()),
                     include: vec![Category::ShaderPacks],
@@ -656,6 +661,7 @@ async fn messy_edge_cases_readonly_changing_source_trailing_space_and_long_names
             let evs = collect_events(
                 &engine,
                 EngineCommand::Plan(PlanRequest {
+                    release_channel: Default::default(),
                     from: "src".into(),
                     to: bad_dest,
                     include: vec![Category::Screenshots],
@@ -701,6 +707,7 @@ async fn messy_edge_cases_readonly_changing_source_trailing_space_and_long_names
             &collect_events(
                 &engine,
                 EngineCommand::Plan(PlanRequest {
+                    release_channel: Default::default(),
                     from: "src".into(),
                     to: Destination::Existing("dst".into()),
                     include: vec![Category::ResourcePacks],
@@ -772,6 +779,7 @@ async fn canary_invariants_across_every_category() {
         &collect_events(
             &engine,
             EngineCommand::Plan(PlanRequest {
+                release_channel: Default::default(),
                 from: "src".into(),
                 to: Destination::Existing("dst".into()),
                 include: vec![

@@ -67,6 +67,7 @@ impl Fixture {
 fn request(actions: Vec<Action>) -> Plan {
     Plan {
         request: PlanRequest {
+            release_channel: Default::default(),
             from: "source".into(),
             to: Destination::Existing("destination".into()),
             target_version: None,

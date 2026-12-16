@@ -149,6 +149,7 @@ impl Fixture {
     }
     fn request(&self, to: &str) -> PlanRequest {
         PlanRequest {
+            release_channel: Default::default(),
             from: "source".into(),
             to: Destination::Existing(to.into()),
             target_version: Some(version()),
@@ -584,4 +585,36 @@ async fn in_place_overwrite_pairs_by_adjacency_and_exact_path() {
     }
     f.undo(report).await;
     assert_eq!(tree(&mods), before);
+}
+
+#[tokio::test]
+async fn snapshot_lists_new_prism_game_root_and_undo_uses_registered_parent() {
+    let f = Fixture::new("good", &["a"]);
+    let mut req = f.request("target");
+    req.to = Destination::NewInstance {
+        name: "snapshot-game".into(),
+        version: version(),
+        loader: Loader::Fabric,
+        launcher: Launcher::Prism,
+    };
+    let plan = f.plan(req).await;
+    let result = f.run(plan, false).await;
+    assert!(result.failed.is_empty());
+    let events = f.events(EngineCommand::ListSnapshots).await;
+    let [Event::Snapshots(rows), Event::Completed] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    let [snapshot] = rows.as_slice() else {
+        panic!("{rows:?}");
+    };
+    let root = f
+        .path("new/snapshot-game/.minecraft")
+        .canonicalize()
+        .unwrap();
+    assert_eq!(Some(&snapshot.id), result.snapshot_id.as_ref());
+    assert_eq!(snapshot.destination_root.as_ref(), Some(&root));
+    assert!(snapshot.created_new_instance);
+    assert!(snapshot.can_undo);
+    f.undo(result).await;
+    assert!(!f.path("new/snapshot-game").exists());
 }

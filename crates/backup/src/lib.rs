@@ -73,6 +73,8 @@ enum Input {
 #[derive(Serialize, Deserialize)]
 struct Manifest {
     #[serde(default)]
+    has_destination_summary: bool,
+    #[serde(default)]
     new_root: Option<PathBuf>,
     id: String,
     created_at_unix_secs: u64,

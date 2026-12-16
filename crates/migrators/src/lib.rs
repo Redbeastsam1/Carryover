@@ -578,6 +578,7 @@ mod tests {
         assert_eq!(xaero_det.files, 3);
 
         let req = PlanRequest {
+            release_channel: Default::default(),
             mod_selection: None,
             server_remap: BTreeMap::new(),
             from: "src".into(),

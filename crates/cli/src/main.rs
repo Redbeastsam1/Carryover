@@ -149,6 +149,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     })
                     .unwrap_or_else(|| instance.version.clone());
                 let cmd = EngineCommand::CheckModUpdates {
+                    release_channel: Default::default(),
+                    kind: Default::default(),
                     instance: instance.id.clone(),
                     target_version,
                 };
@@ -159,6 +161,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let cmd = if let Some(release) = args.target {
                     eprintln!("Modrinth receives file hashes only (plus loader and Minecraft version filters), never jar contents or filenames.");
                     EngineCommand::CheckModUpdates {
+                        release_channel: Default::default(),
+                        kind: Default::default(),
                         instance,
                         target_version: McVersion {
                             release,
@@ -180,6 +184,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => (
             RealEngine::new(discovered)?,
             EngineCommand::Plan(PlanRequest {
+                release_channel: Default::default(),
                 mod_selection: None,
                 server_remap: Default::default(),
                 from,

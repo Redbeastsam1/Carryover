@@ -145,6 +145,7 @@ async fn perf_20000_small_files() {
     let plan_events = run_command(
         &engine,
         EngineCommand::Plan(PlanRequest {
+            release_channel: Default::default(),
             from: "src".into(),
             to: Destination::Existing("dst".into()),
             include: vec![Category::Worlds],
@@ -242,6 +243,7 @@ async fn perf_three_one_gib_files() {
     let plan_events = run_command(
         &engine,
         EngineCommand::Plan(PlanRequest {
+            release_channel: Default::default(),
             from: "src".into(),
             to: Destination::Existing("dst".into()),
             include: vec![Category::ResourcePacks],
@@ -362,6 +364,7 @@ async fn perf_list_200_snapshots() {
         let plan_events = run_command(
             &engine,
             EngineCommand::Plan(PlanRequest {
+                release_channel: Default::default(),
                 from: "src".into(),
                 to: Destination::Existing("dst".into()),
                 include: vec![Category::Screenshots],

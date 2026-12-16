@@ -423,6 +423,7 @@ async fn handle<H: Http>(
         EngineCommand::CheckModUpdates {
             instance,
             target_version,
+            ..
         } => (instance, Some(target_version)),
         EngineCommand::Plan(request) => {
             return Ok((

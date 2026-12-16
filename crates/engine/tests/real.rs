@@ -106,6 +106,8 @@ async fn real_archive_to_mock_http() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let mut stream = engine.submit(EngineCommand::CheckModUpdates {
+        release_channel: Default::default(),
+        kind: Default::default(),
         instance: "a".into(),
         target_version: release("1.21.1"),
     });

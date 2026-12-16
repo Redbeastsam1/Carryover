@@ -52,6 +52,7 @@ impl Fixture {
     fn plan(&self, paths: &[&str]) -> Plan {
         let mut plan = Plan {
             request: PlanRequest {
+                release_channel: Default::default(),
                 from: "src".into(),
                 to: Destination::Existing("dst".into()),
                 include: vec![Category::Worlds],

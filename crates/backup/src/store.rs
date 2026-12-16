@@ -95,6 +95,7 @@ impl Store {
         let (dir, lock) = self.open(true)?;
         let id = Uuid::new_v4().to_string();
         let manifest = Manifest {
+            has_destination_summary: true,
             new_root: preview.new_root,
             id,
             created_at_unix_secs: SystemTime::now()
@@ -138,6 +139,14 @@ impl Store {
                     .any(|r| r.state.needs_undo() && r.metadata_restorable(&dst, &snap).is_ok())
             });
             summaries.push(SnapshotInfo {
+                destination_root: manifest.has_destination_summary.then(|| {
+                    manifest.new_root.as_ref().map_or_else(
+                        || manifest.destination_root.clone(),
+                        |relative| manifest.destination_root.join(relative),
+                    )
+                }),
+                created_new_instance: manifest.has_destination_summary
+                    && manifest.new_root.is_some(),
                 id,
                 name: manifest.destination_id,
                 created_at_unix_secs: manifest.created_at_unix_secs,
@@ -559,6 +568,7 @@ mod tests {
         let mut plan = Plan {
             fingerprint: String::new(),
             request: PlanRequest {
+                release_channel: Default::default(),
                 from: "src".into(),
                 to: Destination::Existing("dst".into()),
                 include: vec![Category::ResourcePacks],
@@ -632,6 +642,7 @@ mod tests {
         let mut plan = Plan {
             fingerprint: String::new(),
             request: PlanRequest {
+                release_channel: Default::default(),
                 from: "src".into(),
                 to: Destination::Existing("dst".into()),
                 include: vec![Category::Screenshots],

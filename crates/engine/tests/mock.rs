@@ -22,6 +22,7 @@ async fn collect(engine: &MockEngine, cmd: EngineCommand) -> Vec<Event> {
 
 async fn preview() -> Plan {
     let result = events(EngineCommand::Plan(PlanRequest {
+        release_channel: Default::default(),
         mod_selection: None,
         server_remap: Default::default(),
         from: "vanilla".into(),
@@ -229,6 +230,8 @@ async fn updates_require_review() {
         data_version: Some(3953),
     };
     let check = events(EngineCommand::CheckModUpdates {
+        release_channel: Default::default(),
+        kind: Default::default(),
         instance: "prism".into(),
         target_version: version.clone(),
     })
@@ -238,6 +241,7 @@ async fn updates_require_review() {
     };
     assert!(rows.iter().any(|m|matches!(&m.status,UpdateStatus::NoBuildForTarget{alternatives} if !alternatives.is_empty())));
     let mut request = PlanRequest {
+        release_channel: Default::default(),
         mod_selection: None,
         server_remap: Default::default(),
         from: "prism".into(),
@@ -273,6 +277,8 @@ async fn updates_require_review() {
 #[tokio::test]
 async fn select_mod_by_both_installed_name_and_project() {
     let stream = events(EngineCommand::CheckModUpdates {
+        release_channel: Default::default(),
+        kind: Default::default(),
         instance: "prism".into(),
         target_version: McVersion {
             release: "1.21".into(),
@@ -292,6 +298,7 @@ async fn select_mod_by_both_installed_name_and_project() {
         project_id: row.project_id.clone().unwrap(),
     };
     let mut request = PlanRequest {
+        release_channel: Default::default(),
         from: "prism".into(),
         to: Destination::Existing("folder".into()),
         target_version: None,

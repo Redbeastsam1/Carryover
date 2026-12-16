@@ -238,6 +238,7 @@ async fn compatibility_warnings_populate_entries_and_cap_at_fifty_per_category()
     let events = collect(
         &engine,
         EngineCommand::Plan(PlanRequest {
+            release_channel: Default::default(),
             mod_selection: None,
             server_remap: Default::default(),
             from: "src".into(),
@@ -291,6 +292,7 @@ async fn in_place_mods_plan_refuses_mismatched_target_version() {
     let events = collect(
         &engine,
         EngineCommand::Plan(PlanRequest {
+            release_channel: Default::default(),
             mod_selection: None,
             server_remap: Default::default(),
             from: "src".into(),

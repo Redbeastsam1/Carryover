@@ -442,8 +442,16 @@ async fn process(
         CheckModUpdates {
             instance,
             target_version,
+            ..
         } => Event::Mods(mods(&lookup(&instance)?, Some(&target_version))),
+        Analyze { .. } | ConfigDiff { .. } | Diagnostics => {
+            return Err(EngineError::Failed(
+                "command unavailable in MockEngine".into(),
+            ))
+        }
         ListSnapshots => Event::Snapshots(vec![SnapshotInfo {
+            destination_root: None,
+            created_new_instance: false,
             id: "mock-backup".into(),
             name: "Before migration".into(),
             created_at_unix_secs: 1_700_000_000,
@@ -529,6 +537,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_receiver_finishes_only_current_action() {
         let preview = plan(PlanRequest {
+            release_channel: Default::default(),
             mod_selection: None,
             server_remap: Default::default(),
             from: "prism".into(),
