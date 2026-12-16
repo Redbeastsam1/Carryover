@@ -192,6 +192,8 @@ async fn capture_phase0() {
                 }
                 EngineCommand::ListSnapshots => {
                     let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
+                        destination_root: None,
+                        created_new_instance: false,
                         id: "20261213-102000-pack".into(),
                         name: self.inst.name.clone(),
                         created_at_unix_secs: 1_765_601_200,

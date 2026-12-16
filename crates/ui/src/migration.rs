@@ -206,6 +206,7 @@ pub fn request(
         return Err(EngineError::InvalidPlan);
     }
     Ok(PlanRequest {
+        release_channel: Default::default(),
         from: from.id.clone(),
         to,
         include,

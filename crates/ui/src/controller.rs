@@ -578,6 +578,7 @@ impl WorkerState {
             })
             .collect();
         (!selected.is_empty()).then(|| PlanRequest {
+            release_channel: Default::default(),
             server_remap: Default::default(),
             from: inst.id.clone(),
             to: Destination::Existing(inst.id.clone()),
@@ -736,6 +737,8 @@ impl WorkerState {
                 target_version: target.clone(),
             },
             EngineCommand::CheckModUpdates {
+                release_channel: Default::default(),
+                kind: Default::default(),
                 instance: inst.id,
                 target_version: target,
             },
@@ -3301,6 +3304,8 @@ mod tests {
                             Vec::new()
                         } else {
                             vec![SnapshotInfo {
+                                destination_root: None,
+                                created_new_instance: false,
                                 id: "snap-real".into(),
                                 name: self.inst.name.clone(),
                                 created_at_unix_secs: 1_700_000_000,
@@ -3417,6 +3422,7 @@ mod tests {
         assert_eq!(
             plan_req,
             PlanRequest {
+                release_channel: Default::default(),
                 server_remap: Default::default(),
                 from: "pack".into(),
                 to: Destination::Existing("pack".into()),
@@ -3575,6 +3581,7 @@ mod tests {
 
         // Inject an orphaned Delete in an in-place Mods plan and verify UNSAFE block.
         let bad_req = PlanRequest {
+            release_channel: Default::default(),
             server_remap: Default::default(),
             from: "pack".into(),
             to: Destination::Existing("pack".into()),
