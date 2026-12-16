@@ -206,8 +206,120 @@ pub struct ModSelection {
     pub project_id: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseChannel {
+    #[default]
+    Release,
+    Beta,
+    Alpha,
+}
+
+#[derive(Debug, Clone, Copy, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateKind {
+    #[default]
+    Mod,
+    ResourcePack,
+    ShaderPack,
+}
+
+#[derive(Debug, Clone, Copy, Default, Hash, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisDestination {
+    #[default]
+    Client,
+    Server,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateResult {
+    pub kind: UpdateKind,
+    pub entries: Vec<ModInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisResult {
+    pub instance: InstanceId,
+    pub destination: AnalysisDestination,
+    pub issues: Vec<AnalysisIssue>,
+    pub unreadable: Vec<UnreadableArchive>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadableArchive {
+    pub file_name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnalysisIssue {
+    DuplicateModId {
+        mod_id: String,
+        file_names: Vec<String>,
+    },
+    ClientOnly {
+        mod_id: String,
+        file_name: String,
+    },
+    MissingRequiredDependency {
+        mod_id: String,
+        file_name: String,
+        dependency_id: String,
+        #[serde(default)]
+        required_version: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigDiffResult {
+    pub from: InstanceId,
+    pub to: InstanceId,
+    pub entries: Vec<ConfigDiffEntry>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigDiffEntry {
+    pub path: PathBuf,
+    pub change: ConfigChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigChange {
+    OnlyFrom,
+    OnlyTo,
+    Text {
+        unified_diff: String,
+        #[serde(default)]
+        truncated: bool,
+    },
+    Differs,
+    Skipped {
+        reason: ConfigSkipReason,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigSkipReason {
+    TooLarge,
+    Unreadable,
+    Symlink,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticsResult {
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRequest {
+    #[serde(default)]
+    pub release_channel: ReleaseChannel,
     /// Applies only to Category::Mods. None means all, Some([]) means none.
     #[serde(default)]
     pub mod_selection: Option<Vec<ModSelection>>,
@@ -233,6 +345,10 @@ pub struct Plan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotInfo {
+    #[serde(default)]
+    pub destination_root: Option<PathBuf>,
+    #[serde(default)]
+    pub created_new_instance: bool,
     pub created_at_unix_secs: u64,
     pub completed_count: u64,
     pub failed_count: u64,
@@ -277,7 +393,21 @@ pub enum EngineCommand {
     CheckModUpdates {
         instance: InstanceId,
         target_version: McVersion,
+        #[serde(default)]
+        release_channel: ReleaseChannel,
+        #[serde(default)]
+        kind: UpdateKind,
     },
+    Analyze {
+        instance: InstanceId,
+        #[serde(default)]
+        destination: AnalysisDestination,
+    },
+    ConfigDiff {
+        from: InstanceId,
+        to: InstanceId,
+    },
+    Diagnostics,
     ListSnapshots,
     Cancel {
         operation_id: String,
@@ -356,6 +486,10 @@ pub enum Event {
     MinecraftVersions(Vec<MinecraftVersionInfo>),
     Detected(Vec<DetectedCategory>),
     Mods(Vec<ModInfo>),
+    Updates(UpdateResult),
+    Analysis(AnalysisResult),
+    ConfigDiff(ConfigDiffResult),
+    Diagnostics(DiagnosticsResult),
     Snapshots(Vec<SnapshotInfo>),
     Settings(Settings),
     PlanReady(Plan),
@@ -405,6 +539,7 @@ mod tests {
         let plan = Plan {
             fingerprint: "fixture".into(),
             request: PlanRequest {
+                release_channel: ReleaseChannel::default(),
                 mod_selection: None,
                 server_remap: BTreeMap::new(),
                 from: "a".into(),
@@ -449,6 +584,7 @@ mod tests {
             data_version: Some(3953),
         };
         round_trip(EngineCommand::Plan(PlanRequest {
+            release_channel: ReleaseChannel::default(),
             mod_selection: Some(vec![ModSelection {
                 file_name: "地図.jar".into(),
                 project_id: "maps".into(),
@@ -466,6 +602,8 @@ mod tests {
             conflict_policy: ConflictPolicy::KeepBoth,
         }));
         round_trip(EngineCommand::CheckModUpdates {
+            release_channel: ReleaseChannel::Beta,
+            kind: UpdateKind::ShaderPack,
             instance: "prism".into(),
             target_version: version,
         });
@@ -539,6 +677,8 @@ mod tests {
     #[test]
     fn snapshot_events_and_legacy_reports() {
         round_trip(Event::Snapshots(vec![SnapshotInfo {
+            destination_root: None,
+            created_new_instance: false,
             id: "run".into(),
             name: "Backup".into(),
             created_at_unix_secs: 42,
@@ -652,6 +792,7 @@ mod tests {
         round_trip(v06_request);
 
         let with_remap = EngineCommand::Plan(PlanRequest {
+            release_channel: ReleaseChannel::default(),
             mod_selection: None,
             server_remap: BTreeMap::from([(
                 "Multiplayer_old.example.com_25565".into(),
@@ -664,5 +805,54 @@ mod tests {
             include: vec![Category::Xaero],
         });
         round_trip(with_remap);
+    }
+    #[test]
+    fn v08_wire_compatibility() {
+        let old: EngineCommand = serde_json::from_str(r#"{"check_mod_updates":{"instance":"a","target_version":{"release":"1.21","data_version":null}}}"#).unwrap();
+        assert!(matches!(
+            old,
+            EngineCommand::CheckModUpdates {
+                release_channel: ReleaseChannel::Release,
+                kind: UpdateKind::Mod,
+                ..
+            }
+        ));
+        let old_snapshot: SnapshotInfo = serde_json::from_str(r#"{"id":"old","name":"old","created_at_unix_secs":0,"completed_count":0,"failed_count":0,"backup_bytes":0,"written_bytes":0,"can_undo":false}"#).unwrap();
+        assert_eq!(old_snapshot.destination_root, None);
+        assert!(!old_snapshot.created_new_instance);
+        round_trip(EngineCommand::Analyze {
+            instance: "a".into(),
+            destination: AnalysisDestination::Server,
+        });
+        round_trip(Event::Analysis(AnalysisResult {
+            instance: "a".into(),
+            destination: AnalysisDestination::Server,
+            issues: vec![AnalysisIssue::ClientOnly {
+                mod_id: "map".into(),
+                file_name: "map.jar".into(),
+            }],
+            unreadable: vec![],
+        }));
+        round_trip(EngineCommand::ConfigDiff {
+            from: "a".into(),
+            to: "b".into(),
+        });
+        round_trip(Event::ConfigDiff(ConfigDiffResult {
+            from: "a".into(),
+            to: "b".into(),
+            entries: vec![ConfigDiffEntry {
+                path: "example".into(),
+                change: ConfigChange::Differs,
+            }],
+            truncated: false,
+        }));
+        round_trip(EngineCommand::Diagnostics);
+        round_trip(Event::Diagnostics(DiagnosticsResult {
+            text: "Carryover".into(),
+        }));
+        round_trip(Event::Updates(UpdateResult {
+            kind: UpdateKind::ResourcePack,
+            entries: vec![],
+        }));
     }
 }
