@@ -1083,6 +1083,13 @@ async fn capture_phase4() {
     migration::set_remap_rows(&ui, vec![valid_row.clone()]);
     assert!(!ui.get_remap_invalid());
     capture(&ui, "task4-xaero-remap");
+    ui.set_migrate_scroll_y(-1000.0);
+    capture(&ui, "task4b-xaero-ticked-checklist");
+    ui.set_migrate_includes_xaero(false);
+    ui.set_migrate_scroll_y(-1000.0);
+    capture(&ui, "task4b-xaero-unticked-checklist");
+    ui.set_migrate_includes_xaero(true);
+    ui.set_migrate_scroll_y(0.0);
     migration::set_remap_rows(
         &ui,
         vec![crate::RemapRow {

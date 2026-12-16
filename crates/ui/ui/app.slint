@@ -75,6 +75,7 @@ export component MainWindow inherits Window {
     callback add-remap();
     callback remove-remap(int);
     callback edit-remap(int, bool, string);
+    in-out property <length> migrate-scroll-y;
     in property <int> migrate-found-count;
     in property <bool> migrate-detect-loading;
     in property <string> migrate-detect-error;
@@ -431,6 +432,7 @@ export component MainWindow inherits Window {
                     add-remap => { root.add-remap(); }
                     remove-remap(index) => { root.remove-remap(index); }
                     edit-remap(index, source, key) => { root.edit-remap(index, source, key); }
+                    scroll-y <=> root.migrate-scroll-y;
                     found-count: root.migrate-found-count;
                     detect-loading: root.migrate-detect-loading;
                     detect-error: root.migrate-detect-error;

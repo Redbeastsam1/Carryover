@@ -17,6 +17,7 @@ export component MigrateScreen inherits Rectangle {
     in property <bool> include-snapshots;
     in property <string> versions-offline-note;
     in property <[CategoryItem]> categories;
+    in-out property <length> scroll-y;
     in property <bool> includes-mods;
     in property <bool> includes-xaero;
     in property <[RemapRow]> remap-rows;
@@ -71,6 +72,7 @@ export component MigrateScreen inherits Rectangle {
         && (root.creating ? root.available && root.instance-name != "" && root.instance-version != "" : dest.current-index < root.instances.length);
 
     ScrollView {
+    content-y <=> root.scroll-y;
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
