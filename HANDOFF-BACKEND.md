@@ -239,3 +239,59 @@ ignored UI screenshot tests requiring Wayland and Spectacle. The two
 new filesystem link/unsafe-name fixtures use `cfg(unix)`. Windows and macOS
 require native verification for link and reparse-point behavior, path
 normalization, and the publication and locking cases described above.
+
+## 10. Phase 3a and types v0.8
+
+Phase 3a adds the v0.8 wire contract and read-only update checks,
+analysis, configuration comparison and diagnostics. The exact approved
+scope is in [v0.8](docs/contract-notes/v0.8.md). Prism launcher metadata
+creation and Modrinth pack archives are deferred to
+[v0.9](docs/contract-notes/v0.9.md).
+
+- Snapshot listing reports the absolute destination game directory and
+  new-instance flag for new manifests. Old manifests list with no
+  destination summary. The temporary Prism round trip checks the created
+  `.minecraft` path and Undo through the original registered parent.
+- Modrinth v2 gets `version_types` with the batch update request. Release
+  permits stable builds, Beta adds beta, and Alpha adds alpha. The fake
+  service test has a beta newer than the available stable release.
+- Analyze reports duplicate archive declarations, explicit client-only
+  metadata for server destinations, required dependency IDs absent from
+  compatible installed IDs and provided aliases, and unreadable jars.
+- ConfigDiff caps inputs at 1 MiB, diff text at 2 MiB, and returned entries
+  at 2,000. The text diff trims shared leading and trailing lines and
+  emits one unified hunk. Binary bytes are represented as Differs.
+  Thresholds, unreadable entries and links are explicit in the result.
+- Diagnostics returns app version, OS, launcher counts and up to 100
+  fixed command/outcome log records. The home directory is represented
+  as `~`. The application-state log rotates at 64 KiB and keeps one
+  previous file. Diagnostics excludes command arguments and raw errors.
+  Fake engines use isolated fixtures and have file logging disabled.
+- Resource and shader checks read local ZIP archives, use bounded SHA-512
+  hashing, verify the provider project type, and report `Event::Updates`.
+  Shader lookup covers the supported shader loader tags as a group.
+  It does not infer which shader runtime the player will use. Checks
+  do not download or apply pack updates.
+
+### Release feature verification on feat/backend before Phase 3a
+
+All three requested optimized builds completed. The no-dev CLI tree
+showed `engine feature "default"`. The UI and workspace no-dev trees
+showed `engine feature "mock"` through the UI's production dependency.
+The UI release binary contained `MockEngine`, `mock-backup`, `oldmap`
+and the demo Prism instance path. The CLI release binary had none of
+these markers. The UI lane's `c8fc8ea` handles the production dependency
+and demo mode in its own branch. The maintainer will rerun UI release
+verification on the merged result.
+
+Default `cargo test -p engine` at the restoration baseline ran 51
+passing tests, including all nine mock integration tests. Its three
+performance benchmarks remained ignored.
+
+The v0.8 UI commit is limited to mechanical compile fixes. The authorized
+frozen test literals were updated without changing existing assertions.
+Checks used temporary fixtures and fake HTTP, and no live game folder
+was modified.
+
+Final Linux workspace check passed formatting, strict Clippy and tests
+with 141 passed, 0 failed and 5 ignored.
