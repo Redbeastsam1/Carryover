@@ -1037,6 +1037,8 @@ async fn capture_phase4() {
     use slint::Model;
 
     let ui = MainWindow::new().unwrap();
+    ui.window()
+        .set_size(slint::LogicalSize::new(1160.0, 1050.0));
     ui.show().unwrap();
     let sink = Arc::new(SlintUiSink {
         window: ui.as_weak(),
@@ -1083,7 +1085,7 @@ async fn capture_phase4() {
     migration::set_remap_rows(&ui, vec![valid_row.clone()]);
     assert!(!ui.get_remap_invalid());
     capture(&ui, "task4-xaero-remap");
-    ui.set_migrate_scroll_y(-1000.0);
+    ui.set_migrate_scroll_y(-400.0);
     capture(&ui, "task4b-xaero-ticked-checklist");
     let model = ui.get_categories();
     let index = migration::VISIBLE_CATEGORIES
@@ -1094,7 +1096,7 @@ async fn capture_phase4() {
     item.checked = false;
     model.set_row_data(index, item);
     ui.set_migrate_includes_xaero(false);
-    ui.set_migrate_scroll_y(-1000.0);
+    ui.set_migrate_scroll_y(-400.0);
     capture(&ui, "task4b-xaero-unticked-checklist");
     ui.set_migrate_includes_xaero(true);
     ui.set_migrate_scroll_y(0.0);
