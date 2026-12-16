@@ -47,16 +47,97 @@ component ActionRow inherits VerticalLayout {
                 }
             }
         }
+        if root.item.renamed: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 70px;
+                height: Metrics.pill-height;
+                border-radius: Metrics.radius-pill;
+                background: Theme.accent-soft;
+                Text {
+                    text: "renamed";
+                    color: Theme.accent-text;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-size: Metrics.font-pill;
+                }
+            }
+        }
         Text {
             horizontal-stretch: 1;
-            text: root.item.source + "  →  " + root.item.destination;
+            text: root.item.renamed ? root.item.rename-label : root.item.source + "  →  " + root.item.destination;
+            font-weight: root.item.renamed ? Metrics.weight-semibold : 400;
             color: root.item.skip ? Theme.text-muted : Theme.text;
             vertical-alignment: center;
             font-size: Metrics.font-body;
             wrap: char-wrap;
         }
-        Text {
-            width: 78px;
+        if root.item.badge-text != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: Metrics.pill-height;
+                border-radius: Metrics.radius-pill;
+                border-width: 1px;
+                border-color: Theme.warning;
+                background: Theme.warning-soft;
+
+                HorizontalLayout {
+                    padding-left: Metrics.pill-padding-x;
+                    padding-right: Metrics.pill-padding-x;
+                    Text {
+                        text: root.item.badge-text;
+                        color: Theme.warning;
+                        font-size: Metrics.font-caption;
+                        font-weight: Metrics.weight-semibold;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.item.badge-tooltip != "": Tooltip {
+                    Rectangle {
+                        border-radius: Metrics.radius-sm;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        background: Theme.surface;
+                        HorizontalLayout {
+                            padding: Metrics.space-sm;
+                            Text {
+                                text: root.item.badge-tooltip;
+                                color: Theme.text;
+                                font-size: Metrics.font-caption;
+                                wrap: word-wrap;
+                                max-width: 280px;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if root.item.prominent-size: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                min-width: 92px;
+                height: Metrics.pill-height + 4px;
+                border-radius: Metrics.radius-pill;
+                border-width: 1px;
+                border-color: Theme.accent;
+                background: Theme.accent-soft;
+                HorizontalLayout {
+                    padding-left: Metrics.pill-padding-x;
+                    padding-right: Metrics.pill-padding-x;
+                    Text {
+                        text: root.item.size;
+                        color: Theme.accent-text;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        font-size: Metrics.font-body;
+                        font-weight: Metrics.weight-bold;
+                    }
+                }
+            }
+        }
+        if !root.item.prominent-size: Text {
+            width: 84px;
             text: root.item.size;
             horizontal-alignment: right;
             vertical-alignment: center;
@@ -74,23 +155,51 @@ export component ReviewScreen inherits Rectangle {
     in property <int> count;
     in property <string> size;
     in property <int> replacements;
+    in property <bool> has-worlds;
+    in property <bool> has-xaero;
+    in property <bool> has-schematics;
+    in property <bool> inplace-mods;
+    in property <string> confirm-summary;
     in property <bool> busy;
+    in property <int> revision;
     callback toggle-action(string);
     callback edit-migration();
-    in property <string> run-path; callback execute-plan(bool,bool);
+    in property <string> run-path; callback execute-plan(bool, bool, int);
     in-out property <bool> confirming: false;
+    out property <bool> cancel-focused: false;
+    private property <int> gate-revision: -1;
+    changed actions => {
+        root.confirming = false;
+    }
 
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
             title: "Plan review";
-            badge-text: root.run-path == "" ? "Demo data" : "My folders";
             subtitle: root.route;
             AppButton {
                 text: "Edit migration";
                 enabled: !root.busy && !root.confirming;
                 clicked => { root.edit-migration(); }
+            }
+        }
+        if root.has-xaero || root.has-schematics: SurfaceCard {
+            VerticalLayout {
+                spacing: Metrics.space-xs;
+                padding: Metrics.space-md;
+                if root.has-xaero: Text {
+                    text: "After migrating, open the map in the game and check your waypoints. Undo is available in Backups.";
+                    color: Theme.text;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                if root.has-schematics: Text {
+                    text: "Schematics are copied as they are and never converted.";
+                    color: Theme.text;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
             }
         }
         ScrollView {
@@ -131,20 +240,38 @@ export component ReviewScreen inherits Rectangle {
             }
             HorizontalLayout {
                 spacing: Metrics.space-lg;
-                Text {
+                VerticalLayout {
                     horizontal-stretch: 1;
-                    text: root.count + " of " + root.actions.length + " selected - " + root.size;
-                    color: Theme.text;
-                    font-size: Metrics.font-section-title;
-                    font-weight: Metrics.weight-semibold;
-                    vertical-alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.count + " of " + root.actions.length + " selected · Total size: " + root.size;
+                        color: Theme.text;
+                        font-size: Metrics.font-section-title;
+                        font-weight: Metrics.weight-semibold;
+                    }
+                    Text {
+                        text: "Free-space note: ensure at least " + root.size + " is free at the destination (plus backup space for any replaced files).";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-caption;
+                        wrap: word-wrap;
+                    }
+                }
+                if root.run-path == "": Text {
+                    text: "Run unavailable. The destination folder is not registered. Choose a destination and create a new plan.";
+                    color: Theme.warning;
+                    font-size: Metrics.font-caption;
+                    wrap: word-wrap;
+                    horizontal-stretch: 1;
                 }
                 keep-going := CheckBox { text: "Continue on error"; }
                 AppButton {
-                    text: root.run-path == "" || root.replacements == 0 ? "Run migration" : "Run updates";
+                    text: root.inplace-mods ? "Run updates" : "Run migration";
                     primary: true;
-                    enabled: root.count > 0 && !root.busy;
-                    clicked => { root.confirming = true; }
+                    enabled: root.count > 0 && !root.busy && root.run-path != "";
+                    clicked => {
+                        root.gate-revision = root.revision;
+                        root.confirming = true;
+                    }
                 }
             }
         }
@@ -153,42 +280,98 @@ export component ReviewScreen inherits Rectangle {
     if root.confirming: Rectangle {
         background: #00000077;
         TouchArea {}
-        SurfaceCard {
-            width: 440px;
-            height: layout.preferred-height;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            layout := VerticalLayout {
-                padding: Metrics.space-xl;
-                spacing: Metrics.space-lg;
-                Text {
-                    text: root.run-path == "" || root.replacements == 0 ? "Run migration?" : "Update mods?";
-                    font-size: Metrics.font-section-title;
-                    font-weight: Metrics.weight-semibold;
-                    color: Theme.text;
+        run-dialog-focus := FocusScope {
+            init => {
+                run-cancel-btn.focus();
+                root.cancel-focused = run-cancel-btn.has-focus;
+            }
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.confirming = false;
+                    return accept;
                 }
-                Text {
-                    text: root.run-path != "" && root.replacements > 0
-                        ? (root.count == 1
-                            ? "Carryover will download 1 file from Modrinth and replace 1 mod. Old files are backed up first and can be restored with Undo."
-                            : "Carryover will download " + root.count + " files from Modrinth and replace " + root.count + " mods. Old files are backed up first and can be restored with Undo.")
-                        : root.count + (root.count == 1 ? " action, " : " actions, ") + root.size + ". A backup is made first. Original files are never deleted.";
-                    font-size: Metrics.font-body;
-                    color: Theme.text;
-                    wrap: word-wrap;
+                if event.text == Key.Return {
+                    return accept;
                 }
-                if root.run-path != "": Text { text: root.run-path; wrap: char-wrap; color: Theme.text; font-size: Metrics.font-body; }
-                closed := CheckBox { visible: root.run-path != ""; text: "I have closed Minecraft"; }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: Metrics.space-sm;
-                    AppButton { text: "Cancel"; clicked => { root.confirming = false; } }
-                    AppButton {
-                        text: "Continue"; enabled: root.run-path == "" || closed.checked;
-                        primary: true;
-                        clicked => {
-                            root.confirming = false;
-                            root.execute-plan(keep-going.checked,closed.checked);
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    if run-cancel-btn.has-focus {
+                        closed.focus();
+                    } else if closed.has-focus && run-continue-btn.enabled {
+                        run-continue-btn.focus();
+                    } else {
+                        run-cancel-btn.focus();
+                    }
+                    return accept;
+                }
+                reject
+            }
+            SurfaceCard {
+                width: 480px;
+                height: layout.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                layout := VerticalLayout {
+                    padding: Metrics.space-xl;
+                    spacing: Metrics.space-lg;
+                    Text {
+                        text: root.inplace-mods ? "Update mods?" : "Run migration?";
+                        font-size: Metrics.font-section-title;
+                        font-weight: Metrics.weight-semibold;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: root.confirm-summary != ""
+                            ? root.confirm-summary
+                            : (root.count + (root.count == 1 ? " action, " : " actions, ") + root.size + ". Old files are backed up first and can be restored with Undo.");
+                        font-size: Metrics.font-body;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                    if root.has-worlds: StatusBanner {
+                        message: "Make sure Minecraft is closed before copying worlds so save data isn’t open or locked.";
+                        is-error: false;
+                        dismissible: false;
+                    }
+                    if root.run-path != "": Rectangle {
+                        border-radius: Metrics.radius-sm;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        background: Theme.surface-alt;
+                        VerticalLayout {
+                            padding: Metrics.space-md;
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: "Destination path";
+                                color: Theme.text-muted;
+                                font-size: Metrics.font-caption;
+                                font-weight: Metrics.weight-semibold;
+                            }
+                            Text {
+                                text: root.run-path;
+                                wrap: char-wrap;
+                                color: Theme.text;
+                                font-size: Metrics.font-body;
+                            }
+                        }
+                    }
+                    closed := CheckBox { text: "I have closed Minecraft"; }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: Metrics.space-sm;
+                        run-cancel-btn := AppButton {
+                            text: "Cancel";
+                            changed has-focus => { root.cancel-focused = self.has-focus; }
+                            clicked => { root.confirming = false; }
+                        }
+                        run-continue-btn := AppButton {
+                            text: "Continue";
+                            enabled: root.run-path != "" && closed.checked;
+                            primary: true;
+                            block-enter: true;
+                            clicked => {
+                                root.confirming = false;
+                                root.execute-plan(keep-going.checked, closed.checked, root.gate-revision);
+                            }
                         }
                     }
                 }

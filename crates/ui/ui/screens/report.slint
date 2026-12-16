@@ -27,18 +27,24 @@ component ResultSection inherits SurfaceCard {
 }
 
 export component ReportScreen inherits Rectangle {
-    in property <bool> real;
     in property <ReportView> result;
     in property <bool> allow-undo;
-    callback request-undo(string);
+    in property <string> undo-path;
+    in property <bool> listing;
+    callback request-undo(string, string);
     callback backups();
+    callback save-details(string);
+    in-out property <bool> show-details: false;
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
             title: root.result.undo ? "Undo report" : "Migration report";
-            badge-text: root.real ? "My folders" : "Demo data";
             subtitle: root.result.outcome;
+            if root.result.details != "": AppButton {
+                text: root.show-details ? "Hide details" : "Show details";
+                clicked => { root.show-details = !root.show-details; }
+            }
             AppButton { text: "View backups"; clicked => { root.backups(); } }
         }
         if root.result.duplicate: ResultSection {
@@ -90,6 +96,32 @@ export component ReportScreen inherits Rectangle {
                     ink: Theme.accent-text;
                     lines: root.result.renamed;
                 }
+                if root.show-details && root.result.details != "": SurfaceCard {
+                    VerticalLayout {
+                        padding: Metrics.space-lg;
+                        spacing: Metrics.space-sm;
+                        HorizontalLayout {
+                            Text {
+                                text: "Technical details";
+                                color: Theme.text;
+                                font-weight: Metrics.weight-semibold;
+                                font-size: Metrics.font-section-title;
+                                horizontal-stretch: 1;
+                            }
+                            AppButton {
+                                text: "Save details to file";
+                                clicked => { root.save-details(root.result.details); }
+                            }
+                        }
+                        Text {
+                            text: root.result.details;
+                            line-height-factor: 1.4;
+                            color: Theme.text-muted;
+                            font-size: Metrics.font-caption;
+                            wrap: char-wrap;
+                        }
+                    }
+                }
                 if root.result.completed-list != "": ResultSection {
                     title: "Completed actions";
                     lines: root.result.completed-list;
@@ -106,9 +138,16 @@ export component ReportScreen inherits Rectangle {
                     Text { text: "Snapshot ID"; color: Theme.text-muted; font-size: Metrics.font-pill; }
                     Text { text: root.result.snapshot == "" ? "No snapshot" : root.result.snapshot; color: Theme.text; font-size: Metrics.font-body; wrap: char-wrap; }
                 }
-                if root.allow-undo && !root.result.undo && root.result.snapshot != "": AppButton {
+                if !root.listing && !root.result.undo && root.result.snapshot != "" && root.undo-path == "": Text {
+                    text: "Undo unavailable. The backup’s destination is not registered or the backup is missing.";
+                    max-width: 260px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                if !root.result.undo && root.result.snapshot != "": AppButton {
+                    enabled: root.allow-undo && root.undo-path != "";
                     text: root.result.duplicate ? "Undo (recommended)" : "Undo";
-                    clicked => { root.request-undo(root.result.snapshot); }
+                    clicked => { root.request-undo(root.result.snapshot, root.undo-path); }
                 }
             }
         }

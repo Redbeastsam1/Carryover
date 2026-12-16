@@ -4,25 +4,31 @@ import { Metrics, Theme } from "../theme.slint";
 import { SnapshotRow } from "../types.slint";
 
 export component BackupsScreen inherits Rectangle {
+    in property <bool> has-instances;
     in property <[SnapshotRow]> rows;
     in property <bool> loading;
-    in property <bool> demo;
     in property <bool> busy;
+    callback go-to-home();
     callback refresh();
-    callback request-undo(string); callback request-delete(string);
+    callback request-undo(string, string); callback request-delete(string, string);
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
             title: "Backups";
-            badge-text: root.demo ? "Demo data" : "My folders";
             subtitle: "Undo rechecks each file and leaves later edits in place.";
             AppButton { text: "Refresh"; enabled: !root.loading; clicked => { root.refresh(); } }
         }
-        if root.loading: LoadingStateCard { message: "Loading snapshots…"; }
-        if !root.loading && root.rows.length == 0: EmptyStateCard {
-            title: "No snapshots";
-            message: "Backups created before migrations will appear here.";
+        if root.loading: LoadingStateCard { message: "Loading backups…"; }
+        if !root.loading && root.rows.length == 0 && !root.has-instances: EmptyStateCard {
+            title: "No Minecraft instances found";
+            message: "Add a Minecraft folder or rescan on Home first. Backups created before mod updates or migrations will appear here.";
+            action-label: "Go to Home";
+            action-clicked => { root.go-to-home(); }
+        }
+        if !root.loading && root.rows.length == 0 && root.has-instances: EmptyStateCard {
+            title: "No backups yet";
+            message: "Backups created before mod updates or migrations will appear here.";
         }
         if !root.loading && root.rows.length > 0: ScrollView {
             vertical-stretch: 1;
@@ -39,6 +45,12 @@ export component BackupsScreen inherits Rectangle {
                             Text { text: row.destination; color: Theme.text; font-size: Metrics.font-section-title; font-weight: Metrics.weight-semibold; wrap: char-wrap; }
                             Text { text: row.date; color: Theme.text; font-size: Metrics.font-body; }
                             Text { text: row.id; color: Theme.text-muted; font-size: Metrics.font-pill; wrap: char-wrap; }
+                            if row.path == "": Text {
+                                text: "Destination folder is no longer registered. Add the original folder or rescan on Home.";
+                                color: Theme.warning;
+                                font-size: Metrics.font-body;
+                                wrap: word-wrap;
+                            }
                         }
                         VerticalLayout {
                             alignment: center;
@@ -52,9 +64,9 @@ export component BackupsScreen inherits Rectangle {
                             alignment: center;
                             AppButton {
                                 text: "Undo";
-                                enabled: row.can-undo && !root.busy;
-                                clicked => { root.request-undo(row.id); }
-                                if !row.can-undo: Tooltip {
+                                enabled: row.can-undo && row.path != "" && !root.busy;
+                                clicked => { root.request-undo(row.id, row.path); }
+                                if !row.can-undo && row.path != "": Tooltip {
                                     SurfaceCard {
                                         HorizontalLayout {
                                             padding: Metrics.space-md;
@@ -63,7 +75,7 @@ export component BackupsScreen inherits Rectangle {
                                     }
                                 }
                             }
-                            AppButton { text: "Delete backup"; enabled: !root.busy; clicked => { root.request-delete(row.id); } }
+                            AppButton { text: "Delete backup"; enabled: row.path != "" && !root.busy; clicked => { root.request-delete(row.id, row.path); } }
                         }
                     }
                 }

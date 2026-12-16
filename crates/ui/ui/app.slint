@@ -1,7 +1,7 @@
 import { ComboBox, LineEdit } from "std-widgets.slint";
 import { AppButton, StatusBanner, ConfirmOverlay } from "components.slint";
 import { Metrics, Theme } from "theme.slint";
-import { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, DataSource, Screen, InstanceItem, ModRow } from "types.slint";
+import { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, CategoryItem, MigrationDraft, RemapRow, Screen, InstanceItem, ModRow } from "types.slint";
 import { HomeScreen } from "screens/home.slint";
 import { ModsScreen } from "screens/mods.slint";
 import { ReportScreen } from "screens/report.slint";
@@ -51,10 +51,15 @@ export component MainWindow inherits Window {
     background: Theme.bg;
 
     in-out property <Screen> current-screen: Screen.home;
-    in property <DataSource> data-source: DataSource.demo;
     in property <string> error-message;
+    in property <string> error-details;
     in-out property <string> settings-notice;
-    private property <bool> reset-open;
+    in-out property <bool> reset-open;
+    out property <bool> run-cancel-focused: false;
+    out property <bool> progress-cancel-focused: false;
+    out property <bool> reset-cancel-focused: false;
+    out property <bool> delete-cancel-focused: false;
+    out property <bool> undo-cancel-focused: false;
     callback set-theme(int);
     callback reset-settings();
 
@@ -63,27 +68,44 @@ export component MainWindow inherits Window {
     in property <[CategoryItem]> categories;
     in property <bool> includes-mods;
     in property <int> category-count;
+    in property <string> remap-source;
+    in property <[RemapRow]> remap-rows;
+    in property <bool> remap-invalid;
+    in property <bool> migrate-includes-xaero;
+    callback add-remap();
+    callback remove-remap(int);
+    callback edit-remap(int, bool, string);
+    in-out property <length> migrate-scroll-y;
+    in property <int> migrate-found-count;
+    in property <bool> migrate-detect-loading;
+    in property <string> migrate-detect-error;
+    in property <string> migrate-detect-error-details;
     in-out property <int> migrate-source-index: 0;
+    in-out property <int> migrate-dest-index: 0;
     in-out property <string> migrate-target-version;
     in-out property <string> migrate-instance-version;
     in property <string> parent-path;
     in property <bool> parent-ready;
     callback choose-parent();
-    in property <bool> real-planning-available;
     in property <bool> planning;
     in property <[SnapshotRow]> snapshots;
     in property <bool> listing;
     in-out property <string> snapshot-request;
     callback refresh-snapshots();
     in property <ReportView> result;
-    private property <string> undo-id;
+    in-out property <bool> report-show-details;
+    in-out property <string> undo-id;
+    in-out property <string> undo-path;
     in property <bool> recoverable;
+    in property <string> report-undo-path;
     in property <string> protected-id;
-    private property <string> delete-id;
+    in-out property <string> delete-id;
+    in-out property <string> delete-path;
     private property <bool> irreversible;
-    callback delete-backup(string,bool);
-    callback undo(string,bool);
+    callback delete-backup(string, string, bool, bool);
+    callback undo(string, string, bool);
     in property <RunView> run-view;
+    in-out property <bool> confirm-cancel;
     callback cancel-run();
     in property <bool> executing;
     in property <bool> reviewing;
@@ -91,30 +113,43 @@ export component MainWindow inherits Window {
     in property <[ReviewWarning]> review-warnings;
     in property <int> review-count;
     in property <int> replacements;
+    in property <bool> review-has-worlds;
+    in property <bool> review-has-xaero;
+    in property <bool> review-has-schematics;
+    in property <bool> review-inplace-mods;
+    in property <string> review-confirm-summary;
     in property <string> review-size;
     in property <string> review-route;
+    in property <int> review-revision;
     callback toggle-action(string);
     callback edit-migration();
-    in-out property <bool> confirm-run; in property <string> run-path; callback execute-plan(bool,bool);
+    in-out property <bool> confirm-run; in property <string> run-path; callback execute-plan(bool, bool, int);
     callback toggle-category(int);
+    callback select-migrate-source(int);
+    callback retry-detect();
     callback create-plan(MigrationDraft);
 
     // Home screen state
     in property <[InstanceItem]> instances;
     in property <bool> instances-loading;
     in property <string> instances-error;
+    in property <string> instances-error-details;
     in property <bool> has-current-instance;
     in property <bool> current-instance-unresolved;
     in property <string> current-instance-id;
     in property <string> current-instance-name;
     in property <string> current-instance-meta;
+    in property <bool> startup-notice;
 
     // Mods screen state
     in property <[string]> target-versions;
     in-out property <string> target-version;
+    in property <bool> mods-include-snapshots;
+    in property <string> mods-versions-offline-note;
     in property <[ModRow]> mods;
     in property <bool> mods-loading;
     in property <string> mods-error;
+    in property <string> mods-error-details;
     in property <string> mods-file-errors-summary;
     in property <string> mods-summary-line;
     in property <bool> mods-hash-notice-open;
@@ -138,8 +173,9 @@ export component MainWindow inherits Window {
     in property <string> confirm-meta-error;
 
     callback navigate(Screen);
-    callback select-data-source(DataSource);
     callback dismiss-error();
+    callback dismiss-startup-notice();
+    callback save-error-details(string);
     callback refresh-instances();
     callback cancel-instances-load();
     callback select-instance(string);
@@ -151,6 +187,7 @@ export component MainWindow inherits Window {
     callback confirm-metadata(string, string);
     callback cancel-metadata-confirm();
     callback select-target-version(string);
+    callback toggle-include-snapshots(bool);
     callback refresh-mods();
     callback cancel-mods-check();
     callback dismiss-file-errors();
@@ -298,9 +335,11 @@ export component MainWindow inherits Window {
 
                     StatusBanner {
                         message: root.error-message;
+                        details: root.error-details;
                         is-error: true;
                         dismissible: true;
                         dismissed => { root.dismiss-error(); }
+                        save-details(text) => { root.save-error-details(text); }
                     }
                 }
             }
@@ -312,22 +351,27 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.home: HomeScreen {
                     width: 100%;
                     height: 100%;
-                    data-source: root.data-source;
                     instances: root.instances;
                     loading: root.instances-loading;
                     load-error: root.instances-error;
+                    load-error-details: root.instances-error-details;
                     current-instance-name: root.current-instance-name;
+                    startup-notice: root.startup-notice;
                     refresh-instances => { root.refresh-instances(); }
                     cancel-instances-load => { root.cancel-instances-load(); }
                     select-instance(id) => { root.select-instance(id); }
                     add-folder => { root.begin-add-folder(); }
                     remove-instance(id) => { root.remove-instance(id); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
+                    open-backups => { root.navigate(Screen.backups); }
+                    dismiss-startup-notice => { root.dismiss-startup-notice(); }
+                    save-error-details(text) => { root.save-error-details(text); }
                 }
 
                 if root.current-screen == Screen.mods: ModsScreen {
                     width: 100%;
                     height: 100%;
+                    has-instances: root.instances.length > 0;
                     has-current-instance: root.has-current-instance;
                     current-instance-unresolved: root.current-instance-unresolved;
                     current-instance-id: root.current-instance-id;
@@ -335,9 +379,12 @@ export component MainWindow inherits Window {
                     current-instance-meta: root.current-instance-meta;
                     target-versions: root.target-versions;
                     target-version <=> root.target-version;
+                    include-snapshots: root.mods-include-snapshots;
+                    versions-offline-note: root.mods-versions-offline-note;
                     mods: root.mods;
                     loading: root.mods-loading;
                     load-error: root.mods-error;
+                    load-error-details: root.mods-error-details;
                     file-errors-summary: root.mods-file-errors-summary;
                     mods-summary-line: root.mods-summary-line;
                     hash-notice-open: root.mods-hash-notice-open;
@@ -347,6 +394,7 @@ export component MainWindow inherits Window {
                     go-to-home => { root.navigate(Screen.home); }
                     open-metadata-confirm(id) => { root.open-metadata-confirm(id); }
                     select-target-version(ver) => { root.select-target-version(ver); }
+                    toggle-include-snapshots(include) => { root.toggle-include-snapshots(include); }
                     refresh-mods => { root.refresh-mods(); }
                     cancel-mods-check => { root.cancel-mods-check(); }
                     dismiss-file-errors => { root.dismiss-file-errors(); }
@@ -354,31 +402,50 @@ export component MainWindow inherits Window {
                     cancel-hash-notice => { root.cancel-hash-notice(); }
                     select-all-updatable => { root.select-all-updatable(); }
                     select-no-mods => { root.select-no-mods(); }
-                    real: root.data-source == DataSource.my-folders;
                     can-update: root.can-update && !root.planning && !root.executing && !root.reviewing;
                     target-differs: root.mods-target-differs;
                     update-selected => {root.update-selected();}
                     migrate-mods => { root.migrate-mods(); }
                     toggle-mod(id) => { root.toggle-mod(id); }
+                    save-error-details(text) => { root.save-error-details(text); }
                 }
 
                 MigrateScreen {
                     visible: root.current-screen == Screen.migrate && !root.reviewing;
-                    real: root.data-source == DataSource.my-folders;
-                    available: root.data-source == DataSource.demo || root.real-planning-available || root.parent-ready;
+                    available: root.parent-ready;
                     instances: root.instances;
                     sources: root.sources;
                     destinations: root.destinations;
+                    target-versions: root.target-versions;
+                    include-snapshots: root.mods-include-snapshots;
+                    versions-offline-note: root.mods-versions-offline-note;
                     source-index <=> root.migrate-source-index;
+                    dest-index <=> root.migrate-dest-index;
                     target-text <=> root.migrate-target-version;
                     instance-version <=> root.migrate-instance-version;
                     categories: root.categories;
                     includes-mods: root.includes-mods;
                     category-count: root.category-count;
+                    includes-xaero: root.migrate-includes-xaero;
+                    remap-rows: root.remap-rows;
+                    remap-invalid: root.remap-invalid;
+                    add-remap => { root.add-remap(); }
+                    remove-remap(index) => { root.remove-remap(index); }
+                    edit-remap(index, source, key) => { root.edit-remap(index, source, key); }
+                    scroll-y <=> root.migrate-scroll-y;
+                    found-count: root.migrate-found-count;
+                    detect-loading: root.migrate-detect-loading;
+                    detect-error: root.migrate-detect-error;
+                    detect-error-details: root.migrate-detect-error-details;
                     busy: root.planning;
                     executing: root.executing;
                     toggle-category(i) => { root.toggle-category(i); }
+                    select-source(i) => { root.select-migrate-source(i); }
+                    retry-detect => { root.retry-detect(); }
+                    toggle-include-snapshots(include) => { root.toggle-include-snapshots(include); }
                     create-plan(draft) => { root.create-plan(draft); }
+                    go-to-home => { root.navigate(Screen.home); }
+                    save-error-details(text) => { root.save-error-details(text); }
                     width: 100%;
                     height: 100%;
                 }
@@ -392,37 +459,53 @@ export component MainWindow inherits Window {
                     size: root.review-size;
                     route: root.review-route;
                     replacements: root.replacements;
+                    has-worlds: root.review-has-worlds;
+                    has-xaero: root.review-has-xaero;
+                    has-schematics: root.review-has-schematics;
+                    inplace-mods: root.review-inplace-mods;
+                    confirm-summary: root.review-confirm-summary;
                     busy: root.planning || root.executing;
+                    revision: root.review-revision;
                     toggle-action(id) => { root.toggle-action(id); }
                     edit-migration => { root.edit-migration(); }
-                    confirming <=> root.confirm-run; run-path: root.run-path; execute-plan(keep-going, closed) => { root.execute-plan(keep-going,closed); }
+                    confirming <=> root.confirm-run; run-path: root.run-path;
+                    changed cancel-focused => { root.run-cancel-focused = self.cancel-focused; }
+                    execute-plan(keep-going, closed, rev) => { root.execute-plan(keep-going, closed, rev); }
                 }
 
-                if root.current-screen == Screen.progress && root.executing: ProgressScreen { real: root.data-source == DataSource.my-folders;
+                if root.current-screen == Screen.progress && root.executing: ProgressScreen {
                     width: 100%;
                     height: 100%;
                     run: root.run-view;
                     active: root.executing;
+                    confirming <=> root.confirm-cancel;
+                    init => { root.progress-cancel-focused = self.cancel-focused; }
+                    changed cancel-focused => { root.progress-cancel-focused = self.cancel-focused; }
                     cancel => { root.cancel-run(); }
                 }
 
-                if root.current-screen == Screen.progress && !root.executing: ReportScreen { real: root.data-source == DataSource.my-folders;
+                if root.current-screen == Screen.progress && !root.executing: ReportScreen {
                     width: 100%;
                     height: 100%;
                     result: root.result;
-                    allow-undo: (root.data-source == DataSource.demo || (root.recoverable && !root.listing)) && !root.planning;
-                    request-undo(id) => { root.undo-id = id; }
+                    show-details <=> root.report-show-details;
+                    undo-path: root.report-undo-path;
+                    listing: root.listing || root.instances-loading;
+                    allow-undo: root.recoverable && !root.listing && !root.instances-loading && !root.planning;
+                    request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
                     backups => { root.navigate(Screen.backups); }
+                    save-details(text) => { root.save-error-details(text); }
                 }
 
                 if root.current-screen == Screen.backups: BackupsScreen {
+                    has-instances: root.instances.length > 0;
                     rows: root.snapshots;
-                    demo: root.data-source == DataSource.demo;
                     loading: root.listing;
-                    busy: root.executing || root.planning;
-                    request-delete(id) => { root.irreversible = root.protected-id == id; root.delete-id = id; }
+                    busy: root.executing || root.planning || root.instances-loading;
+                    go-to-home => { root.navigate(Screen.home); }
+                    request-delete(id, path) => { root.irreversible = root.protected-id == id; root.delete-id = id; root.delete-path = path; }
                     refresh => { root.refresh-snapshots(); }
-                    request-undo(id) => { root.undo-id = id; }
+                    request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
                     width: 100%;
                     height: 100%;
                 }
@@ -430,8 +513,6 @@ export component MainWindow inherits Window {
                 if root.current-screen == Screen.settings: SettingsScreen {
                     width: 100%;
                     height: 100%;
-                    data-source: root.data-source;
-                    select-data-source(source) => { root.select-data-source(source); }
                     set-theme(index) => { root.set-theme(index); }
                     parent-path: root.parent-path; choose-parent => { root.choose-parent(); }
                     request-reset => { root.reset-open = true; }
@@ -648,25 +729,34 @@ export component MainWindow inherits Window {
 
     if root.reset-open: ConfirmOverlay {
         title: "Reset settings?";
-        message: "Forget saved folders, loader and version confirmations, and Modrinth consent. Restore System theme and Demo data. Minecraft files and backups will stay untouched.";
+        message: "Forget saved folders, loader and version confirmations, and Modrinth consent. Restore System theme. Minecraft files and backups will stay untouched.";
         accept-label: "Reset settings";
+        init => { root.reset-cancel-focused = self.cancel-focused; }
+        changed cancel-focused => { root.reset-cancel-focused = self.cancel-focused; }
         dismissed => { root.reset-open = false; }
         accepted => { root.reset-open = false; root.reset-settings(); }
     }
 
     if root.delete-id != "": ConfirmOverlay {
+        require-closed: true;
+        path-label: root.delete-path;
         title: root.irreversible ? "Permanently delete this backup?" : "Delete backup?";
         message: root.irreversible ? "Deleting " + root.delete-id + " is irreversible. You will lose the ability to undo its remaining changes." : "Remove snapshot " + root.delete-id + "? Backups that still protect changes will be kept.";
         accept-label: root.irreversible ? "Delete permanently" : "Delete backup";
-        dismissed => { root.delete-id = ""; }
-        accepted => { root.delete-backup(root.delete-id,root.irreversible); root.delete-id = ""; }
+        init => { root.delete-cancel-focused = self.cancel-focused; }
+        changed cancel-focused => { root.delete-cancel-focused = self.cancel-focused; }
+        dismissed => { root.delete-id = ""; root.delete-path = ""; }
+        accepted(closed) => { root.delete-backup(root.delete-id, root.delete-path, root.irreversible, closed); root.delete-id = ""; root.delete-path = ""; }
     }
     if root.undo-id != "": ConfirmOverlay {
-        require-closed: root.data-source == DataSource.my-folders;
+        require-closed: true;
+        path-label: root.undo-path;
         title: "Undo migration?";
         message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched.";
         accept-label: "Undo";
-        dismissed => { root.undo-id = ""; }
-        accepted(closed) => { root.undo(root.undo-id,closed); root.undo-id = ""; }
+        init => { root.undo-cancel-focused = self.cancel-focused; }
+        changed cancel-focused => { root.undo-cancel-focused = self.cancel-focused; }
+        dismissed => { root.undo-id = ""; root.undo-path = ""; }
+        accepted(closed) => { root.undo(root.undo-id, root.undo-path, closed); root.undo-id = ""; root.undo-path = ""; }
     }
 }

@@ -1,7 +1,7 @@
 import { CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { AppButton, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
+import { AppButton, EmptyStateCard, ErrorStateCard, LoadingStateCard, PageHeader, StatusBanner, SurfaceCard } from "../components.slint";
 import { Metrics, Theme } from "../theme.slint";
-import { CategoryItem, InstanceItem, MigrationDraft } from "../types.slint";
+import { CategoryItem, InstanceItem, MigrationDraft, RemapRow } from "../types.slint";
 
 component Label inherits Text {
     color: Theme.text;
@@ -13,16 +13,36 @@ export component MigrateScreen inherits Rectangle {
     in property <[InstanceItem]> instances;
     in property <[string]> sources;
     in property <[string]> destinations;
+    in property <[string]> target-versions;
+    in property <bool> include-snapshots;
+    in property <string> versions-offline-note;
     in property <[CategoryItem]> categories;
+    in-out property <length> scroll-y;
     in property <bool> includes-mods;
+    in property <bool> includes-xaero;
+    in property <[RemapRow]> remap-rows;
+    in property <bool> remap-invalid;
+    callback add-remap();
+    callback remove-remap(int);
+    callback edit-remap(int, bool, string);
     in property <int> category-count;
-    in property <bool> available; in property <bool> real;
+    in property <int> found-count;
+    in property <bool> detect-loading;
+    in property <string> detect-error;
+    in property <string> detect-error-details;
+    in property <bool> available;
     in property <bool> busy;
     in property <bool> executing;
     callback toggle-category(int);
+    callback select-source(int);
+    callback retry-detect();
+    callback toggle-include-snapshots(bool);
     callback create-plan(MigrationDraft);
+    callback go-to-home();
+    callback save-error-details(string);
 
     in-out property <int> source-index: 0;
+    in-out property <int> dest-index: 0;
     in-out property <string> target-text;
     private property <int> instance-count: root.instances.length;
     changed instance-count => {
@@ -30,33 +50,56 @@ export component MigrateScreen inherits Rectangle {
             if root.source-index < 0 || root.source-index >= root.instance-count {
                 root.source-index = 0;
             }
-            dest.current-index = root.real ? 0 : 1;
+            if root.dest-index < 0 || root.dest-index > root.instance-count || root.dest-index == root.source-index {
+                root.dest-index = root.instance-count > 1 ? (root.source-index == 0 ? 1 : 0) : root.instance-count;
+            }
+        }
+    }
+    changed includes-mods => {
+        if root.includes-mods && root.policy-index >= 2 {
+            root.policy-index = 0;
         }
     }
     private property <string> instance-name;
     in-out property <string> instance-version;
     private property <int> loader-index: 0;
+    private property <int> policy-index: 0;
     private property <[string]> loaders: ["Vanilla", "Fabric", "Quilt", "Forge", "NeoForge"];
-    private property <bool> creating: root.real || dest.current-index == root.instances.length;
+    private property <bool> creating: root.instance-count > 0 && root.dest-index == root.instance-count;
+    private property <bool> same-instance: !root.creating && root.instance-count > 0 && root.source-index == root.dest-index;
     private property <bool> valid: source.current-index >= 0 && source.current-index < root.instances.length
-        && (root.real || (dest.current-index >= 0 && source.current-index != dest.current-index))
-        && (root.creating ? root.instance-name != "" && root.instance-version != "" : dest.current-index < root.instances.length);
+        && dest.current-index >= 0 && !root.same-instance
+        && (root.creating ? root.available && root.instance-name != "" && root.instance-version != "" : dest.current-index < root.instances.length);
 
+    ScrollView {
+    content-y <=> root.scroll-y;
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
-            title: root.real ? "Migrate mods to a new instance" : "Migrate";
-            subtitle: root.real ? "Creates the game folder only. Prism won’t list it until launcher instance creation is supported." : "Choose what to copy. You’ll review the plan before anything changes.";
+            title: "Migrate";
+            subtitle: root.creating
+                ? "Creates the game folder only. Prism won’t list it until launcher instance creation is supported."
+                : "Choose what to copy. You’ll review the plan and warnings before anything changes.";
         }
-        if !root.available: StatusBanner {
+        if root.instances.length == 0: EmptyStateCard {
+            title: "No Minecraft instances found";
+            message: "Add a Minecraft folder or rescan on Home before migrating instances.";
+            action-label: "Go to Home";
+            action-clicked => { root.go-to-home(); }
+        }
+        if root.instances.length > 0 && root.creating && !root.available: StatusBanner {
             message: "To enable New instance, choose an existing Folder for new instances in Settings.";
             is-error: false;
             dismissible: false;
         }
-        if !root.available: Rectangle { vertical-stretch: 1; }
+        if root.instances.length > 0 && root.versions-offline-note != "": StatusBanner {
+            message: root.versions-offline-note;
+            is-error: false;
+            dismissible: false;
+        }
         SurfaceCard {
-            visible: root.available;
+            visible: root.instances.length > 0;
             VerticalLayout {
                 padding: Metrics.space-lg;
                 spacing: Metrics.space-md;
@@ -66,29 +109,51 @@ export component MigrateScreen inherits Rectangle {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "Source"; }
-                        source := ComboBox { model: root.sources; current-index <=> root.source-index; height: Metrics.button-height; }
+                        source := ComboBox {
+                            model: root.sources;
+                            current-index <=> root.source-index;
+                            height: Metrics.button-height;
+                            selected(_) => { root.select-source(self.current-index); }
+                        }
                     }
                     VerticalLayout {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "Destination"; }
                         dest := ComboBox {
-                            enabled: !root.real; model: root.real ? ["New instance"] : root.destinations; current-index: root.real ? 0 : 1;
+                            model: root.destinations;
+                            current-index <=> root.dest-index;
                             height: Metrics.button-height;
+                            selected(_) => {
+                                if self.current-index >= 0 && self.current-index < root.instances.length && root.instances[self.current-index].version != "unknown" {
+                                    root.target-text = root.instances[self.current-index].version;
+                                }
+                            }
                         }
                     }
                 }
-                if root.creating: HorizontalLayout {
+                if root.creating && root.available: HorizontalLayout {
                     spacing: Metrics.space-md;
                     VerticalLayout {
                         spacing: Metrics.space-xs;
+                        horizontal-stretch: 1;
                         Label { text: "New instance name"; }
                         LineEdit { text <=> root.instance-name; placeholder-text: "Instance name"; height: Metrics.button-height; }
                     }
                     VerticalLayout {
                         spacing: Metrics.space-xs;
                         Label { text: "Minecraft version"; }
-                        LineEdit { text <=> root.instance-version; placeholder-text: "e.g. 1.21.1"; height: Metrics.button-height; }
+                        ComboBox {
+                            width: 150px;
+                            model: root.target-versions;
+                            current-value <=> root.instance-version;
+                            height: Metrics.button-height;
+                            selected(val) => {
+                                if root.target-text == "" {
+                                    root.target-text = val;
+                                }
+                            }
+                        }
                     }
                     VerticalLayout {
                         spacing: Metrics.space-xs;
@@ -102,62 +167,191 @@ export component MigrateScreen inherits Rectangle {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "Target Minecraft version"; }
-                        target := LineEdit {
-                            text <=> root.target-text;
-                            placeholder-text: root.creating ? root.instance-version : (dest.current-index >= 0 && dest.current-index < root.instances.length ? root.instances[dest.current-index].version : "Destination version");
-                            height: Metrics.button-height;
+                        HorizontalLayout {
+                            spacing: Metrics.space-md;
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                model: root.target-versions;
+                                current-value <=> root.target-text;
+                                height: Metrics.button-height;
+                            }
+                            CheckBox {
+                                height: Metrics.button-height;
+                                text: "Include snapshots";
+                                checked: root.include-snapshots;
+                                toggled => { root.toggle-include-snapshots(self.checked); }
+                            }
                         }
                     }
                     VerticalLayout {
                         spacing: Metrics.space-xs;
                         horizontal-stretch: 1;
                         Label { text: "If a file already exists"; }
-                        policy := ComboBox { model: (root.real || root.includes-mods) ? ["Overwrite", "Skip"] : ["Overwrite", "Skip", "Keep both"]; current-index: 0; height: Metrics.button-height; }
+                        ComboBox {
+                            model: root.includes-mods ? ["Overwrite", "Skip"] : ["Overwrite", "Skip", "Keep both"];
+                            current-index <=> root.policy-index;
+                            height: Metrics.button-height;
+                        }
                     }
                 }
             }
         }
-        if root.available && root.real: Rectangle { vertical-stretch: 1; }
-        if root.available && !root.real: SurfaceCard {
+        if root.instances.length > 0 && root.detect-loading: LoadingStateCard {
+            message: "Inspecting source instance…";
+        }
+        if root.instances.length > 0 && !root.detect-loading && root.detect-error != "": ErrorStateCard {
+            title: "Couldn’t inspect source instance";
+            message: root.detect-error;
+            details: root.detect-error-details;
+            action-label: "Retry";
+            action-clicked => { root.retry-detect(); }
+            save-details(text) => { root.save-error-details(text); }
+        }
+        if root.instances.length > 0 && root.includes-xaero && !root.detect-loading && root.detect-error == "": SurfaceCard {
+            VerticalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-xs;
+                HorizontalLayout {
+                    spacing: Metrics.space-md;
+                    Label {
+                        text: "Xaero’s maps · Server address changed";
+                        font-size: Metrics.font-section-title;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    AppButton { text: "Add mapping"; enabled: !root.busy; clicked => { root.add-remap(); } }
+                }
+                Text {
+                    text: "Only needed if a server's address changed. Map data is copied unchanged otherwise.";
+                    color: Theme.text-muted;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+                if root.remap-rows.length > 0: ScrollView {
+                    height: min(root.remap-rows.length * 87px, 156px);
+                    VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        for row[i] in root.remap-rows: VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                VerticalLayout {
+                                    Label { text: "Old key"; }
+                                    LineEdit {
+                                        text: row.old-key;
+                                        placeholder-text: "Multiplayer_old.example";
+                                        enabled: !root.busy;
+                                        edited(key) => { root.edit-remap(i, true, key); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    Label { text: "New key"; }
+                                    LineEdit {
+                                        text: row.new-key;
+                                        placeholder-text: "Multiplayer_new.example";
+                                        enabled: !root.busy;
+                                        edited(key) => { root.edit-remap(i, false, key); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: end;
+                                    AppButton { text: "Remove"; enabled: !root.busy; clicked => { root.remove-remap(i); } }
+                                }
+                            }
+                            if row.error != "": Text {
+                                text: row.error;
+                                color: Theme.danger;
+                                font-size: Metrics.font-caption;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if root.instances.length > 0 && !root.detect-loading && root.detect-error == "": SurfaceCard {
             vertical-stretch: 1;
             VerticalLayout {
                 padding: Metrics.space-lg;
                 spacing: Metrics.space-sm;
                 HorizontalLayout {
-                    Label { text: "What to copy"; font-size: Metrics.font-section-title; horizontal-stretch: 1; }
-                    Text { text: root.category-count + " of " + root.categories.length + " selected"; color: Theme.text-muted; font-size: Metrics.font-body; }
+                    Label { text: "What’s in this instance"; font-size: Metrics.font-section-title; horizontal-stretch: 1; }
+                    Text {
+                        text: root.found-count + " of " + root.categories.length + " categories found";
+                        color: Theme.text-muted;
+                        font-size: Metrics.font-body;
+                        vertical-alignment: center;
+                    }
                 }
-                list := ScrollView {
-                    vertical-stretch: 1;
-                    content-width: self.visible-width;
-                    content-height: ceil(root.categories.length / 2) * Metrics.row-height;
-                    for item[i] in root.categories: Rectangle {
-                        width: list.visible-width / 2;
-                        height: Metrics.row-height;
-                        x: mod(i, 2) * self.width;
-                        y: floor(i / 2) * self.height;
-                        HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            padding-right: Metrics.space-sm;
-                            CheckBox { checked: item.checked; toggled => { root.toggle-category(i); } }
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 1;
-                                spacing: 2px;
-                                Label { text: item.title; }
-                                Text { text: item.description; color: Theme.text-muted; font-size: Metrics.font-pill; overflow: elide; }
+                VerticalLayout {
+                        spacing: Metrics.space-xs;
+                        for item[i] in root.categories: Rectangle {
+                            height: Metrics.row-height + Metrics.space-sm;
+                            border-radius: Metrics.radius-sm;
+                            border-width: 1px;
+                            border-color: item.checked ? Theme.accent : Theme.border;
+                            background: item.checked ? Theme.accent-soft : (item.enabled ? Theme.surface : Theme.surface-alt);
+                            TouchArea {
+                                enabled: item.enabled;
+                                mouse-cursor: item.enabled ? pointer : default;
+                                clicked => { root.toggle-category(i); }
+                            }
+                            HorizontalLayout {
+                                padding-left: Metrics.space-md;
+                                padding-right: Metrics.space-md;
+                                spacing: Metrics.space-md;
+                                VerticalLayout {
+                                    alignment: center;
+                                    CheckBox {
+                                        checked: item.checked;
+                                        enabled: item.enabled;
+                                        toggled => { root.toggle-category(i); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: item.title;
+                                        color: item.found ? Theme.text : Theme.text-muted;
+                                        font-size: Metrics.font-body;
+                                        font-weight: Metrics.weight-semibold;
+                                    }
+                                    Text {
+                                        text: item.description;
+                                        color: Theme.text-muted;
+                                        font-size: Metrics.font-caption;
+                                        overflow: elide;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: item.details;
+                                        color: item.found ? (item.enabled ? Theme.accent-text : Theme.text-muted) : Theme.text-muted;
+                                        font-size: Metrics.font-caption;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
                             }
                         }
-                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-category(i); } }
-                    }
                 }
             }
         }
-        HorizontalLayout {
+        if root.instances.length > 0: HorizontalLayout {
             spacing: Metrics.space-md;
             Text {
                 horizontal-stretch: 1;
-                text: root.real ? "Only mods will be included." : root.available && source.current-index == dest.current-index && root.instances.length > 0 ? "Choose a different destination." : "Creating a plan leaves your files untouched.";
+                text: root.same-instance
+                    ? "Choose a different destination."
+                    : (root.creating && !root.available
+                        ? "Choose a folder for new instances in Settings, or pick an existing destination."
+                        : (root.category-count == 0
+                            ? "Select at least one category to create a plan."
+                            : "Creating a plan leaves your files untouched."));
                 color: Theme.text-muted;
                 vertical-alignment: center;
                 font-size: Metrics.font-body;
@@ -165,16 +359,17 @@ export component MigrateScreen inherits Rectangle {
             AppButton {
                 text: root.executing ? "Running…" : root.busy ? "Creating plan…" : "Create plan";
                 primary: true;
-                enabled: root.available && !root.executing && !root.busy && root.valid && (root.real || root.category-count > 0);
+                enabled: !root.executing && !root.busy && !root.detect-loading && root.detect-error == "" && root.valid && root.category-count > 0 && (!root.includes-xaero || !root.remap-invalid);
                 clicked => {
                     root.create-plan({
                         source: root.instances[source.current-index].id,
                         destination: root.creating ? "" : root.instances[dest.current-index].id,
                         name: root.instance-name, version: root.instance-version, loader: root.loaders[root.loader-index],
-                        target: target.text, policy: policy.current-index,
+                        target: root.target-text, policy: root.policy-index,
                     });
                 }
             }
         }
     }
+}
 }

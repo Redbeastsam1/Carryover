@@ -5223,6 +5223,7 @@ dependencies = [
  "slint",
  "tempfile",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]

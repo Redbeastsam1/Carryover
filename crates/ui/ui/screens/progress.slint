@@ -4,17 +4,16 @@ import { Metrics, Theme } from "../theme.slint";
 import { RunView } from "../types.slint";
 
 export component ProgressScreen inherits Rectangle {
-    in property <bool> real;
     in property <RunView> run;
     in property <bool> active;
+    in-out property <bool> confirming;
+    out property <bool> cancel-focused: false;
     callback cancel();
-    private property <bool> confirming;
     VerticalLayout {
         padding: Metrics.space-xl;
         spacing: Metrics.space-lg;
         PageHeader {
             title: "Progress";
-            badge-text: root.real ? "My folders" : "Demo data";
             subtitle: root.active ? "You can visit other screens while this runs." : "Last operation";
             if root.active: AppButton {
                 text: root.run.cancelling ? "Stopping…" : "Cancel"; enabled: !root.run.cancelling;
@@ -109,9 +108,13 @@ export component ProgressScreen inherits Rectangle {
     }
     if root.confirming && root.active: ConfirmOverlay {
         title: root.run.undo ? "Cancel undo?" : "Cancel migration?";
-        message: root.run.undo ? "Stops at the next action boundary. Files already restored stay in place." : "Stops at the next action boundary. Files already copied stay in place and can be undone.";
+        message: root.run.undo
+            ? "Stops at the next action boundary. Files already restored stay in place."
+            : "Stops at the next action boundary. Cancelling during a world copy can take a while because the current world finishes first. Files already copied stay in place and can be undone.";
         accept-label: root.run.undo ? "Stop undo" : "Stop migration";
         dismiss-label: "Keep running";
+        init => { root.cancel-focused = self.cancel-focused; }
+        changed cancel-focused => { root.cancel-focused = self.cancel-focused; }
         accepted => { root.confirming = false; root.cancel(); }
         dismissed => { root.confirming = false; }
     }

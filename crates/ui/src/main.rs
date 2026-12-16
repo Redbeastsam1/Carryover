@@ -1,5 +1,6 @@
 mod backups;
 mod controller;
+mod errors;
 mod migration;
 mod result;
 mod review;
@@ -7,7 +8,7 @@ mod run;
 
 use std::sync::Arc;
 
-use engine::{Engine, MockEngine};
+use engine::{Engine, RealEngine};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 
 use crate::controller::{
@@ -19,7 +20,7 @@ slint::slint! {
     #[edition = "1.19"]
     export { MainWindow } from "../ui/app.slint";
     export { Theme } from "../ui/theme.slint";
-    export { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, MigrationDraft, CategoryItem, DataSource, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
+    export { SnapshotRow, ReportView, RunView, ReviewAction, ReviewWarning, MigrationDraft, RemapRow, CategoryItem, Screen, InstanceItem, ModStatusKind, ModRow } from "../ui/types.slint";
 }
 
 struct SlintUiSink {
@@ -32,9 +33,12 @@ impl UiSink for SlintUiSink {
             UiUpdate::Theme(index) => ui.global::<Theme>().set_choice(index),
             UiUpdate::Notice(message) => ui.set_settings_notice(message.into()),
             UiUpdate::ScreenChanged(screen) => ui.set_current_screen(screen),
-            UiUpdate::DataSourceChanged(source) => ui.set_data_source(source),
+            UiUpdate::StartupNotice(show) => ui.set_startup_notice(show),
             UiUpdate::Error(message) => {
                 ui.set_error_message(message.unwrap_or_default().into());
+            }
+            UiUpdate::ErrorDetails(details) => {
+                ui.set_error_details(details.unwrap_or_default().into());
             }
             UiUpdate::Instances(view) => apply_instances_view(&ui, view),
             UiUpdate::Review(view) => review::apply(&ui, view),
@@ -45,6 +49,7 @@ impl UiSink for SlintUiSink {
             UiUpdate::Protected(id) => ui.set_protected_id(id.into()),
             UiUpdate::Result(view) => {
                 ui.set_recoverable(false);
+                ui.set_report_undo_path("".into());
                 ui.set_result(*view)
             }
             UiUpdate::Listing(id) => {
@@ -54,10 +59,10 @@ impl UiSink for SlintUiSink {
             UiUpdate::Snapshots(id, rows) => {
                 // Ignore an older listing if a refresh or data source switch overtook it.
                 if ui.get_snapshot_request().as_str() == id.to_string() {
-                    ui.set_recoverable(
-                        rows.iter()
-                            .any(|s| s.can_undo && s.id == ui.get_result().snapshot),
-                    );
+                    let snapshot = ui.get_result().snapshot;
+                    let row = rows.iter().find(|row| row.id == snapshot);
+                    ui.set_recoverable(row.is_some_and(|row| row.can_undo && !row.path.is_empty()));
+                    ui.set_report_undo_path(row.map(|row| row.path.clone()).unwrap_or_default());
                     ui.set_snapshots(ModelRc::new(VecModel::from(rows)));
                     ui.set_listing(false);
                 }
@@ -70,6 +75,7 @@ impl UiSink for SlintUiSink {
                 source_index,
                 target_version,
             } => migration::prefill_mods(&ui, source_index, &target_version),
+            UiUpdate::MigrateDetect(view) => migration::apply_detect(&ui, view),
             UiUpdate::AddFolderDialog(view) => apply_add_folder_dialog(&ui, view),
             UiUpdate::ConfirmMetadataDialog(view) => apply_confirm_metadata_dialog(&ui, view),
         });
@@ -117,6 +123,7 @@ fn apply_instances_view(ui: &MainWindow, view: InstancesView) {
     ui.set_instances(ModelRc::new(VecModel::from(items)));
     ui.set_instances_loading(view.loading);
     ui.set_instances_error(view.error.unwrap_or_default().into());
+    ui.set_instances_error_details(view.error_details.unwrap_or_default().into());
     ui.set_has_current_instance(view.has_current);
     ui.set_current_instance_name(view.current_name.into());
     ui.set_current_instance_meta(view.current_meta.into());
@@ -146,12 +153,23 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
     ui.set_current_instance_id(view.current_instance_id.into());
     ui.set_current_instance_name(view.current_instance_name.into());
     ui.set_current_instance_meta(view.current_instance_meta.into());
-    ui.set_target_versions(ModelRc::new(VecModel::from(target_versions)));
+    ui.set_target_versions(ModelRc::new(VecModel::from(target_versions.clone())));
+    if let Some(first_version) = target_versions.first() {
+        if ui.get_migrate_target_version().is_empty() {
+            ui.set_migrate_target_version(first_version.clone());
+        }
+        if ui.get_migrate_instance_version().is_empty() {
+            ui.set_migrate_instance_version(first_version.clone());
+        }
+    }
     ui.set_target_version(view.target_version.into());
+    ui.set_mods_include_snapshots(view.include_snapshots);
+    ui.set_mods_versions_offline_note(view.versions_offline_note.into());
     ui.set_mods_have_alternatives(view.has_alternatives);
     ui.set_mods(ModelRc::new(VecModel::from(rows)));
     ui.set_mods_loading(view.loading);
     ui.set_mods_error(view.error.unwrap_or_default().into());
+    ui.set_mods_error_details(view.error_details.unwrap_or_default().into());
     ui.set_mods_file_errors_summary(view.file_errors_summary.into());
     ui.set_mods_summary_line(view.summary_line.into());
     ui.set_mods_hash_notice_open(view.hash_notice_open);
@@ -163,7 +181,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = MainWindow::new()?;
-    let engine: Arc<dyn Engine> = Arc::new(MockEngine::default());
+    let engine: Arc<dyn Engine> = Arc::new(RealEngine::new(Vec::new())?);
     let sink = Arc::new(SlintUiSink {
         window: window.as_weak(),
     });
@@ -178,15 +196,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let controller = Arc::clone(&controller);
-        window.on_select_data_source(move |source| {
-            controller.send(ControllerCommand::SelectDataSource(source));
+        window.on_dismiss_error(move || {
+            controller.send(ControllerCommand::DismissError);
         });
     }
 
     {
         let controller = Arc::clone(&controller);
-        window.on_dismiss_error(move || {
-            controller.send(ControllerCommand::DismissError);
+        window.on_dismiss_startup_notice(move || {
+            controller.send(ControllerCommand::DismissStartupNotice);
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_save_error_details(move |details| {
+            controller.send(ControllerCommand::SaveErrorDetails(details.to_string()));
         });
     }
 
@@ -276,6 +301,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let controller = Arc::clone(&controller);
+        window.on_toggle_include_snapshots(move |include| {
+            controller.send(ControllerCommand::SetIncludeSnapshots(include));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
         window.on_refresh_mods(move || {
             controller.send(ControllerCommand::RefreshMods);
         });
@@ -334,12 +366,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let list_worker = Arc::clone(&controller);
     window.on_refresh_snapshots(move || list_worker.send(ControllerCommand::RefreshSnapshots));
     let undo_worker = Arc::clone(&controller);
-    window.on_undo(move |id, closed| {
-        undo_worker.send(ControllerCommand::Undo(id.to_string(), closed))
+    window.on_undo(move |id, path, closed| {
+        undo_worker.send(ControllerCommand::Undo(
+            id.to_string(),
+            path.to_string(),
+            closed,
+        ))
     });
     let delete = controller.clone();
-    window.on_delete_backup(move |id, force| {
-        delete.send(ControllerCommand::DeleteBackup(id.to_string(), force))
+    window.on_delete_backup(move |id, path, force, closed| {
+        delete.send(ControllerCommand::DeleteBackup(
+            id.to_string(),
+            path.to_string(),
+            force,
+            closed,
+        ))
     });
     let picker = controller.clone();
     window.on_choose_parent(move || picker.send(ControllerCommand::ChooseParent));

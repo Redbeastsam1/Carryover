@@ -7,11 +7,6 @@ export enum Screen {
     settings,
 }
 
-export enum DataSource {
-    demo,
-    my-folders,
-}
-
 export struct InstanceItem {
     id: string,
     name: string,
@@ -48,7 +43,16 @@ export struct ModRow {
 export struct CategoryItem {
     title: string,
     description: string,
+    details: string,
     checked: bool,
+    enabled: bool,
+    found: bool,
+}
+
+export struct RemapRow {
+    old-key: string,
+    new-key: string,
+    error: string,
 }
 
 export struct MigrationDraft {
@@ -67,7 +71,12 @@ export struct ReviewAction {
     kind: string,
     source: string,
     destination: string,
+    renamed: bool,
+    rename-label: string,
     size: string,
+    badge-text: string,
+    badge-tooltip: string,
+    prominent-size: bool,
     checked: bool,
     skip: bool,
     replaces: bool,
@@ -100,11 +109,13 @@ export struct ReportView {
     failures: string,
     conflicts: string,
     renamed: string,
+    details: string,
 }
 
 export struct SnapshotRow {
     id: string,
     destination: string,
+    path: string,
     date: string,
     counts: string,
     sizes: string,

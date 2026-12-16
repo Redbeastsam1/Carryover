@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { AppButton, EmptyStateCard, ErrorStateCard, LoadingStateCard, PageHeader } from "../components.slint";
 import { Metrics, Theme } from "../theme.slint";
-import { DataSource, InstanceItem } from "../types.slint";
+import { InstanceItem } from "../types.slint";
 
 component MetaBadge inherits Rectangle {
     in property <string> label;
@@ -147,11 +147,12 @@ component InstanceCard inherits Rectangle {
 }
 
 export component HomeScreen inherits Rectangle {
-    in property <DataSource> data-source;
     in property <[InstanceItem]> instances;
     in property <bool> loading;
     in property <string> load-error;
+    in property <string> load-error-details;
     in property <string> current-instance-name;
+    in property <bool> startup-notice;
 
     callback refresh-instances();
     callback cancel-instances-load();
@@ -159,6 +160,9 @@ export component HomeScreen inherits Rectangle {
     callback add-folder();
     callback remove-instance(string);
     callback open-metadata-confirm(string);
+    callback open-backups();
+    callback dismiss-startup-notice();
+    callback save-error-details(string);
 
     background: transparent;
 
@@ -172,7 +176,7 @@ export component HomeScreen inherits Rectangle {
                 ? "Select a Minecraft instance to work with."
                 : "Current instance: " + root.current-instance-name;
 
-            if root.data-source == DataSource.my-folders: AppButton {
+            AppButton {
                 text: "Add folder";
                 primary: true;
                 enabled: !root.loading;
@@ -186,14 +190,47 @@ export component HomeScreen inherits Rectangle {
             }
 
             AppButton {
-                text: root.data-source == DataSource.my-folders ? "Rescan" : "Refresh";
+                text: "Rescan";
                 primary: false;
                 enabled: !root.loading;
                 clicked => { root.refresh-instances(); }
             }
         }
 
-        if root.data-source == DataSource.my-folders: Text {
+        if root.startup-notice: Rectangle {
+            border-radius: Metrics.radius-sm;
+            border-width: 1px;
+            border-color: Theme.warning;
+            background: Theme.warning-soft;
+
+            HorizontalLayout {
+                padding: Metrics.space-md;
+                spacing: Metrics.space-md;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Your last change didn't finish cleanly. Review it in Backups.";
+                    color: Theme.warning;
+                    font-size: Metrics.font-body;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                AppButton {
+                    text: "Open Backups";
+                    primary: true;
+                    clicked => { root.open-backups(); }
+                }
+
+                AppButton {
+                    text: "Dismiss";
+                    primary: false;
+                    clicked => { root.dismiss-startup-notice(); }
+                }
+            }
+        }
+
+        Text {
             text: "Choose the folder that CONTAINS the mods folder. For a Prism instance this is the instance's .minecraft folder.";
             color: Theme.text-muted;
             font-size: Metrics.font-body;
@@ -201,25 +238,25 @@ export component HomeScreen inherits Rectangle {
         }
 
         if root.loading: LoadingStateCard {
-            message: root.data-source == DataSource.my-folders
-                ? "Scanning for Minecraft instances..."
-                : "Loading instances...";
+            message: "Scanning for Minecraft instances...";
         }
 
         if !root.loading && root.load-error != "": ErrorStateCard {
             title: "Failed to load instances";
             message: root.load-error;
+            details: root.load-error-details;
             action-label: "Retry";
             action-clicked => { root.refresh-instances(); }
+            save-details(text) => { root.save-error-details(text); }
         }
 
         if !root.loading && root.load-error == "" && root.instances.length == 0: EmptyStateCard {
             title: "No Minecraft instances found";
-            message: root.data-source == DataSource.my-folders
-                ? "Click Rescan to search standard launcher locations again."
-                : "Click Refresh to scan for Minecraft instances again.";
-            action-label: root.data-source == DataSource.my-folders ? "Rescan" : "Refresh";
-            action-clicked => { root.refresh-instances(); }
+            message: "Add a Minecraft folder manually or rescan standard launcher locations.";
+            action-label: "Add folder";
+            action-clicked => { root.add-folder(); }
+            secondary-action-label: "Rescan";
+            secondary-action-clicked => { root.refresh-instances(); }
         }
 
         if !root.loading && root.load-error == "" && root.instances.length > 0: ScrollView {

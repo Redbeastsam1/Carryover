@@ -1,6 +1,6 @@
 use crate::{review, SnapshotRow};
 use carryover_types::{Instance, SnapshotInfo};
-use std::process::Command;
+use std::{path::Path, process::Command};
 
 // Format on a blocking worker using the host's time zone (including historical DST).
 // Only numeric timestamps are passed, never snapshot names or paths.
@@ -32,10 +32,20 @@ fn local_time(seconds: u64) -> String {
         .unwrap_or_else(|| format!("Unix time {seconds}"))
 }
 
+pub fn snapshot_path<'a>(snapshot: &SnapshotInfo, instances: &'a [Instance]) -> Option<&'a Path> {
+    instances
+        .iter()
+        .find(|instance| instance.id == snapshot.name && instance.root.is_absolute())
+        .map(|instance| instance.root.as_path())
+}
+
 pub fn rows(snapshots: Vec<SnapshotInfo>, instances: &[Instance]) -> Vec<SnapshotRow> {
     snapshots
         .into_iter()
         .map(|s| {
+            let path = snapshot_path(&s, instances)
+                .map(review::path)
+                .unwrap_or_default();
             let destination = instances
                 .iter()
                 .find(|i| i.id == s.name)
@@ -44,6 +54,7 @@ pub fn rows(snapshots: Vec<SnapshotInfo>, instances: &[Instance]) -> Vec<Snapsho
             SnapshotRow {
                 id: s.id.into(),
                 destination: destination.into(),
+                path: path.into(),
                 date: local_time(s.created_at_unix_secs).into(),
                 counts: format!(
                     "{} completed · {} failed",
