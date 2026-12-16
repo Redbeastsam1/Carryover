@@ -439,6 +439,13 @@ async fn process(
             ])
         }
         Mods { instance } => Event::Mods(mods(&lookup(&instance)?, None)),
+        CheckModUpdates { instance, kind, .. } if kind != UpdateKind::Mod => {
+            lookup(&instance)?;
+            Event::Updates(UpdateResult {
+                kind,
+                entries: vec![],
+            })
+        }
         CheckModUpdates {
             instance,
             target_version,

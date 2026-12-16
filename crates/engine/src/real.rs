@@ -4,6 +4,7 @@ use carryover_types::*;
 mod analysis;
 mod config_diff;
 mod diagnostics;
+mod packs;
 mod planner;
 use providers::{Http, ModrinthClient, MojangClient, Provider, RustlsHttp};
 use std::cell::Cell;
@@ -484,6 +485,32 @@ async fn handle<H: Http>(
             return Ok((Event::Detected(detected), vec![]));
         }
         EngineCommand::Mods { instance } => (instance, None, ReleaseChannel::Release),
+        EngineCommand::CheckModUpdates {
+            instance,
+            target_version,
+            release_channel,
+            kind,
+        } if kind != UpdateKind::Mod => {
+            let mut target = instances
+                .iter()
+                .find(|i| i.id == instance && instance != backup::NEW_PARENT)
+                .cloned()
+                .ok_or(EngineError::UnknownInstance(instance))?;
+            target.version = target_version;
+            let root = target.root.clone();
+            let local = tokio::task::spawn_blocking(move || packs::scan(root, kind))
+                .await
+                .map_err(|e| EngineError::Failed(format!("pack scan task: {e}")))?
+                .map_err(|e| EngineError::Failed(format!("pack scan: {e}")))?;
+            let mut entries = client
+                .with_hashes(local.hashes)
+                .with_release_channel(release_channel)
+                .pack_updates(&target, &local.searchable, kind)
+                .await?;
+            entries.extend(local.other);
+            entries.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+            return Ok((Event::Updates(UpdateResult { kind, entries }), vec![]));
+        }
         EngineCommand::CheckModUpdates {
             instance,
             target_version,

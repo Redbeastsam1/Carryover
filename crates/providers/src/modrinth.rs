@@ -1,6 +1,8 @@
 //! Modrinth v2. Only archive hashes and compatibility filters leave the client.
 use super::{Modrinth, Provider};
-use carryover_types::{EngineError, Instance, Loader, ModInfo, ReleaseChannel, UpdateStatus};
+use carryover_types::{
+    EngineError, Instance, Loader, ModInfo, ReleaseChannel, UpdateKind, UpdateStatus,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
@@ -95,7 +97,7 @@ impl Http for RustlsHttp {
 
     async fn get_json(&self, url: &str, agent: &str) -> Result<Response, EngineError> {
         const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
-        validate_allowlisted_host(url, &["piston-meta.mojang.com"])?;
+        validate_allowlisted_host(url, &["piston-meta.mojang.com", "api.modrinth.com"])?;
         let mut r = self
             .0
             .get(url)
@@ -272,12 +274,20 @@ impl<H: Http> ModrinthClient<H> {
         }
     }
 
-    async fn request(&self, url: &str, body: Value) -> Result<Versions, EngineError> {
+    async fn request<T: serde::de::DeserializeOwned>(
+        &self,
+        url: &str,
+        body: Option<Value>,
+    ) -> Result<T, EngineError> {
         // Serialize requests so concurrent checks observe the last response's budget.
         let mut next = self.next.lock().await;
         for attempt in 0..=3 {
             sleep_until(*next).await;
-            let response = self.http.post(url, AGENT, &body).await?;
+            let response = if let Some(body) = &body {
+                self.http.post(url, AGENT, body).await?
+            } else {
+                self.http.get_json(url, AGENT).await?
+            };
             let limited = rate(
                 &mut next,
                 response.status,
@@ -302,10 +312,13 @@ impl<H: Http> ModrinthClient<H> {
     }
 
     pub async fn latest(&self, target: &Instance) -> Result<Versions, EngineError> {
-        self.batches(Some(target)).await
+        self.batches(Some((target, UpdateKind::Mod))).await
     }
 
-    async fn batches(&self, target: Option<&Instance>) -> Result<Versions, EngineError> {
+    async fn batches(
+        &self,
+        target: Option<(&Instance, UpdateKind)>,
+    ) -> Result<Versions, EngineError> {
         let mut hashes: Vec<_> = self.hashes.iter().collect();
         hashes.sort_unstable();
         hashes.dedup();
@@ -315,24 +328,32 @@ impl<H: Http> ModrinthClient<H> {
         let mut versions = Versions::new();
         for batch in hashes.chunks(BATCH) {
             let mut body = json!({"algorithm":"sha512","hashes":batch});
-            let url = if let Some(instance) = target {
-                let loader = match instance.loader {
-                    Loader::Fabric => "fabric",
-                    Loader::Quilt => "quilt",
-                    Loader::Forge => "forge",
-                    Loader::NeoForge => "neoforge",
-                    Loader::Unknown | Loader::Vanilla => {
-                        return Err(failure("a mod loader is required"))
+            let url = if let Some((instance, kind)) = target {
+                body["loaders"] = match kind {
+                    UpdateKind::ResourcePack => json!(["minecraft"]),
+                    UpdateKind::ShaderPack => {
+                        json!(["iris", "optifine", "vanilla-shader", "canvas"])
+                    }
+                    UpdateKind::Mod => {
+                        let loader = match instance.loader {
+                            Loader::Fabric => "fabric",
+                            Loader::Quilt => "quilt",
+                            Loader::Forge => "forge",
+                            Loader::NeoForge => "neoforge",
+                            Loader::Unknown | Loader::Vanilla => {
+                                return Err(failure("a mod loader is required"))
+                            }
+                        };
+                        json!([loader])
                     }
                 };
-                body["loaders"] = json!([loader]);
                 body["game_versions"] = json!([instance.version.release]);
                 body["version_types"] = json!(self.allowed_channels());
                 UPDATE
             } else {
                 LOOKUP
             };
-            let mut response = self.request(url, body).await?;
+            let mut response: Versions = self.request(url, Some(body)).await?;
             if target.is_some() {
                 response
                     .retain(|_, version| self.allowed_channels().contains(&version.version_type));
@@ -384,6 +405,92 @@ impl<H: Http> ModrinthClient<H> {
             };
         }
         Ok((rows, latest))
+    }
+}
+
+#[derive(Deserialize)]
+struct ProjectKind {
+    id: String,
+    project_type: String,
+}
+
+impl<H: Http> ModrinthClient<H> {
+    pub async fn pack_updates(
+        &self,
+        target: &Instance,
+        installed: &[ModInfo],
+        kind: UpdateKind,
+    ) -> Result<Vec<ModInfo>, EngineError> {
+        let expected = match kind {
+            UpdateKind::ResourcePack => "resourcepack",
+            UpdateKind::ShaderPack => "shader",
+            UpdateKind::Mod => return Err(failure("expected pack kind")),
+        };
+        if installed.len() != self.hashes.len() {
+            return Err(failure("expected one hash per installed pack"));
+        }
+        let current = self.lookup().await?;
+        let mut ids: Vec<_> = current.values().map(|v| &v.project_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let mut matching = std::collections::HashSet::new();
+        for batch in ids.chunks(BATCH) {
+            let mut url =
+                reqwest::Url::parse("https://api.modrinth.com/v2/projects").map_err(failure)?;
+            let ids = serde_json::to_string(batch).map_err(failure)?;
+            url.query_pairs_mut().append_pair("ids", &ids);
+            let projects: Vec<ProjectKind> = self.request(url.as_str(), None).await?;
+            matching.extend(
+                projects
+                    .into_iter()
+                    .filter(|p| p.project_type == expected)
+                    .map(|p| p.id),
+            );
+        }
+        let known = |hash: &String| {
+            current
+                .get(hash)
+                .filter(|v| matching.contains(&v.project_id))
+        };
+        let hashes = self
+            .hashes
+            .iter()
+            .filter(|hash| known(hash).is_some())
+            .cloned()
+            .collect();
+        let latest = self
+            .with_hashes(hashes)
+            .batches(Some((target, kind)))
+            .await?;
+        let mut rows = installed.to_vec();
+        for (row, hash) in rows.iter_mut().zip(&self.hashes) {
+            let Some(old) = known(hash) else { continue };
+            row.installed.clone_from(&old.version_number);
+            row.project_id = Some(old.project_id.clone());
+            row.installed_version_id = Some(old.id.clone());
+            row.status = match latest.get(hash) {
+                None => UpdateStatus::NoBuildForTarget {
+                    alternatives: vec![],
+                },
+                Some(new) if new.project_id != old.project_id => UpdateStatus::Unknown,
+                Some(new) if new.id == old.id => UpdateStatus::Current,
+                Some(new) => {
+                    let status = new.available();
+                    match &status {
+                        UpdateStatus::Available { file_name, url, .. }
+                            if std::path::Path::new(file_name)
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                                && validate_url(url).is_ok() =>
+                        {
+                            status
+                        }
+                        _ => UpdateStatus::Unknown,
+                    }
+                }
+            };
+        }
+        Ok(rows)
     }
 }
 

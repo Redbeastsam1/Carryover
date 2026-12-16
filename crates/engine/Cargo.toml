@@ -11,6 +11,7 @@ mock = []
 cap-std = "4"
 cap-fs-ext = "4"
 directories = "6"
+sha2 = "0.10"
 carryover-types.workspace = true
 tokio.workspace = true
 tracing = "0.1"

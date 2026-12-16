@@ -1232,6 +1232,7 @@ dependencies = [
  "providers",
  "scanner",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "tracing",
