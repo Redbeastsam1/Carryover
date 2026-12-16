@@ -38,6 +38,13 @@ fn base(data: &Value, loader: Loader, id_field: &str) -> io::Result<ModMeta> {
         loader,
         environment: side(&data["environment"]),
         dependencies: vec![],
+        provides: data["provides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| text(entry).or_else(|| text(&entry["id"])))
+            .map(str::to_owned)
+            .collect(),
         minecraft_versions: vec![],
     })
 }

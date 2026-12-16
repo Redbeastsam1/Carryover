@@ -34,6 +34,7 @@ pub struct ModMeta {
     pub version: String,
     pub loader: Loader,
     pub dependencies: Vec<Dependency>,
+    pub provides: Vec<String>,
     pub minecraft_versions: Vec<String>,
     pub environment: Option<Environment>,
 }

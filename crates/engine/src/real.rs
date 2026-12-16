@@ -1,6 +1,7 @@
 //! Backend for explicitly registered game roots.
 use super::{Engine, Operation, Operations};
 use carryover_types::*;
+mod analysis;
 mod planner;
 use providers::{Http, ModrinthClient, MojangClient, Provider, RustlsHttp};
 use std::cell::Cell;
@@ -407,6 +408,20 @@ async fn handle<H: Http>(
                 }
             };
             return Ok((Event::MinecraftVersions(versions), vec![]));
+        }
+        EngineCommand::Analyze {
+            instance,
+            destination,
+        } => {
+            let inst = instances
+                .iter()
+                .find(|item| item.id == instance && instance != backup::NEW_PARENT)
+                .cloned()
+                .ok_or(EngineError::UnknownInstance(instance))?;
+            let result = tokio::task::spawn_blocking(move || analysis::analyze(&inst, destination))
+                .await
+                .map_err(|e| EngineError::Failed(format!("analysis task: {e}")))??;
+            return Ok((Event::Analysis(result), vec![]));
         }
         EngineCommand::Detect { instance } => {
             let inst = instances
