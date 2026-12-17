@@ -46,8 +46,6 @@ struct Folder {
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Preferences {
     #[serde(default)]
-    release_channel: carryover_types::ReleaseChannel,
-    #[serde(default)]
     new_parent: Option<FolderPath>,
     theme: Choice,
     manual_folders: Vec<Folder>,
@@ -89,7 +87,6 @@ impl Preferences {
                 Some(s) => FolderPath::Text(s.into()),
                 None => FolderPath::Native(p.as_os_str().to_owned()),
             }),
-            release_channel: state.release_channel,
             theme: state.theme,
             manual_folders: state
                 .manual_instances
@@ -179,7 +176,6 @@ impl WorkerState {
             let saved = &store.saved;
             self.new_parent = saved.new_parent.as_ref().map(|p| p.path().to_owned());
             self.emit_parent();
-            self.release_channel = saved.release_channel;
             self.theme = saved.theme;
             self.confirmed_overrides = saved.confirmations.clone();
             self.modrinth_hash_notice_accepted = saved.accepted_modrinth_hash_notice;
@@ -235,7 +231,6 @@ impl WorkerState {
         }
         self.new_parent = None;
         self.emit_parent();
-        self.release_channel = carryover_types::ReleaseChannel::default();
         self.theme = Choice::System;
         self.manual_instances.clear();
         self.missing_manual.clear();
@@ -295,7 +290,6 @@ mod tests {
         let mut prefs = Preferences {
             new_parent: Some(FolderPath::Text(dir.path().to_str().unwrap().into())),
             theme: Choice::Dark,
-            release_channel: carryover_types::ReleaseChannel::Alpha,
             accepted_modrinth_hash_notice: true,
             ..Default::default()
         };

@@ -145,8 +145,6 @@ export component MainWindow inherits Window {
     in property <bool> startup-notice;
 
     // Mods screen state
-    in property <int> release-channel;
-    callback set-release-channel(int);
     in property <[string]> target-versions;
     in-out property <string> target-version;
     in property <bool> mods-include-snapshots;
@@ -382,8 +380,6 @@ export component MainWindow inherits Window {
                     current-instance-id: root.current-instance-id;
                     current-instance-name: root.current-instance-name;
                     current-instance-meta: root.current-instance-meta;
-                    release-channel: root.release-channel;
-                    set-release-channel(index) => { root.set-release-channel(index); }
                     target-versions: root.target-versions;
                     target-version <=> root.target-version;
                     include-snapshots: root.mods-include-snapshots;
