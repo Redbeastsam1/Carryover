@@ -5300,23 +5300,7 @@ mod tests {
     }
 
     fn init_headless_slint() {
-        struct HeadlessTestPlatform;
-        impl slint::platform::Platform for HeadlessTestPlatform {
-            fn create_window_adapter(
-                &self,
-            ) -> Result<std::rc::Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError>
-            {
-                Ok(
-                    slint::platform::software_renderer::MinimalSoftwareWindow::new(
-                        slint::platform::software_renderer::RepaintBufferType::ReusedBuffer,
-                    ),
-                )
-            }
-        }
-        static INIT: std::sync::Once = std::sync::Once::new();
-        INIT.call_once(|| {
-            let _ = slint::platform::set_platform(Box::new(HeadlessTestPlatform));
-        });
+        i_slint_backend_testing::init_no_event_loop();
     }
 
     #[test]

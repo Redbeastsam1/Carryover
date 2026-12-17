@@ -21,4 +21,6 @@ tempfile = "3"
 unicode-normalization = "0.1"
 
 [dev-dependencies]
+# Headless window and keyboard interaction tests without a display server.
+i-slint-backend-testing = "=1.19.1"
 engine = { path = "../engine", features = ["mock"] }
