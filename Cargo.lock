@@ -5216,6 +5216,7 @@ dependencies = [
  "carryover-types",
  "directories",
  "engine",
+ "i-slint-backend-testing",
  "launchers",
  "rfd",
  "serde",
