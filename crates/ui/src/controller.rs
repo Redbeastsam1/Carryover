@@ -91,6 +91,7 @@ pub struct ModsView {
     pub target_versions: Vec<String>,
     pub target_version: String,
     pub include_snapshots: bool,
+    pub release_channel: i32,
     pub versions_offline_note: String,
     pub rows: Vec<ModRowView>,
     pub has_alternatives: bool,
@@ -185,6 +186,7 @@ pub enum ControllerCommand {
     },
     CancelMetadataConfirm,
     SelectTargetVersion(String),
+    SetReleaseChannel(i32),
     SetIncludeSnapshots(bool),
     RefreshMods,
     CancelModsCheck,
@@ -278,6 +280,7 @@ struct WorkerState {
     versions_offline_note: String,
     latest_versions_op: Option<OpId>,
     known_versions: Vec<McVersion>,
+    release_channel: carryover_types::ReleaseChannel,
     selected_target_version: Option<McVersion>,
     mods: Vec<ModInfo>,
     checked_mods: HashSet<String>,
@@ -361,6 +364,7 @@ impl WorkerState {
             versions_offline_note: String::new(),
             latest_versions_op: None,
             known_versions: Vec::new(),
+            release_channel: Default::default(),
             selected_target_version: None,
             mods: Vec::new(),
             checked_mods: HashSet::new(),
@@ -603,7 +607,7 @@ impl WorkerState {
             })
             .collect();
         (!selected.is_empty()).then(|| PlanRequest {
-            release_channel: Default::default(),
+            release_channel: self.release_channel,
             server_remap: Default::default(),
             from: inst.id.clone(),
             to: Destination::Existing(inst.id.clone()),
@@ -687,6 +691,7 @@ impl WorkerState {
             .is_some_and(|(inst, target)| target.release != inst.version.release);
 
         ModsView {
+            release_channel: self.release_channel as i32,
             has_current_instance,
             current_instance_unresolved,
             current_instance_id,
@@ -874,7 +879,7 @@ impl WorkerState {
                 target_version: target.clone(),
             },
             EngineCommand::CheckModUpdates {
-                release_channel: Default::default(),
+                release_channel: self.release_channel,
                 kind: Default::default(),
                 instance: inst.id,
                 target_version: target,
@@ -1458,7 +1463,8 @@ impl WorkerState {
                     &self.known_versions,
                     &remap_rows,
                 ) {
-                    Ok(request) => {
+                    Ok(mut request) => {
+                        request.release_channel = self.release_channel;
                         if enforce_real_checks {
                             if matches!(
                                 request.to,
@@ -1678,6 +1684,23 @@ impl WorkerState {
                 let version = self.resolve_target_version(&release);
                 self.selected_target_version = Some(version);
                 self.start_mod_check();
+            }
+            ControllerCommand::SetReleaseChannel(index) => {
+                let channel = match index {
+                    0 => carryover_types::ReleaseChannel::Release,
+                    1 => carryover_types::ReleaseChannel::Beta,
+                    2 => carryover_types::ReleaseChannel::Alpha,
+                    _ => return,
+                };
+                if channel != self.release_channel {
+                    self.release_channel = channel;
+                    self.mods_loaded_for = None;
+                    self.mods.clear();
+                    self.checked_mods.clear();
+                    self.save_preferences();
+                    self.start_mod_check();
+                    self.emit_mods();
+                }
             }
             ControllerCommand::SetIncludeSnapshots(include) => {
                 if self.include_snapshots == include {
@@ -1901,6 +1924,12 @@ impl WorkerState {
                 self.clear_review();
             }
         }
+        let event = match event {
+            Event::Updates(result) if result.kind == carryover_types::UpdateKind::Mod => {
+                Event::Mods(result.entries)
+            }
+            other => other,
+        };
         match event {
             Event::Snapshots(rows) if self.listing == Some(op_id) => self.snapshots = rows,
             Event::Report(report) if self.executing == Some(op_id) => {
@@ -3008,6 +3037,69 @@ mod tests {
         state.auto_fetch_versions = true;
         state.modrinth_hash_notice_accepted = true;
         (state, discovery_rx)
+    }
+
+    #[tokio::test]
+    async fn selected_release_channel_is_sent_to_checks_and_plans() {
+        struct ChannelEngine(std::sync::Mutex<Vec<EngineCommand>>);
+        impl Engine for ChannelEngine {
+            fn submit(&self, command: EngineCommand) -> mpsc::Receiver<Event> {
+                self.0.lock().unwrap().push(command);
+                let (tx, rx) = mpsc::channel(2);
+                let _ = tx.try_send(Event::Completed);
+                rx
+            }
+        }
+        let engine = Arc::new(ChannelEngine(std::sync::Mutex::new(Vec::new())));
+        let (mut state, mut rx) = test_state_mock(
+            engine.clone(),
+            Arc::new(RecordingSink::new()),
+            Arc::new(Vec::new),
+        );
+        let temp = tempfile::tempdir().unwrap();
+        state.instances = vec![Instance {
+            id: "src".into(),
+            name: "Source".into(),
+            root: temp.path().into(),
+            launcher: Launcher::Folder,
+            loader: Loader::Fabric,
+            version: McVersion {
+                release: "1.20.1".into(),
+                data_version: None,
+            },
+        }];
+        state.current_instance_id = Some("src".into());
+        state.selected_target_version = Some(state.instances[0].version.clone());
+        state.handle_command(ControllerCommand::SetReleaseChannel(1));
+        drain_all(&mut state, &mut rx).await;
+        assert!(engine.0.lock().unwrap().iter().any(|command| matches!(
+            command,
+            EngineCommand::CheckModUpdates {
+                release_channel: carryover_types::ReleaseChannel::Beta,
+                ..
+            }
+        )));
+        state.mods = vec![ModInfo {
+            file_name: "mod.jar".into(),
+            project_id: Some("project".into()),
+            installed_version_id: None,
+            id: "mod".into(),
+            name: "Mod".into(),
+            installed: "1".into(),
+            status: UpdateStatus::Available {
+                version: "2".into(),
+                version_id: "v2".into(),
+                file_name: "mod2.jar".into(),
+                url: "https://example.invalid".into(),
+                sha512: "a".repeat(128),
+            },
+        }];
+        state.checked_mods.insert(mod_key(&state.mods[0]));
+        state.mods_loaded_for = Some(("src".into(), state.instances[0].version.clone()));
+        assert_eq!(
+            state.update_request().unwrap().release_channel,
+            carryover_types::ReleaseChannel::Beta
+        );
     }
 
     #[tokio::test]

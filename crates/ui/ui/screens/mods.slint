@@ -231,6 +231,8 @@ export component ModsScreen inherits Rectangle {
     in property <string> current-instance-id;
     in property <string> current-instance-name;
     in property <string> current-instance-meta;
+    in property <int> release-channel;
+    callback set-release-channel(int);
     in property <[string]> target-versions;
     in-out property <string> target-version;
     in property <bool> include-snapshots;
@@ -299,6 +301,20 @@ export component ModsScreen inherits Rectangle {
                 current-value <=> root.target-version;
                 enabled: !root.loading && !root.current-instance-unresolved && !root.hash-notice-open;
                 selected(value) => { root.select-target-version(value); }
+            }
+
+            if root.has-current-instance: ComboBox {
+                width: 145px;
+                height: Metrics.button-height;
+                model: ["Release only", "Include beta", "Include alpha"];
+                current-index: root.release-channel;
+                enabled: !root.loading;
+                selected(_) => { root.set-release-channel(self.current-index); }
+                Tooltip {
+                    SurfaceCard {
+                        Text { text: "Choose which Modrinth release channels to include when checking and planning updates."; max-width: 260px; wrap: word-wrap; color: Theme.text; }
+                    }
+                }
             }
 
             if root.has-current-instance && root.loading: AppButton {

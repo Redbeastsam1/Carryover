@@ -164,6 +164,7 @@ fn apply_mods_view(ui: &MainWindow, view: ModsView) {
         }
     }
     ui.set_target_version(view.target_version.into());
+    ui.set_release_channel(view.release_channel);
     ui.set_mods_include_snapshots(view.include_snapshots);
     ui.set_mods_versions_offline_note(view.versions_offline_note.into());
     ui.set_mods_have_alternatives(view.has_alternatives);
@@ -304,6 +305,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let controller = Arc::clone(&controller);
         window.on_toggle_include_snapshots(move |include| {
             controller.send(ControllerCommand::SetIncludeSnapshots(include));
+        });
+    }
+
+    {
+        let controller = Arc::clone(&controller);
+        window.on_set_release_channel(move |channel| {
+            controller.send(ControllerCommand::SetReleaseChannel(channel))
         });
     }
 
