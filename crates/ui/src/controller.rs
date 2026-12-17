@@ -2741,6 +2741,7 @@ mod tests {
             },
         };
         state.instances.push(instance.clone());
+        state.snapshots[0].destination_root = Some(instance.root.clone());
         let approved_path = review::path(&instance.root);
         state.handle_command(ControllerCommand::Undo(
             id.clone(),
@@ -2758,6 +2759,7 @@ mod tests {
         state.snapshots[0].can_undo = true;
         let other = tempfile::tempdir().unwrap();
         instance.root = other.path().into();
+        state.snapshots[0].destination_root = Some(instance.root.clone());
         state.instances[0] = instance;
         state.handle_command(ControllerCommand::Undo(
             id.clone(),
@@ -3724,7 +3726,7 @@ mod tests {
                             Vec::new()
                         } else {
                             vec![SnapshotInfo {
-                                destination_root: None,
+                                destination_root: Some(self.inst.root.clone()),
                                 created_new_instance: false,
                                 id: "snap-real".into(),
                                 name: self.inst.id.clone(),
@@ -4993,6 +4995,7 @@ mod tests {
     async fn audit_undo_requires_safety_gate_and_snapshot_path() {
         struct AuditUndoEngine {
             submitted: Mutex<Vec<EngineCommand>>,
+            root: PathBuf,
         }
 
         impl Engine for AuditUndoEngine {
@@ -5002,7 +5005,7 @@ mod tests {
                 match command {
                     EngineCommand::ListSnapshots => {
                         let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
-                            destination_root: None,
+                            destination_root: Some(self.root.clone()),
                             created_new_instance: false,
                             id: "snap-audit".into(),
                             name: "dst".into(),
@@ -5063,6 +5066,7 @@ mod tests {
 
         let engine = Arc::new(AuditUndoEngine {
             submitted: Mutex::new(Vec::new()),
+            root: state.instances[0].root.clone(),
         });
         state.swap_engine(engine.clone());
         sink.take();
@@ -5094,6 +5098,7 @@ mod tests {
 
         // 2. Removing a registered root blocks Undo even with its previous approved path.
         let instances = std::mem::take(&mut state.instances);
+        state.snapshots[0].destination_root = None;
         state.new_parent = Some(tmp.path().to_path_buf());
         state.handle_command(ControllerCommand::Undo(
             "snap-audit".into(),
@@ -5104,6 +5109,7 @@ mod tests {
 
         // 3. Unknown snapshot or can_undo == false rejected.
         state.instances = instances;
+        state.snapshots[0].destination_root = Some(state.instances[0].root.clone());
         state.snapshots[0].can_undo = false;
         state.handle_command(ControllerCommand::Undo(
             "snap-audit".into(),
@@ -5135,6 +5141,7 @@ mod tests {
     async fn audit_delete_snapshot_requires_safety_gate_and_force_confirmation() {
         struct AuditDeleteEngine {
             submitted: Mutex<Vec<EngineCommand>>,
+            root: PathBuf,
         }
 
         impl Engine for AuditDeleteEngine {
@@ -5144,7 +5151,7 @@ mod tests {
                 match command {
                     EngineCommand::ListSnapshots => {
                         let _ = tx.try_send(Event::Snapshots(vec![SnapshotInfo {
-                            destination_root: None,
+                            destination_root: Some(self.root.clone()),
                             created_new_instance: false,
                             id: "snap-del".into(),
                             name: "dst".into(),
@@ -5199,6 +5206,7 @@ mod tests {
 
         let engine = Arc::new(AuditDeleteEngine {
             submitted: Mutex::new(Vec::new()),
+            root: state.instances[0].root.clone(),
         });
         state.swap_engine(engine.clone());
         state.handle_command(ControllerCommand::RefreshSnapshots);
@@ -5206,6 +5214,7 @@ mod tests {
 
         let approved_path = review::path(&state.instances[0].root);
         let instances = std::mem::take(&mut state.instances);
+        state.snapshots[0].destination_root = None;
         state.new_parent = Some(tmp.path().to_path_buf());
         state.handle_command(ControllerCommand::DeleteBackup(
             "snap-del".into(),
@@ -5220,6 +5229,7 @@ mod tests {
             .iter()
             .any(|c| matches!(c, EngineCommand::DeleteSnapshot { .. })));
         state.instances = instances;
+        state.snapshots[0].destination_root = Some(state.instances[0].root.clone());
 
         // 1. Unticked gate rejected.
         state.handle_command(ControllerCommand::DeleteBackup(
@@ -5488,7 +5498,7 @@ mod tests {
                 },
             };
             let snapshot = SnapshotInfo {
-                destination_root: None,
+                destination_root: Some(dir.path().to_owned()),
                 created_new_instance: false,
                 id: "interrupted".into(),
                 name: instance.id.clone(),

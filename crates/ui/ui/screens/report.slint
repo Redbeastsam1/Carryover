@@ -29,9 +29,10 @@ component ResultSection inherits SurfaceCard {
 export component ReportScreen inherits Rectangle {
     in property <ReportView> result;
     in property <bool> allow-undo;
+    in property <bool> created;
     in property <string> undo-path;
     in property <bool> listing;
-    callback request-undo(string, string);
+    callback request-undo(string, string, bool);
     callback backups();
     callback save-details(string);
     in-out property <bool> show-details: false;
@@ -147,7 +148,7 @@ export component ReportScreen inherits Rectangle {
                 if !root.result.undo && root.result.snapshot != "": AppButton {
                     enabled: root.allow-undo && root.undo-path != "";
                     text: root.result.duplicate ? "Undo (recommended)" : "Undo";
-                    clicked => { root.request-undo(root.result.snapshot, root.undo-path); }
+                    clicked => { root.request-undo(root.result.snapshot, root.undo-path, root.created); }
                 }
             }
         }

@@ -95,8 +95,11 @@ export component MainWindow inherits Window {
     in property <ReportView> result;
     in-out property <bool> report-show-details;
     in-out property <string> undo-id;
+    private property <bool> undo-created;
+    private property <bool> delete-created;
     in-out property <string> undo-path;
     in property <bool> recoverable;
+    in property <bool> report-created;
     in property <string> report-undo-path;
     in property <string> protected-id;
     in-out property <string> delete-id;
@@ -490,9 +493,10 @@ export component MainWindow inherits Window {
                     result: root.result;
                     show-details <=> root.report-show-details;
                     undo-path: root.report-undo-path;
+                    created: root.report-created;
                     listing: root.listing || root.instances-loading;
                     allow-undo: root.recoverable && !root.listing && !root.instances-loading && !root.planning;
-                    request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
+                    request-undo(id, path, created) => { root.undo-created = created; root.undo-id = id; root.undo-path = path; }
                     backups => { root.navigate(Screen.backups); }
                     save-details(text) => { root.save-error-details(text); }
                 }
@@ -503,9 +507,9 @@ export component MainWindow inherits Window {
                     loading: root.listing;
                     busy: root.executing || root.planning || root.instances-loading;
                     go-to-home => { root.navigate(Screen.home); }
-                    request-delete(id, path) => { root.irreversible = root.protected-id == id; root.delete-id = id; root.delete-path = path; }
+                    request-delete(id, path, created) => { root.delete-created = created; root.irreversible = root.protected-id == id; root.delete-id = id; root.delete-path = path; }
                     refresh => { root.refresh-snapshots(); }
-                    request-undo(id, path) => { root.undo-id = id; root.undo-path = path; }
+                    request-undo(id, path, created) => { root.undo-created = created; root.undo-id = id; root.undo-path = path; }
                     width: 100%;
                     height: 100%;
                 }
@@ -741,7 +745,7 @@ export component MainWindow inherits Window {
         require-closed: true;
         path-label: root.delete-path;
         title: root.irreversible ? "Permanently delete this backup?" : "Delete backup?";
-        message: root.irreversible ? "Deleting " + root.delete-id + " is irreversible. You will lose the ability to undo its remaining changes." : "Remove snapshot " + root.delete-id + "? Backups that still protect changes will be kept.";
+        message: (root.irreversible ? "Deleting " + root.delete-id + " is irreversible. You will lose the ability to undo its remaining changes." : "Remove snapshot " + root.delete-id + "? Backups that still protect changes will be kept.") + (root.delete-created ? " This run created a new instance folder." : "");
         accept-label: root.irreversible ? "Delete permanently" : "Delete backup";
         init => { root.delete-cancel-focused = self.cancel-focused; }
         changed cancel-focused => { root.delete-cancel-focused = self.cancel-focused; }
@@ -752,7 +756,7 @@ export component MainWindow inherits Window {
         require-closed: true;
         path-label: root.undo-path;
         title: "Undo migration?";
-        message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched.";
+        message: "Restore files from snapshot " + root.undo-id + "? Files changed since the migration will be left untouched." + (root.undo-created ? " This run created a new instance folder." : "");
         accept-label: "Undo";
         init => { root.undo-cancel-focused = self.cancel-focused; }
         changed cancel-focused => { root.undo-cancel-focused = self.cancel-focused; }

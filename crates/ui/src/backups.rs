@@ -32,11 +32,11 @@ fn local_time(seconds: u64) -> String {
         .unwrap_or_else(|| format!("Unix time {seconds}"))
 }
 
-pub fn snapshot_path<'a>(snapshot: &SnapshotInfo, instances: &'a [Instance]) -> Option<&'a Path> {
-    instances
-        .iter()
-        .find(|instance| instance.id == snapshot.name && instance.root.is_absolute())
-        .map(|instance| instance.root.as_path())
+pub fn snapshot_path<'a>(snapshot: &'a SnapshotInfo, _instances: &[Instance]) -> Option<&'a Path> {
+    snapshot
+        .destination_root
+        .as_deref()
+        .filter(|path| path.is_absolute())
 }
 
 pub fn rows(snapshots: Vec<SnapshotInfo>, instances: &[Instance]) -> Vec<SnapshotRow> {
@@ -69,7 +69,39 @@ pub fn rows(snapshots: Vec<SnapshotInfo>, instances: &[Instance]) -> Vec<Snapsho
                 .into(),
                 has_failures: s.failed_count > 0,
                 can_undo: s.can_undo,
+                created_new_instance: s.created_new_instance,
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_destination_uses_v08_path_and_disables_legacy_snapshots() {
+        let mut snapshot = SnapshotInfo {
+            id: "example".into(),
+            name: "removed".into(),
+            destination_root: Some("/tmp/created/.minecraft".into()),
+            created_new_instance: true,
+            created_at_unix_secs: 0,
+            completed_count: 1,
+            failed_count: 0,
+            backup_bytes: 0,
+            written_bytes: 0,
+            can_undo: true,
+        };
+        assert_eq!(
+            snapshot_path(&snapshot, &[]),
+            Some(Path::new("/tmp/created/.minecraft"))
+        );
+        let result = rows(vec![snapshot.clone()], &[]);
+        assert!(result[0].created_new_instance);
+        assert_eq!(result[0].path, "/tmp/created/.minecraft");
+        snapshot.destination_root = None;
+        let legacy = rows(vec![snapshot], &[]);
+        assert!(legacy[0].path.is_empty());
+    }
 }

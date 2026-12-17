@@ -62,6 +62,7 @@ impl UiSink for SlintUiSink {
                     let snapshot = ui.get_result().snapshot;
                     let row = rows.iter().find(|row| row.id == snapshot);
                     ui.set_recoverable(row.is_some_and(|row| row.can_undo && !row.path.is_empty()));
+                    ui.set_report_created(row.is_some_and(|row| row.created_new_instance));
                     ui.set_report_undo_path(row.map(|row| row.path.clone()).unwrap_or_default());
                     ui.set_snapshots(ModelRc::new(VecModel::from(rows)));
                     ui.set_listing(false);
